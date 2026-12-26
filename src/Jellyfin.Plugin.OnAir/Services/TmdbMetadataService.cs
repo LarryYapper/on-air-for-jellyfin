@@ -28,6 +28,62 @@ public sealed class TmdbMetadataService
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(GetApiKey());
 
+    public void ClearCache() => _cache.Clear();
+
+    /// <summary>
+    /// Validates a TMDB v3 API key or v4 Read Access Token against TMDB's lightweight /3/configuration endpoint.
+    /// </summary>
+    public async Task<(bool Valid, string Message)> ValidateApiKeyAsync(
+        string apiKey,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmed = apiKey?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return (false, "Please enter a TMDB v3 API key or v4 Read Access Token.");
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
+            client.Timeout = TimeSpan.FromSeconds(8);
+
+            var isV4Bearer = trimmed.Length > 60 && trimmed.Contains('.', StringComparison.Ordinal);
+            var url = isV4Bearer
+                ? $"{BaseUrl}/configuration"
+                : $"{BaseUrl}/configuration?api_key={Uri.EscapeDataString(trimmed)}";
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            if (isV4Bearer)
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmed);
+            }
+
+            using var resp = await client.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                return (true, isV4Bearer ? "Connected to TMDB (v4 Read Access Token)." : "Connected to TMDB (v3 API Key).");
+            }
+
+            if ((int)resp.StatusCode == 401)
+            {
+                return (false, "TMDB rejected that key (HTTP 401). Double-check your v3 API key or v4 Read Access Token.");
+            }
+
+            return (false, $"TMDB returned HTTP {(int)resp.StatusCode}. Please verify your key and try again.");
+        }
+        catch (TaskCanceledException)
+        {
+            return (false, "Timed out reaching api.themoviedb.org. Check server internet connectivity.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "On Air: TMDB key validation failed.");
+            return (false, $"Could not reach TMDB: {ex.Message}");
+        }
+    }
+
     public async Task<Dictionary<string, TmdbShowInfo>> GetShowsAsync(
         IEnumerable<string?> tmdbIds,
         CancellationToken cancellationToken = default)

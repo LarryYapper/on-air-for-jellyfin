@@ -75,7 +75,110 @@ public sealed class OnAirController : ControllerBase
             ? ((localHour.Value % 24) + 24) % 24
             : DateTime.UtcNow.AddMinutes(tz).Hour;
 
-        var result = await _service.GetDayPlanAsync(user, today, hour, tz, cancellationToken).ConfigureAwait(false);
+        var result = await _service.GetDayPlanAsync(
+            user,
+            today,
+            hour,
+            tz,
+            IsCurrentUserAdmin(),
+            cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpGet("Onboarding/Candidates")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> GetOnboardingCandidates(
+        [FromQuery] string? localDate,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.GetOnboardingDiscoveryAsync(
+            user,
+            IsCurrentUserAdmin(),
+            today,
+            cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpPost("Onboarding/Complete")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> CompleteOnboarding(
+        [FromQuery] string? localDate,
+        [FromQuery] int? localHour,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var request = await ReadJsonBodyAsync<OnboardingApplyRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid onboarding JSON body." });
+        }
+
+        var tz = Math.Clamp(tzOffsetMinutes ?? 0, -720, 840);
+        var today = ParseLocalDateOrDefault(localDate, tz);
+        var hour = localHour.HasValue
+            ? ((localHour.Value % 24) + 24) % 24
+            : DateTime.UtcNow.AddMinutes(tz).Hour;
+
+        var result = await _service.CompleteOnboardingAsync(
+            user,
+            IsCurrentUserAdmin(),
+            request,
+            today,
+            hour,
+            tz,
+            cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpPost("Onboarding/Dismiss")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> DismissOnboarding(CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        await _service.DismissOnboardingAsync(user, cancellationToken).ConfigureAwait(false);
+        return CamelOk(new { dismissed = true });
+    }
+
+    [HttpPost("Admin/Tmdb")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> TestAndSaveTmdbKey(CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out _))
+        {
+            return Unauthorized();
+        }
+
+        if (!IsCurrentUserAdmin())
+        {
+            return Forbid();
+        }
+
+        var request = await ReadJsonBodyAsync<AdminTmdbRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
+        }
+
+        var result = await _service.TestAndSaveTmdbKeyAsync(request.ApiKey, cancellationToken).ConfigureAwait(false);
         return CamelOk(result);
     }
 
@@ -352,6 +455,8 @@ public sealed class OnAirController : ControllerBase
             Content = JsonSerializer.Serialize(value, CamelCaseJsonOptions)
         };
     }
+
+    private bool IsCurrentUserAdmin() => User.IsInRole("Administrator");
 
     private bool TryGetCurrentUser(out JellyfinUser user)
     {

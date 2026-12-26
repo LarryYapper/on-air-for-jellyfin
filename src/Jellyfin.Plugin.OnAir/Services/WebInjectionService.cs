@@ -5,6 +5,8 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.OnAir.Configuration;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -25,31 +27,57 @@ public sealed class PatchRequestPayload
 /// </summary>
 public static class WebTransformationCallbacks
 {
+    private const string CssStartMarker = "<!-- on-air-plugin:css:start -->";
+    private const string CssEndMarker = "<!-- on-air-plugin:css:end -->";
     private const string StartMarker = "<!-- on-air-plugin:start -->";
     private const string EndMarker = "<!-- on-air-plugin:end -->";
+
+    private static readonly Regex ExistingCssBlockRegex = new(
+        @"<!-- on-air-plugin:css:start -->.*?<!-- on-air-plugin:css:end -->\r?\n?",
+        RegexOptions.Singleline | RegexOptions.Compiled);
 
     private static readonly Regex ExistingBlockRegex = new(
         @"<!-- on-air-plugin:start -->.*?<!-- on-air-plugin:end -->\r?\n?",
         RegexOptions.Singleline | RegexOptions.Compiled);
 
+    private static volatile string _configuredRootPath = string.Empty;
+
+    public static void SetRootPath(string? baseUrl)
+    {
+        var trimmed = baseUrl?.Trim().Trim('/') ?? string.Empty;
+        _configuredRootPath = string.IsNullOrEmpty(trimmed) ? string.Empty : "/" + trimmed;
+    }
+
     /// <summary>
-    /// Builds the idempotent HTML snippet injected before &lt;/body&gt; in jellyfin-web/index.html.
-    /// Uses ../OnAir/ relative paths so both root (/web/index.html) and subpath (/jellyfin/web/index.html) work without inline CSP violations.
+    /// Builds the idempotent stylesheet block injected before &lt;/head&gt; in jellyfin-web/index.html.
     /// </summary>
-    public static string BuildInjectionBlock(string version)
+    public static string BuildStylesheetBlock(string version, string? rootPath = null)
     {
         var safeVersion = Uri.EscapeDataString(string.IsNullOrWhiteSpace(version) ? "1.0.0" : version);
+        var prefix = rootPath ?? _configuredRootPath;
+        return
+            $"{CssStartMarker}\n" +
+            $"<link rel=\"stylesheet\" href=\"{prefix}/OnAir/client.css?v={safeVersion}\" data-onair=\"1\" />\n" +
+            $"{CssEndMarker}\n";
+    }
+
+    /// <summary>
+    /// Builds the idempotent script block injected before &lt;/body&gt; in jellyfin-web/index.html.
+    /// </summary>
+    public static string BuildInjectionBlock(string version, string? rootPath = null)
+    {
+        var safeVersion = Uri.EscapeDataString(string.IsNullOrWhiteSpace(version) ? "1.0.0" : version);
+        var prefix = rootPath ?? _configuredRootPath;
         return
             $"{StartMarker}\n" +
-            $"<link rel=\"stylesheet\" href=\"../OnAir/client.css?v={safeVersion}\" data-onair=\"1\" />\n" +
-            $"<script defer src=\"../OnAir/client.js?v={safeVersion}\" data-onair=\"1\"></script>\n" +
+            $"<script type=\"text/javascript\" defer src=\"{prefix}/OnAir/client.js?v={safeVersion}\" data-onair=\"1\"></script>\n" +
             $"{EndMarker}\n";
     }
 
     /// <summary>
-    /// Pure helper to inject (or update) the On Air asset block inside an HTML document.
+    /// Pure helper to inject (or update) the On Air CSS &amp; JS blocks inside an HTML document.
     /// </summary>
-    public static string InjectIntoHtml(string html, string version)
+    public static string InjectIntoHtml(string html, string version, string? rootPath = null)
     {
         if (string.IsNullOrEmpty(html))
         {
@@ -57,19 +85,30 @@ public static class WebTransformationCallbacks
         }
 
         var cleaned = RemoveFromHtml(html);
-        var block = BuildInjectionBlock(version);
+        var cssBlock = BuildStylesheetBlock(version, rootPath);
+        var scriptBlock = BuildInjectionBlock(version, rootPath);
+
+        var headCloseIndex = cleaned.LastIndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+        if (headCloseIndex >= 0)
+        {
+            cleaned = cleaned.Insert(headCloseIndex, cssBlock);
+        }
+        else
+        {
+            scriptBlock = cssBlock + scriptBlock;
+        }
 
         var bodyCloseIndex = cleaned.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
         if (bodyCloseIndex >= 0)
         {
-            return cleaned.Insert(bodyCloseIndex, block);
+            return cleaned.Insert(bodyCloseIndex, scriptBlock);
         }
 
-        return cleaned + "\n" + block;
+        return cleaned + "\n" + scriptBlock;
     }
 
     /// <summary>
-    /// Pure helper to cleanly strip the On Air asset block from an HTML document.
+    /// Pure helper to cleanly strip all On Air asset blocks from an HTML document.
     /// </summary>
     public static string RemoveFromHtml(string html)
     {
@@ -78,7 +117,8 @@ public static class WebTransformationCallbacks
             return html;
         }
 
-        return ExistingBlockRegex.Replace(html, string.Empty);
+        var withoutCss = ExistingCssBlockRegex.Replace(html, string.Empty);
+        return ExistingBlockRegex.Replace(withoutCss, string.Empty);
     }
 
     /// <summary>
@@ -110,17 +150,21 @@ public sealed class WebInjectionService : IHostedService
     private static readonly Guid TransformationRuleId = Guid.Parse("a9c4d10e-5c23-4c7a-a88d-2f4b91e07b11");
 
     private readonly IApplicationPaths _applicationPaths;
+    private readonly IServerConfigurationManager _serverConfigurationManager;
     private readonly IHostApplicationLifetime _applicationLifetime;
     private readonly ILogger<WebInjectionService> _logger;
     private readonly object _sync = new();
     private CancellationTokenRegistration _startedRegistration;
+    private CancellationTokenSource? _retryCts;
 
     public WebInjectionService(
         IApplicationPaths applicationPaths,
+        IServerConfigurationManager serverConfigurationManager,
         IHostApplicationLifetime applicationLifetime,
         ILogger<WebInjectionService> logger)
     {
         _applicationPaths = applicationPaths;
+        _serverConfigurationManager = serverConfigurationManager;
         _applicationLifetime = applicationLifetime;
         _logger = logger;
     }
@@ -140,6 +184,7 @@ public sealed class WebInjectionService : IHostedService
             Plugin.Instance.ConfigurationChanged += OnConfigurationChanged;
         }
 
+        SyncConfiguredRootPath();
         ApplyCurrentConfiguration();
 
         // Re-apply once all Jellyfin plugins and hosted services finish booting
@@ -156,11 +201,18 @@ public sealed class WebInjectionService : IHostedService
             }
         });
 
+        _retryCts = new CancellationTokenSource();
+        _ = RunStartupRetryLoopAsync(_retryCts.Token);
+
         return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        _retryCts?.Cancel();
+        _retryCts?.Dispose();
+        _retryCts = null;
+
         _startedRegistration.Dispose();
 
         if (Plugin.Instance is not null)
@@ -170,6 +222,46 @@ public sealed class WebInjectionService : IHostedService
 
         TryUnregisterFileTransformation();
         return Task.CompletedTask;
+    }
+
+    private async Task RunStartupRetryLoopAsync(CancellationToken ct)
+    {
+        int[] delaysMs = [1500, 4000, 8000];
+        foreach (var delay in delaysMs)
+        {
+            try
+            {
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+                if (FileTransformationRegistered)
+                {
+                    return;
+                }
+
+                EnsureFileTransformationSynced();
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "On Air: Startup retry for FileTransformation failed.");
+            }
+        }
+    }
+
+    private void SyncConfiguredRootPath()
+    {
+        try
+        {
+            var netConfig = _serverConfigurationManager.GetNetworkConfiguration();
+            WebTransformationCallbacks.SetRootPath(netConfig?.BaseUrl);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "On Air: Could not read Jellyfin NetworkConfiguration.BaseUrl; defaulting to root path.");
+            WebTransformationCallbacks.SetRootPath(null);
+        }
     }
 
     /// <summary>

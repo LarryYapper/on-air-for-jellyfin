@@ -71,6 +71,14 @@ public sealed class DayPlanResponseDto
     public int WaitingNewSeasonCount { get; set; }
 
     public bool HasAnyTrackedContent { get; set; }
+
+    public bool NeedsSetup { get; set; }
+
+    public bool IsAdmin { get; set; }
+
+    public bool TmdbConfigured { get; set; }
+
+    public int DetectedWatchingCount { get; set; }
 }
 
 /// <summary>
@@ -369,4 +377,129 @@ public sealed class PluginStatusResponseDto
     public string? FileTransformationDetail { get; set; }
 
     public bool DirectIndexHtmlPatched { get; set; }
+}
+
+public sealed class OnboardingShowCandidateDto
+{
+    public Guid SeriesId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public string? OriginalTitle { get; set; }
+
+    public int? ProductionYear { get; set; }
+
+    public string? ImageTag { get; set; }
+
+    public int DefaultRuntimeMinutes { get; set; }
+
+    /// <summary>
+    /// "continueWatching", "nextUp", or "caughtUp".
+    /// </summary>
+    public string Source { get; set; } = "nextUp";
+
+    public string? NextEpisodeCode { get; set; }
+
+    public string? NextEpisodeName { get; set; }
+
+    public int? ResumePercent { get; set; }
+
+    public bool IsContinuing { get; set; }
+
+    public bool IsAiringNow { get; set; }
+
+    public int? DetectedAirWeekday { get; set; }
+
+    public string? NextAirDate { get; set; }
+
+    /// <summary>
+    /// Recommended initial wizard action: "airing", "library", or "waiting".
+    /// </summary>
+    public string SuggestedAction { get; set; } = "library";
+
+    public bool AlreadyTracked { get; set; }
+}
+
+public sealed class OnboardingMovieCandidateDto
+{
+    public Guid MovieId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public int? ProductionYear { get; set; }
+
+    public int RuntimeMinutes { get; set; }
+
+    public string? ImageTag { get; set; }
+
+    /// <summary>
+    /// "continueWatching" or "favorite".
+    /// </summary>
+    public string Source { get; set; } = "favorite";
+
+    public int? ResumePercent { get; set; }
+
+    public bool AlreadyInWatchlist { get; set; }
+}
+
+public sealed class OnboardingDiscoveryResponseDto
+{
+    public bool IsAdmin { get; set; }
+
+    public bool TmdbConfigured { get; set; }
+
+    public bool SetupCompleted { get; set; }
+
+    public UserPreferences Preferences { get; set; } = new();
+
+    public List<OnboardingShowCandidateDto> Shows { get; set; } = new();
+
+    public List<OnboardingMovieCandidateDto> Movies { get; set; } = new();
+}
+
+public sealed class OnboardingShowSelectionDto
+{
+    public Guid SeriesId { get; set; }
+
+    /// <summary>
+    /// "library", "airing", "waiting", or "skip".
+    /// </summary>
+    public string Action { get; set; } = "skip";
+
+    public List<int> Weekdays { get; set; } = new();
+
+    public Dictionary<int, List<DayPart>> WeekdayTimeSlots { get; set; } = new();
+
+    public DayPart PreferredTimeOfDay { get; set; } = DayPart.Evening;
+
+    public int AirOffsetDays { get; set; }
+}
+
+public sealed class OnboardingApplyRequestDto
+{
+    public UserPreferences? Preferences { get; set; }
+
+    public List<OnboardingShowSelectionDto> Shows { get; set; } = new();
+
+    public List<Guid> WatchlistMovieIds { get; set; } = new();
+
+    public bool MarkSetupCompleted { get; set; } = true;
+}
+
+public sealed class AdminTmdbRequestDto
+{
+    public string ApiKey { get; set; } = string.Empty;
+}
+
+public sealed class AdminTmdbResponseDto
+{
+    public bool Valid { get; set; }
+
+    public bool Saved { get; set; }
+
+    public bool Configured { get; set; }
+
+    public string Message { get; set; } = string.Empty;
 }

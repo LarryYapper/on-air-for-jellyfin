@@ -27,6 +27,7 @@ import { renderWaitingView } from './waitingView';
 export interface PlannerModalCallbacks {
   onPlanMutated: () => void;
   onSwitchToMovies: () => void;
+  onOpenSetupWizard?: () => void;
 }
 
 type ModalTab = 'week' | 'list' | 'waiting' | 'settings';
@@ -321,6 +322,12 @@ export class PlannerModalController {
             this.activeTab = 'week';
             this.render();
           },
+          onRunSetupWizard: this.callbacks.onOpenSetupWizard
+            ? () => {
+                this.close();
+                this.callbacks.onOpenSetupWizard?.();
+              }
+            : undefined,
         }),
       );
     }

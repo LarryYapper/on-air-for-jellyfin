@@ -11,6 +11,13 @@ using MediaBrowser.Model.Querying;
 
 namespace Jellyfin.Plugin.OnAir.Services;
 
+public sealed record OnboardingRawShow(Guid SeriesId, string Source, int? ResumePercent);
+
+public sealed record OnboardingRawDiscovery(
+    List<OnboardingRawShow> RawShows,
+    Dictionary<Guid, SeriesSnapshot> SeriesById,
+    List<OnboardingMovieCandidateDto> Movies);
+
 /// <summary>
 /// Thin adapter translating Jellyfin's ILibraryManager, IUserManager, IUserDataManager,
 /// and ITVSeriesManager into pure domain snapshots for On Air's scheduling engine.
@@ -221,6 +228,277 @@ public sealed class JellyfinLibraryAdapter
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Lightweight count of shows currently in Continue Watching or Next Up for the Home onboarding banner.
+    /// </summary>
+    public int CountDetectedWatchingShows(JellyfinUser user)
+    {
+        var seen = new HashSet<Guid>();
+
+        try
+        {
+            var resumable = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Episode],
+                IsResumable = true,
+                Recursive = true,
+                Limit = 20
+            });
+
+            foreach (var ep in resumable.OfType<Episode>())
+            {
+                if (ep.SeriesId != Guid.Empty)
+                {
+                    seen.Add(ep.SeriesId);
+                }
+            }
+        }
+        catch
+        {
+            // Continue gracefully to Next Up.
+        }
+
+        try
+        {
+            var nextUp = _tvSeriesManager.GetNextUp(
+                new NextUpQuery
+                {
+                    User = user,
+                    Limit = 24,
+                    EnableRewatching = false
+                },
+                new DtoOptions(false));
+
+            if (nextUp.Items is not null)
+            {
+                foreach (var ep in nextUp.Items.OfType<Episode>())
+                {
+                    if (ep.SeriesId != Guid.Empty)
+                    {
+                        seen.Add(ep.SeriesId);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore gracefully.
+        }
+
+        return seen.Count;
+    }
+
+    /// <summary>
+    /// Discovers Continue Watching shows, Next Up shows, recently caught-up returning shows,
+    /// and in-progress/favorite movies to seed the Home Setup Wizard.
+    /// </summary>
+    public OnboardingRawDiscovery DiscoverOnboardingCandidates(JellyfinUser user, WatchPlanData plan)
+    {
+        var rawShows = new List<OnboardingRawShow>();
+        var seenSeries = new HashSet<Guid>();
+
+        // 1. Continue Watching (in-progress episodes).
+        try
+        {
+            var resumableEpisodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Episode],
+                IsResumable = true,
+                Recursive = true,
+                Limit = 24,
+                OrderBy = [(ItemSortBy.DatePlayed, JellyfinSortOrder.Descending)]
+            });
+
+            foreach (var ep in resumableEpisodes.OfType<Episode>())
+            {
+                if (ep.SeriesId == Guid.Empty || !seenSeries.Add(ep.SeriesId))
+                {
+                    continue;
+                }
+
+                int? pct = null;
+                var ud = _userDataManager.GetUserData(user, ep);
+                if (ud is not null && ud.PlaybackPositionTicks > 0 && ep.RunTimeTicks is > 0)
+                {
+                    pct = Math.Clamp((int)Math.Round(ud.PlaybackPositionTicks * 100.0 / ep.RunTimeTicks.Value), 1, 99);
+                }
+
+                rawShows.Add(new OnboardingRawShow(ep.SeriesId, "continueWatching", pct));
+            }
+        }
+        catch
+        {
+            // Continue gracefully.
+        }
+
+        // 2. Next Up (Jellyfin native TV queue).
+        try
+        {
+            var nextUp = _tvSeriesManager.GetNextUp(
+                new NextUpQuery
+                {
+                    User = user,
+                    Limit = 24,
+                    EnableRewatching = false
+                },
+                new DtoOptions(false));
+
+            if (nextUp.Items is not null)
+            {
+                foreach (var ep in nextUp.Items.OfType<Episode>())
+                {
+                    if (ep.SeriesId == Guid.Empty || !seenSeries.Add(ep.SeriesId))
+                    {
+                        continue;
+                    }
+
+                    rawShows.Add(new OnboardingRawShow(ep.SeriesId, "nextUp", null));
+                }
+            }
+        }
+        catch
+        {
+            // Continue gracefully.
+        }
+
+        // 3. Recently watched series not in Continue Watching or Next Up -> potential caught-up returning shows.
+        var caughtUpCandidateIds = new List<Guid>();
+        try
+        {
+            var recentPlayed = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Episode],
+                IsPlayed = true,
+                Recursive = true,
+                Limit = 80,
+                OrderBy = [(ItemSortBy.DatePlayed, JellyfinSortOrder.Descending)]
+            });
+
+            foreach (var ep in recentPlayed.OfType<Episode>())
+            {
+                if (ep.SeriesId == Guid.Empty || !seenSeries.Add(ep.SeriesId))
+                {
+                    continue;
+                }
+
+                caughtUpCandidateIds.Add(ep.SeriesId);
+                if (caughtUpCandidateIds.Count >= 16)
+                {
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            // Continue gracefully.
+        }
+
+        var allSeriesIds = rawShows.Select(s => s.SeriesId).Concat(caughtUpCandidateIds).ToList();
+        var seriesById = GetSeriesSnapshots(user, allSeriesIds);
+
+        // Include caught-up candidates only when all regular available episodes are watched and series is Continuing.
+        foreach (var id in caughtUpCandidateIds)
+        {
+            if (!seriesById.TryGetValue(id, out var snapshot))
+            {
+                continue;
+            }
+
+            var isContinuing = string.Equals(snapshot.SeriesStatus, "Continuing", StringComparison.OrdinalIgnoreCase);
+            var hasUnwatched = snapshot.Episodes.Any(e => e.SeasonNumber > 0 && !e.IsMissing && !e.IsPlayed);
+            if (isContinuing && !hasUnwatched)
+            {
+                rawShows.Add(new OnboardingRawShow(id, "caughtUp", null));
+            }
+            else
+            {
+                seriesById.Remove(id);
+            }
+        }
+
+        // 4. Movies: In-progress (Continue Watching) + Unwatched Favorites.
+        var movies = new List<OnboardingMovieCandidateDto>();
+        var seenMovies = new HashSet<Guid>();
+        var watchlistIds = plan.MovieWatchlist.Select(w => w.MovieId).ToHashSet();
+        var titleMode = plan.Preferences?.TitleDisplay ?? TitleDisplayMode.Localized;
+
+        void AddMovieCandidate(Movie movie, string source, int? resumePct)
+        {
+            if (!seenMovies.Add(movie.Id))
+            {
+                return;
+            }
+
+            var title = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(movie.OriginalTitle)
+                ? movie.OriginalTitle!
+                : (movie.Name ?? "Unknown Movie");
+
+            movies.Add(new OnboardingMovieCandidateDto
+            {
+                MovieId = movie.Id,
+                Title = title,
+                ProductionYear = movie.ProductionYear,
+                RuntimeMinutes = TicksToMinutes(movie.RunTimeTicks) ?? FallbackMovieRuntimeMinutes,
+                ImageTag = GetImageTag(movie, ImageType.Primary),
+                Source = source,
+                ResumePercent = resumePct,
+                AlreadyInWatchlist = watchlistIds.Contains(movie.Id)
+            });
+        }
+
+        try
+        {
+            var resumableMovies = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Movie],
+                IsResumable = true,
+                Recursive = true,
+                Limit = 8,
+                OrderBy = [(ItemSortBy.DatePlayed, JellyfinSortOrder.Descending)]
+            });
+
+            foreach (var movie in resumableMovies.OfType<Movie>())
+            {
+                int? pct = null;
+                var ud = _userDataManager.GetUserData(user, movie);
+                if (ud is not null && ud.PlaybackPositionTicks > 0 && movie.RunTimeTicks is > 0)
+                {
+                    pct = Math.Clamp((int)Math.Round(ud.PlaybackPositionTicks * 100.0 / movie.RunTimeTicks.Value), 1, 99);
+                }
+
+                AddMovieCandidate(movie, "continueWatching", pct);
+            }
+        }
+        catch
+        {
+            // Ignore gracefully.
+        }
+
+        try
+        {
+            var favoriteMovies = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Movie],
+                IsFavorite = true,
+                IsPlayed = false,
+                Recursive = true,
+                Limit = 16,
+                OrderBy = [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
+            });
+
+            foreach (var movie in favoriteMovies.OfType<Movie>())
+            {
+                AddMovieCandidate(movie, "favorite", null);
+            }
+        }
+        catch
+        {
+            // Ignore gracefully.
+        }
+
+        return new OnboardingRawDiscovery(rawShows, seriesById, movies);
     }
 
     private List<EpisodeSnapshot> LoadEpisodesForSeries(JellyfinUser user, Guid seriesId)

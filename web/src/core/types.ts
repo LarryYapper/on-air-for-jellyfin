@@ -33,6 +33,9 @@ export interface UserPreferences {
   homePosition: HomeSectionPosition;
   hideHomeWhenBothDaysEmpty: boolean;
   movieEveningBehavior?: MovieEveningBehavior;
+  defaultAirOffsetDays?: number;
+  setupCompleted?: boolean;
+  setupDismissed?: boolean;
 }
 
 export interface DayPlanItem {
@@ -66,6 +69,10 @@ export interface DayPlanResponse {
   preferences: UserPreferences;
   waitingNewSeasonCount: number;
   hasAnyTrackedContent: boolean;
+  needsSetup?: boolean;
+  isAdmin?: boolean;
+  tmdbConfigured?: boolean;
+  detectedWatchingCount?: number;
 }
 
 export interface WeekGridEntry {
@@ -217,4 +224,69 @@ export interface MoviesPlanResponse {
   tomorrow: ScheduledMovieView[];
   upcoming: ScheduledMovieView[];
   watchlist: LibraryMovieItem[];
+}
+
+export type OnboardingShowAction = 'library' | 'airing' | 'waiting' | 'skip';
+
+export interface OnboardingShowCandidate {
+  seriesId: string;
+  title: string;
+  name: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  imageTag?: string | null;
+  defaultRuntimeMinutes: number;
+  source: 'continueWatching' | 'nextUp' | 'caughtUp';
+  nextEpisodeCode?: string | null;
+  nextEpisodeName?: string | null;
+  resumePercent?: number | null;
+  isContinuing: boolean;
+  isAiringNow: boolean;
+  detectedAirWeekday?: IsoWeekday | null;
+  nextAirDate?: string | null;
+  suggestedAction: 'airing' | 'library' | 'waiting';
+  alreadyTracked: boolean;
+}
+
+export interface OnboardingMovieCandidate {
+  movieId: string;
+  title: string;
+  productionYear?: number | null;
+  runtimeMinutes: number;
+  imageTag?: string | null;
+  source: 'continueWatching' | 'favorite';
+  resumePercent?: number | null;
+  alreadyInWatchlist: boolean;
+}
+
+export interface OnboardingDiscoveryResponse {
+  isAdmin: boolean;
+  tmdbConfigured: boolean;
+  setupCompleted: boolean;
+  preferences: UserPreferences;
+  shows: OnboardingShowCandidate[];
+  movies: OnboardingMovieCandidate[];
+}
+
+export interface OnboardingShowSelection {
+  seriesId: string;
+  action: OnboardingShowAction;
+  weekdays: IsoWeekday[];
+  weekdayTimeSlots: Record<number, DayPart[]>;
+  preferredTimeOfDay: DayPart;
+  airOffsetDays: number;
+}
+
+export interface OnboardingApplyRequest {
+  preferences: UserPreferences;
+  shows: OnboardingShowSelection[];
+  watchlistMovieIds: string[];
+  markSetupCompleted: boolean;
+}
+
+export interface AdminTmdbResponse {
+  valid: boolean;
+  saved: boolean;
+  configured: boolean;
+  message: string;
 }

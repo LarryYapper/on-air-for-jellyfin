@@ -219,6 +219,12 @@ public sealed class UserPreferences
 
     public MovieEveningBehavior MovieEveningBehavior { get; set; } = MovieEveningBehavior.PauseEveningTv;
 
+    public int DefaultAirOffsetDays { get; set; }
+
+    public bool SetupCompleted { get; set; }
+
+    public bool SetupDismissed { get; set; }
+
     public void Normalize()
     {
         SlotBudgets ??= new SlotBudgetPreferences();
@@ -230,6 +236,7 @@ public sealed class UserPreferences
         SlotBudgets.Evening = Math.Clamp(SlotBudgets.Evening, 10, 480);
 
         DailyBudgets.Normalize();
+        DefaultAirOffsetDays = Math.Clamp(DefaultAirOffsetDays, 0, 3);
 
         TimeWindows.MorningStartHour = Math.Clamp(TimeWindows.MorningStartHour, 0, 23);
         TimeWindows.AfternoonStartHour = Math.Clamp(TimeWindows.AfternoonStartHour, 0, 23);

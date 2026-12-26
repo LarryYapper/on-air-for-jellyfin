@@ -6,6 +6,7 @@ import { el } from './dom';
 export interface SettingsViewCallbacks {
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
   onBack: () => void;
+  onRunSetupWizard?: () => void;
 }
 
 export function renderSettingsView(
@@ -25,6 +26,9 @@ export function renderSettingsView(
     homePosition: initialPrefs.homePosition,
     hideHomeWhenBothDaysEmpty: initialPrefs.hideHomeWhenBothDaysEmpty,
     movieEveningBehavior: initialPrefs.movieEveningBehavior ?? 'pauseEveningTv',
+    defaultAirOffsetDays: initialPrefs.defaultAirOffsetDays ?? 0,
+    setupCompleted: initialPrefs.setupCompleted,
+    setupDismissed: initialPrefs.setupDismissed,
   };
 
   const wrap = el('div', 'onair-settings-view');
@@ -208,6 +212,30 @@ export function renderSettingsView(
         }),
       );
       panel.appendChild(grid);
+
+      const offsetWrap = el('div', 'onair-settings-offset-row');
+      offsetWrap.appendChild(el('div', 'onair-field-label', 'Default Airing Release Offset (New Shows)'));
+      offsetWrap.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Shifts newly tracked Airing shows forward by 0–3 days if episodes typically arrive overnight in your timezone.',
+        ),
+      );
+      const offsetSeg = el('div', 'onair-seg-control');
+      const curOff = prefs.defaultAirOffsetDays ?? 0;
+      for (const d of [0, 1, 2, 3]) {
+        const b = el('button', 'onair-seg-opt', d === 0 ? '+0d Same day' : `+${d}d`);
+        b.type = 'button';
+        b.classList.toggle('is-active', curOff === d);
+        b.addEventListener('click', () => {
+          prefs.defaultAirOffsetDays = d;
+          renderPanel();
+        });
+        offsetSeg.appendChild(b);
+      }
+      offsetWrap.appendChild(offsetSeg);
+      panel.appendChild(offsetWrap);
     } else {
       panel.appendChild(
         el(
@@ -313,9 +341,28 @@ export function renderSettingsView(
         'onair-settings-note',
         tmdbConfigured
           ? 'TMDB enrichment is active on this server (configured by admin) for upcoming air dates and new-season detection.'
-          : 'TMDB enrichment is not configured on this server. Ask your Jellyfin admin to optionally add a TMDB API key under Dashboard → Plugins → On Air.',
+          : 'TMDB enrichment is not configured on this server. Admins can add a TMDB API key in the Setup Wizard or under Dashboard → Plugins → On Air.',
       );
       stack.appendChild(tmdbInfo);
+
+      if (callbacks.onRunSetupWizard) {
+        const wizardRow = el('div', 'onair-settings-wizard-row');
+        const wizText = el('div', '');
+        wizText.append(
+          el('div', 'onair-field-label', 'Setup Wizard'),
+          el(
+            'div',
+            'onair-field-hint',
+            'Re-scan Continue Watching, Next Up, and caught-up shows, or update TMDB and pacing presets.',
+          ),
+        );
+        const wizBtn = el('button', 'onair-btn-secondary', 'Run Setup Wizard');
+        wizBtn.type = 'button';
+        wizBtn.addEventListener('click', () => callbacks.onRunSetupWizard?.());
+        wizardRow.append(wizText, wizBtn);
+        stack.appendChild(wizardRow);
+      }
+
       panel.appendChild(stack);
     }
   }

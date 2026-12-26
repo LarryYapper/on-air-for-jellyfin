@@ -1,9 +1,12 @@
 import { getLocalDateString, getLocalHour, getTzOffsetMinutes } from '../core/time';
 import type {
+  AdminTmdbResponse,
   DayPlanResponse,
   LibraryMovieItem,
   LibraryShowSearchItem,
   MoviesPlanResponse,
+  OnboardingApplyRequest,
+  OnboardingDiscoveryResponse,
   ShowStatus,
   UpsertShowRequest,
   UserPreferences,
@@ -238,6 +241,32 @@ export const onAirApi = {
     return requestJson<UserPreferences>('OnAir/Preferences', {
       method: 'PUT',
       body: JSON.stringify(preferences),
+    });
+  },
+
+  getOnboardingCandidates(): Promise<OnboardingDiscoveryResponse> {
+    return requestJson<OnboardingDiscoveryResponse>(
+      `OnAir/Onboarding/Candidates?${localContextParams().toString()}`,
+    );
+  },
+
+  completeOnboarding(body: OnboardingApplyRequest): Promise<DayPlanResponse> {
+    return requestJson<DayPlanResponse>(
+      `OnAir/Onboarding/Complete?${localContextParams().toString()}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  },
+
+  dismissOnboarding(): Promise<{ dismissed: boolean }> {
+    return requestJson<{ dismissed: boolean }>('OnAir/Onboarding/Dismiss', {
+      method: 'POST',
+    });
+  },
+
+  testAndSaveTmdbKey(apiKey: string): Promise<AdminTmdbResponse> {
+    return requestJson<AdminTmdbResponse>('OnAir/Admin/Tmdb', {
+      method: 'POST',
+      body: JSON.stringify({ apiKey }),
     });
   },
 };

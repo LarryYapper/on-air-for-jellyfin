@@ -6,10 +6,40 @@ installMockJellyfinEnvironment();
 // 2. Load the real unmodified On Air client bundle entry point!
 await import('../main');
 
-// 3. Optional URL param for automated visual captures (?open=planner | ?open=settings | ?open=movies | ?open=movies-plan | ?open=waiting)
+// 3. Optional URL param for automated visual captures (?open=setup | wizard-1..4 | planner | settings | movies | movies-plan | waiting)
 const params = new URLSearchParams(window.location.search);
 const openMode = params.get('open');
-if (
+if (openMode === 'setup') {
+  window.setTimeout(() => {
+    document.documentElement.dataset.previewReady = '1';
+  }, 450);
+} else if (openMode?.startsWith('wizard')) {
+  const stepNum = parseInt(openMode.split('-')[1] ?? '1', 10) || 1;
+  const tryOpenWizard = () => {
+    const startBtn = document.querySelector<HTMLButtonElement>('.onair-setup-start-btn');
+    if (startBtn) {
+      startBtn.click();
+      window.setTimeout(() => {
+        if (stepNum > 1) {
+          const pills = document.querySelectorAll<HTMLButtonElement>('.onair-wizard-step-pill');
+          pills[stepNum - 1]?.click();
+        }
+        window.setTimeout(() => {
+          if (openMode === 'wizard-3-spread') {
+            const spreadBtn = document.querySelector<HTMLButtonElement>('.onair-wizard-spread-btn');
+            spreadBtn?.click();
+          }
+          window.setTimeout(() => {
+            document.documentElement.dataset.previewReady = '1';
+          }, 260);
+        }, 260);
+      }, 320);
+      return;
+    }
+    window.setTimeout(tryOpenWizard, 100);
+  };
+  window.setTimeout(tryOpenWizard, 220);
+} else if (
   openMode === 'planner' ||
   openMode === 'settings' ||
   openMode === 'movies' ||

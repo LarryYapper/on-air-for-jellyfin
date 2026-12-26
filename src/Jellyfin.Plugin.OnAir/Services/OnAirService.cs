@@ -31,6 +31,7 @@ public sealed class OnAirService
         DateOnly localToday,
         int localHour,
         int tzOffsetMinutes,
+        bool isAdmin = false,
         CancellationToken cancellationToken = default)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
@@ -48,7 +49,7 @@ public sealed class OnAirService
             .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null);
         var tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, cancellationToken).ConfigureAwait(false);
 
-        return DayPlanResolver.Resolve(
+        var dto = DayPlanResolver.Resolve(
             plan,
             seriesMap,
             movieMap,
@@ -56,6 +57,229 @@ public sealed class OnAirService
             localToday,
             localHour,
             tzOffsetMinutes);
+
+        dto.IsAdmin = isAdmin;
+        dto.TmdbConfigured = _tmdb.IsConfigured;
+        dto.NeedsSetup = !plan.Preferences.SetupCompleted
+                         && !plan.Preferences.SetupDismissed
+                         && !dto.HasAnyTrackedContent;
+        dto.DetectedWatchingCount = dto.NeedsSetup
+            ? _library.CountDetectedWatchingShows(user)
+            : 0;
+
+        return dto;
+    }
+
+    public async Task<OnboardingDiscoveryResponseDto> GetOnboardingDiscoveryAsync(
+        JellyfinUser user,
+        bool isAdmin,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        plan.Preferences ??= new UserPreferences();
+        plan.Preferences.Normalize();
+
+        var raw = _library.DiscoverOnboardingCandidates(user, plan);
+        var trackedIds = plan.Shows.Select(s => s.SeriesId).ToHashSet();
+
+        // Enrich Continuing / active discovery shows with TMDB when configured so airing status & next air dates are crisp.
+        var tmdbIds = raw.SeriesById.Values
+            .Where(s => !string.IsNullOrWhiteSpace(s.TmdbId))
+            .Select(s => s.TmdbId);
+        var tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, cancellationToken).ConfigureAwait(false);
+
+        var titleMode = plan.Preferences.TitleDisplay;
+        var candidates = new List<OnboardingShowCandidateDto>(raw.RawShows.Count);
+        foreach (var item in raw.RawShows)
+        {
+            if (!raw.SeriesById.TryGetValue(item.SeriesId, out var snapshot))
+            {
+                continue;
+            }
+
+            TmdbShowInfo? tmdbInfo = null;
+            if (!string.IsNullOrWhiteSpace(snapshot.TmdbId))
+            {
+                tmdbMap.TryGetValue(snapshot.TmdbId, out tmdbInfo);
+            }
+
+            candidates.Add(OnboardingHelper.ClassifyShowCandidate(
+                snapshot,
+                tmdbInfo,
+                item.Source,
+                item.ResumePercent,
+                trackedIds.Contains(item.SeriesId),
+                titleMode,
+                localToday));
+        }
+
+        return new OnboardingDiscoveryResponseDto
+        {
+            IsAdmin = isAdmin,
+            TmdbConfigured = _tmdb.IsConfigured,
+            SetupCompleted = plan.Preferences.SetupCompleted,
+            Preferences = plan.Preferences,
+            Shows = candidates,
+            Movies = raw.Movies
+        };
+    }
+
+    public async Task<DayPlanResponseDto> CompleteOnboardingAsync(
+        JellyfinUser user,
+        bool isAdmin,
+        OnboardingApplyRequestDto request,
+        DateOnly localToday,
+        int localHour,
+        int tzOffsetMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            if (request.Preferences is not null)
+            {
+                request.Preferences.Normalize();
+                plan.Preferences = request.Preferences;
+            }
+            else
+            {
+                plan.Preferences ??= new UserPreferences();
+                plan.Preferences.Normalize();
+            }
+
+            if (request.MarkSetupCompleted)
+            {
+                plan.Preferences.SetupCompleted = true;
+                plan.Preferences.SetupDismissed = false;
+            }
+
+            foreach (var sel in request.Shows ?? new List<OnboardingShowSelectionDto>())
+            {
+                if (sel.SeriesId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                var action = (sel.Action ?? "skip").Trim().ToLowerInvariant();
+                if (action == "skip")
+                {
+                    continue;
+                }
+
+                var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == sel.SeriesId);
+                if (existing is null)
+                {
+                    existing = new TrackedShow
+                    {
+                        SeriesId = sel.SeriesId,
+                        AddedAtUtc = DateTime.UtcNow
+                    };
+                    plan.Shows.Add(existing);
+                }
+
+                if (action == "waiting")
+                {
+                    existing.Status = ShowStatus.Waiting;
+                    existing.WaitingSinceUtc ??= DateTime.UtcNow;
+                    existing.Mode = ShowMode.Airing;
+                    existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
+                    existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
+                    continue;
+                }
+
+                existing.Status = ShowStatus.Active;
+                existing.WaitingSinceUtc = null;
+                existing.Mode = action == "airing" ? ShowMode.Airing : ShowMode.Library;
+                existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
+                existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
+                existing.Weekdays = sel.Weekdays?.ToList() ?? new List<int>();
+                existing.WeekdayTimeSlots = sel.WeekdayTimeSlots is not null
+                    ? sel.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
+                    : new Dictionary<int, List<DayPart>>();
+            }
+
+            foreach (var movieId in request.WatchlistMovieIds ?? new List<Guid>())
+            {
+                if (movieId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (plan.MovieWatchlist.All(m => m.MovieId != movieId))
+                {
+                    plan.MovieWatchlist.Add(new WatchlistMovie
+                    {
+                        MovieId = movieId,
+                        AddedAtUtc = DateTime.UtcNow
+                    });
+                }
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        return await GetDayPlanAsync(user, localToday, localHour, tzOffsetMinutes, isAdmin, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task DismissOnboardingAsync(
+        JellyfinUser user,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            plan.Preferences ??= new UserPreferences();
+            plan.Preferences.SetupDismissed = true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<AdminTmdbResponseDto> TestAndSaveTmdbKeyAsync(
+        string apiKey,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmed = apiKey?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            if (Plugin.Instance is not null)
+            {
+                Plugin.Instance.Configuration.TmdbApiKey = string.Empty;
+                Plugin.Instance.SaveConfiguration();
+                _tmdb.ClearCache();
+            }
+
+            return new AdminTmdbResponseDto
+            {
+                Valid = true,
+                Saved = true,
+                Configured = false,
+                Message = "TMDB key cleared. On Air will use Jellyfin metadata only."
+            };
+        }
+
+        var (valid, message) = await _tmdb.ValidateApiKeyAsync(trimmed, cancellationToken).ConfigureAwait(false);
+        if (!valid)
+        {
+            return new AdminTmdbResponseDto
+            {
+                Valid = false,
+                Saved = false,
+                Configured = _tmdb.IsConfigured,
+                Message = message
+            };
+        }
+
+        if (Plugin.Instance is not null)
+        {
+            Plugin.Instance.Configuration.TmdbApiKey = trimmed;
+            Plugin.Instance.SaveConfiguration();
+            _tmdb.ClearCache();
+        }
+
+        return new AdminTmdbResponseDto
+        {
+            Valid = true,
+            Saved = true,
+            Configured = true,
+            Message = message
+        };
     }
 
     public async Task<WeekPlanResponseDto> GetWeekPlanAsync(

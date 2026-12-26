@@ -132,6 +132,7 @@
                         var parts = [];
                         parts.push('<strong>Version:</strong> ' + ver);
                         parts.push('<strong>File Transformation:</strong> ' + ftLabel);
+                        parts.push('<strong>Client Script:</strong> ' + (window.__onAirLoaded ? 'Loaded' : 'Pending reload (press Ctrl+Shift+R)'));
                         parts.push('<strong>Direct index.html Patch:</strong> ' + (directPatched ? 'Active' : 'Inactive'));
                         parts.push('<strong>TMDB:</strong> ' + (tmdb ? 'Configured' : 'Off (Jellyfin metadata only)'));
                         statusEl.innerHTML = parts.join(' &nbsp;&middot;&nbsp; ');

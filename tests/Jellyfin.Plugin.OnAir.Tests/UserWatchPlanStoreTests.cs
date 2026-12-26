@@ -99,9 +99,9 @@ public sealed class UserWatchPlanStoreTests : IDisposable
     {
         const string original = "<!doctype html><html><head></head><body><div id=\"root\"></div></body></html>";
 
-        var once = WebTransformationCallbacks.InjectIntoHtml(original, "1.0.0");
-        Assert.Contains("../OnAir/client.js?v=1.0.0", once);
-        Assert.Contains("../OnAir/client.css?v=1.0.0", once);
+        var once = WebTransformationCallbacks.InjectIntoHtml(original, "1.0.0", string.Empty);
+        Assert.Contains("/OnAir/client.js?v=1.0.0", once);
+        Assert.Contains("/OnAir/client.css?v=1.0.0", once);
         Assert.EndsWith("</body></html>", once);
 
         var twice = WebTransformationCallbacks.InjectIntoHtml(once, "1.0.1");

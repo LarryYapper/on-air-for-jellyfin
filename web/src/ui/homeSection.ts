@@ -6,6 +6,8 @@ import { createPosterElement, el, ICONS } from './dom';
 export interface HomeSectionCallbacks {
   onOpenTvPlanner: () => void;
   onOpenMoviePicker: () => void;
+  onOpenSetupWizard: () => void;
+  onDismissSetup: () => void;
 }
 
 const SECTION_ID = 'onair-home-section';
@@ -31,10 +33,11 @@ export class HomeSectionController {
       return false;
     }
 
+    const needsSetup = Boolean(this.data.needsSetup);
     const bothEmpty =
       this.data.today.items.length === 0 && this.data.tomorrow.items.length === 0;
 
-    if (bothEmpty && this.data.preferences.hideHomeWhenBothDaysEmpty) {
+    if (!needsSetup && bothEmpty && this.data.preferences.hideHomeWhenBothDaysEmpty) {
       this.unmount();
       return false;
     }
@@ -100,6 +103,15 @@ export class HomeSectionController {
 
   private renderContents(section: HTMLElement, data: DayPlanResponse): void {
     section.replaceChildren();
+
+    if (data.needsSetup) {
+      section.classList.remove('onair-home-empty');
+      section.classList.add('onair-home-setup-mode');
+      this.renderSetupBanner(section, data);
+      return;
+    }
+
+    section.classList.remove('onair-home-setup-mode');
 
     const activeSchedule = this.selectedDay === 'today' ? data.today : data.tomorrow;
     const isEmpty = activeSchedule.items.length === 0;
@@ -201,6 +213,71 @@ export class HomeSectionController {
       scroller.appendChild(this.renderCard(item, data.activeDayPart, this.selectedDay === 'today'));
     }
     section.appendChild(scroller);
+  }
+
+  private renderSetupBanner(section: HTMLElement, data: DayPlanResponse): void {
+    const header = el('div', 'sectionTitleContainer onair-home-header');
+    const leftGroup = el('div', 'onair-home-header-left');
+    const titleEl = el('h2', 'sectionTitle sectionTitle-cards onair-home-title');
+    const lamp = el('span', 'onair-lamp');
+    lamp.setAttribute('aria-hidden', 'true');
+    titleEl.append(lamp, el('span', 'onair-home-title-text', 'On Air'));
+    leftGroup.append(titleEl, el('span', 'onair-setup-live-tag', 'Ready for setup'));
+
+    const rightGroup = el('div', 'onair-home-header-actions');
+    const tvBtn = el('button', 'onair-icon-action');
+    tvBtn.type = 'button';
+    tvBtn.title = 'Open Empty Weekly Planner';
+    tvBtn.append(ICONS.calendarGrid(), el('span', 'onair-action-label', 'TV Plan'));
+    tvBtn.addEventListener('click', () => this.callbacks.onOpenTvPlanner());
+
+    const dismissBtn = el('button', 'onair-icon-action onair-setup-dismiss-btn');
+    dismissBtn.type = 'button';
+    dismissBtn.title = 'Dismiss setup banner';
+    dismissBtn.setAttribute('aria-label', 'Dismiss setup banner');
+    dismissBtn.appendChild(ICONS.close());
+    dismissBtn.addEventListener('click', () => this.callbacks.onDismissSetup());
+
+    rightGroup.append(tvBtn, dismissBtn);
+    header.append(leftGroup, rightGroup);
+    section.appendChild(header);
+
+    const card = el('div', 'onair-home-setup-card');
+
+    const copy = el('div', 'onair-home-setup-copy');
+    const headline = el('h3', 'onair-home-setup-headline', 'Tune your weekly watch schedule');
+    const count = data.detectedWatchingCount ?? 0;
+    const descText =
+      count > 0
+        ? `Found ${count} show${count === 1 ? '' : 's'} in your Continue Watching & Next Up. Assign weekly days, detect airing drops${data.isAdmin && !data.tmdbConfigured ? ', and connect TMDB' : ''} in under a minute.`
+        : `Turn your library into a calm weekly broadcast — assign Morning, Afternoon, and Evening slots, track airing shows${data.isAdmin && !data.tmdbConfigured ? ', and optionally connect TMDB' : ''}.`;
+    const desc = el('p', 'onair-home-setup-desc', descText);
+
+    const pills = el('div', 'onair-home-setup-pills');
+    if (count > 0) {
+      pills.appendChild(el('span', 'onair-setup-pill is-accent', `${count} watching show${count === 1 ? '' : 's'} detected`));
+    }
+    if (data.tmdbConfigured) {
+      pills.appendChild(el('span', 'onair-setup-pill is-ok', 'TMDB connected'));
+    } else if (data.isAdmin) {
+      pills.appendChild(el('span', 'onair-setup-pill', 'TMDB key: optional (Admin)'));
+    }
+    pills.appendChild(el('span', 'onair-setup-pill', 'Auto-spread + Waiting shelf'));
+
+    copy.append(headline, desc, pills);
+
+    const actions = el('div', 'onair-home-setup-actions');
+    const startBtn = el('button', 'onair-btn-primary onair-setup-start-btn', 'Start Setup Wizard');
+    startBtn.type = 'button';
+    startBtn.addEventListener('click', () => this.callbacks.onOpenSetupWizard());
+
+    const manualBtn = el('button', 'onair-btn-quiet', 'Open blank grid');
+    manualBtn.type = 'button';
+    manualBtn.addEventListener('click', () => this.callbacks.onOpenTvPlanner());
+
+    actions.append(startBtn, manualBtn);
+    card.append(copy, actions);
+    section.appendChild(card);
   }
 
   private renderCard(

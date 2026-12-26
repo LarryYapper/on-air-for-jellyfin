@@ -18,6 +18,10 @@ import type {
   LibraryMovieItem,
   LibraryShowSearchItem,
   MoviesPlanResponse,
+  OnboardingApplyRequest,
+  OnboardingDiscoveryResponse,
+  OnboardingMovieCandidate,
+  OnboardingShowCandidate,
   ScheduledMovieView,
   ShowMode,
   ShowStatus,
@@ -89,6 +93,8 @@ interface MockState {
   scheduledMovies: MockScheduledMovie[];
   preferences: UserPreferences;
   watchedTodaySeries: Set<string>;
+  tmdbConfigured: boolean;
+  needsSetupOverride: boolean;
 }
 
 const POSTER_CACHE = new Map<string, string>();
@@ -438,8 +444,13 @@ function createInitialState(): MockState {
       homePosition: 'afterMyMedia',
       hideHomeWhenBothDaysEmpty: false,
       movieEveningBehavior: 'pauseEveningTv',
+      defaultAirOffsetDays: 0,
+      setupCompleted: true,
+      setupDismissed: false,
     },
     watchedTodaySeries: new Set<string>(),
+    tmdbConfigured: false,
+    needsSetupOverride: false,
   };
 }
 
@@ -837,13 +848,173 @@ function buildDayPlan(): DayPlanResponse {
   order(tmrItems);
 
   const week = buildWeekPlan();
+  const needsSetup =
+    state.needsSetupOverride ||
+    (!state.preferences.setupCompleted &&
+      !state.preferences.setupDismissed &&
+      state.shows.length === 0 &&
+      state.scheduledMovies.length === 0);
+
   return {
     activeDayPart: getActiveDayPart(getLocalHour(now), state.preferences.timeWindows),
     today: { date: todayStr, isoWeekday: todayIso, items: todayItems },
     tomorrow: { date: tmrStr, isoWeekday: tmrIso, items: tmrItems },
     preferences: state.preferences,
     waitingNewSeasonCount: week.waitingShows.filter((w) => w.hasNewSeasonAvailable).length,
-    hasAnyTrackedContent: true,
+    hasAnyTrackedContent: state.shows.length > 0 || state.movieWatchlist.length > 0 || state.scheduledMovies.length > 0,
+    needsSetup,
+    isAdmin: true,
+    tmdbConfigured: state.tmdbConfigured,
+    detectedWatchingCount: needsSetup ? 6 : 0,
+  };
+}
+
+function buildOnboardingDiscovery(): OnboardingDiscoveryResponse {
+  const trackedIds = new Set(state.shows.map((s) => s.seriesId));
+  const candidates: OnboardingShowCandidate[] = [
+    {
+      seriesId: '11111111-1111-1111-1111-111111111101',
+      title: 'Severance',
+      name: 'Severance',
+      productionYear: 2022,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 48,
+      source: 'continueWatching',
+      nextEpisodeCode: 'S02E05',
+      nextEpisodeName: "Trojan's Horse",
+      resumePercent: 42,
+      isContinuing: true,
+      isAiringNow: false,
+      suggestedAction: 'library',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111101'),
+    },
+    {
+      seriesId: '11111111-1111-1111-1111-111111111105',
+      title: 'The White Lotus',
+      name: 'The White Lotus',
+      productionYear: 2021,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 58,
+      source: 'continueWatching',
+      nextEpisodeCode: 'S03E04',
+      nextEpisodeName: 'Hide or Seek',
+      resumePercent: 18,
+      isContinuing: true,
+      isAiringNow: true,
+      detectedAirWeekday: 7,
+      nextAirDate: '2026-12-27',
+      suggestedAction: 'airing',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111105'),
+    },
+    {
+      seriesId: '11111111-1111-1111-1111-111111111102',
+      title: 'Ted Lasso',
+      name: 'Ted Lasso',
+      productionYear: 2020,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 34,
+      source: 'nextUp',
+      nextEpisodeCode: 'S01E04',
+      nextEpisodeName: 'For the Children',
+      isContinuing: false,
+      isAiringNow: false,
+      suggestedAction: 'library',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111102'),
+    },
+    {
+      seriesId: '11111111-1111-1111-1111-111111111103',
+      title: 'Andor',
+      name: 'Andor',
+      productionYear: 2022,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 46,
+      source: 'nextUp',
+      nextEpisodeCode: 'S01E07',
+      nextEpisodeName: 'Announcement',
+      isContinuing: false,
+      isAiringNow: false,
+      suggestedAction: 'library',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111103'),
+    },
+    {
+      seriesId: '11111111-1111-1111-1111-111111111104',
+      title: 'The Bear',
+      name: 'The Bear',
+      productionYear: 2022,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 33,
+      source: 'nextUp',
+      nextEpisodeCode: 'S02E02',
+      nextEpisodeName: 'Pasta',
+      isContinuing: true,
+      isAiringNow: false,
+      suggestedAction: 'library',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111104'),
+    },
+    {
+      seriesId: '11111111-1111-1111-1111-111111111108',
+      title: 'Shōgun',
+      name: 'Shōgun',
+      originalTitle: '将軍',
+      productionYear: 2024,
+      imageTag: 'mock',
+      defaultRuntimeMinutes: 58,
+      source: 'caughtUp',
+      isContinuing: true,
+      isAiringNow: false,
+      nextAirDate: '2027-04-12',
+      suggestedAction: 'waiting',
+      alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111108'),
+    },
+  ];
+
+  const movies: OnboardingMovieCandidate[] = [
+    {
+      movieId: '22222222-2222-2222-2222-222222222201',
+      title: 'Dune: Part Two',
+      productionYear: 2024,
+      runtimeMinutes: 166,
+      imageTag: 'mock',
+      source: 'continueWatching',
+      resumePercent: 34,
+      alreadyInWatchlist: state.movieWatchlist.includes('22222222-2222-2222-2222-222222222201'),
+    },
+    {
+      movieId: '22222222-2222-2222-2222-222222222202',
+      title: 'Blade Runner 2049',
+      productionYear: 2017,
+      runtimeMinutes: 164,
+      imageTag: 'mock',
+      source: 'favorite',
+      alreadyInWatchlist: state.movieWatchlist.includes('22222222-2222-2222-2222-222222222202'),
+    },
+    {
+      movieId: '22222222-2222-2222-2222-222222222203',
+      title: 'Arrival',
+      productionYear: 2016,
+      runtimeMinutes: 116,
+      imageTag: 'mock',
+      source: 'favorite',
+      alreadyInWatchlist: state.movieWatchlist.includes('22222222-2222-2222-2222-222222222203'),
+    },
+    {
+      movieId: '22222222-2222-2222-2222-222222222204',
+      title: 'Past Lives',
+      productionYear: 2023,
+      runtimeMinutes: 106,
+      imageTag: 'mock',
+      source: 'favorite',
+      alreadyInWatchlist: state.movieWatchlist.includes('22222222-2222-2222-2222-222222222204'),
+    },
+  ];
+
+  return {
+    isAdmin: true,
+    tmdbConfigured: state.tmdbConfigured,
+    setupCompleted: Boolean(state.preferences.setupCompleted),
+    preferences: state.preferences,
+    shows: candidates,
+    movies,
   };
 }
 
@@ -1116,10 +1287,81 @@ export function installMockJellyfinEnvironment(): void {
       return json(state.preferences);
     }
 
+    if (path === 'Onboarding/Candidates' && method === 'GET') {
+      return json(buildOnboardingDiscovery());
+    }
+
+    if (path === 'Onboarding/Complete' && method === 'POST') {
+      const req = body as OnboardingApplyRequest;
+      state.preferences = { ...req.preferences, setupCompleted: true, setupDismissed: false };
+      state.needsSetupOverride = false;
+      state.shows = [];
+      for (const sel of req.shows) {
+        if (sel.action === 'skip') continue;
+        state.shows.push({
+          seriesId: sel.seriesId,
+          mode: sel.action === 'airing' || sel.action === 'waiting' ? 'airing' : 'library',
+          status: sel.action === 'waiting' ? 'waiting' : 'active',
+          weekdays: sel.weekdays,
+          weekdayTimeSlots: Object.fromEntries(
+            Object.entries(sel.weekdayTimeSlots).map(([k, v]) => [String(k), v]),
+          ),
+          preferredTimeOfDay: sel.preferredTimeOfDay,
+          airOffsetDays: sel.airOffsetDays,
+          runtimeOverrideMinutes: null,
+          addedAtUtc: new Date().toISOString(),
+        });
+      }
+      state.movieWatchlist = [...req.watchlistMovieIds];
+      showToast('Setup complete! Your weekly broadcast is now live on Home.');
+      return json(buildDayPlan());
+    }
+
+    if (path === 'Onboarding/Dismiss' && method === 'POST') {
+      state.needsSetupOverride = false;
+      state.preferences.setupDismissed = true;
+      return json({ dismissed: true });
+    }
+
+    if (path === 'Admin/Tmdb' && method === 'POST') {
+      const key = String(body?.apiKey ?? '').trim();
+      if (!key) {
+        state.tmdbConfigured = false;
+        return json({ valid: true, saved: true, configured: false, message: 'TMDB key cleared.' });
+      }
+      if (key.length < 8) {
+        return json({ valid: false, saved: false, configured: state.tmdbConfigured, message: 'TMDB rejected that key (HTTP 401).' });
+      }
+      state.tmdbConfigured = true;
+      return json({ valid: true, saved: true, configured: true, message: 'Connected to TMDB (v3 API Key).' });
+    }
+
     return new Response('Not Found', { status: 404 });
   };
 
+  // Optional fresh-install preview mode via ?open=setup or ?open=wizard-*
+  const openParam = new URLSearchParams(window.location.search).get('open') ?? '';
+  if (openParam === 'setup' || openParam.startsWith('wizard')) {
+    state.shows = [];
+    state.scheduledMovies = [];
+    state.movieWatchlist = [];
+    state.preferences.setupCompleted = false;
+    state.preferences.setupDismissed = false;
+    state.needsSetupOverride = true;
+  }
+
   // Wire floating sandbox controls
+  const setupPreviewBtn = document.getElementById('preview-first-run');
+  setupPreviewBtn?.addEventListener('click', () => {
+    state.shows = [];
+    state.scheduledMovies = [];
+    state.movieWatchlist = [];
+    state.preferences.setupCompleted = false;
+    state.preferences.setupDismissed = false;
+    state.needsSetupOverride = true;
+    showToast('Switched to First-Run Setup Row on Home');
+    document.dispatchEvent(new Event('viewshow'));
+  });
   const toggleWatchedBtn = document.getElementById('preview-toggle-watched');
   toggleWatchedBtn?.addEventListener('click', () => {
     const tedId = '11111111-1111-1111-1111-111111111102';

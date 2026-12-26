@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyRhythmPreset,
+  autoSpreadLibraryShows,
+  buildApplySelections,
+  buildInitialShowDrafts,
+  computeWizardWeekPreview,
+  detectMatchingPreset,
+  shiftWeekday,
+} from '../src/core/onboarding';
+import type { OnboardingShowCandidate, UserPreferences } from '../src/core/types';
+
+const BASE_PREFS: UserPreferences = {
+  slotBudgets: { morning: 45, afternoon: 60, evening: 90 },
+  dailyBudgets: { defaultMinutes: 120, perDayOverrides: {} },
+  timeWindows: { morningStartHour: 8, afternoonStartHour: 14, eveningStartHour: 20 },
+  titleDisplay: 'localized',
+  hideHiatus: false,
+  homePosition: 'afterMyMedia',
+  hideHomeWhenBothDaysEmpty: false,
+  movieEveningBehavior: 'pauseEveningTv',
+  defaultAirOffsetDays: 0,
+};
+
+function makeShow(overrides: Partial<OnboardingShowCandidate> & { seriesId: string; title: string }): OnboardingShowCandidate {
+  return {
+    name: overrides.title,
+    defaultRuntimeMinutes: 45,
+    source: 'nextUp',
+    isContinuing: false,
+    isAiringNow: false,
+    suggestedAction: 'library',
+    alreadyTracked: false,
+    ...overrides,
+  };
+}
+
+describe('onboarding core helpers', () => {
+  it('applies and detects watch rhythm presets accurately', () => {
+    const wknd = applyRhythmPreset(BASE_PREFS, 'weekendHeavy');
+    expect(wknd.dailyBudgets?.defaultMinutes).toBe(60);
+    expect(wknd.dailyBudgets?.perDayOverrides['6']).toBe(180);
+    expect(wknd.dailyBudgets?.perDayOverrides['7']).toBe(180);
+    expect(detectMatchingPreset(wknd)).toBe('weekendHeavy');
+
+    const light = applyRhythmPreset(BASE_PREFS, 'light');
+    expect(light.slotBudgets.evening).toBe(45);
+    expect(detectMatchingPreset(light)).toBe('light');
+  });
+
+  it('auto-spreads library shows across distinct weekdays while accounting for airing load', () => {
+    const shows: OnboardingShowCandidate[] = [
+      makeShow({ seriesId: 's1', title: 'Severance', defaultRuntimeMinutes: 50, source: 'continueWatching' }),
+      makeShow({ seriesId: 's2', title: 'Andor', defaultRuntimeMinutes: 48 }),
+      makeShow({ seriesId: 's3', title: 'Ted Lasso', defaultRuntimeMinutes: 32 }),
+      makeShow({
+        seriesId: 's4',
+        title: 'White Lotus',
+        defaultRuntimeMinutes: 60,
+        isContinuing: true,
+        isAiringNow: true,
+        detectedAirWeekday: 7,
+        suggestedAction: 'airing',
+      }),
+      makeShow({
+        seriesId: 's5',
+        title: 'Shogun',
+        defaultRuntimeMinutes: 58,
+        source: 'caughtUp',
+        isContinuing: true,
+        suggestedAction: 'waiting',
+      }),
+    ];
+
+    const byId = new Map(shows.map((s) => [s.seriesId, s]));
+    const initial = buildInitialShowDrafts(shows, 0);
+    const spread = autoSpreadLibraryShows(initial, byId, BASE_PREFS, true);
+
+    const assignedLibraryDays = ['s1', 's2', 's3'].map((id) => spread.get(id)!.weekdays[0]);
+    // All 3 library shows land on distinct days, and none collide with Sunday where White Lotus already airs!
+    expect(new Set(assignedLibraryDays).size).toBe(3);
+    expect(assignedLibraryDays).not.toContain(7);
+
+    const preview = computeWizardWeekPreview(spread, byId, BASE_PREFS);
+    expect(preview.libraryCount).toBe(3);
+    expect(preview.airingCount).toBe(1);
+    expect(preview.waitingCount).toBe(1);
+    expect(preview.unassignedLibraryCount).toBe(0);
+    expect(preview.days.find((d) => d.weekday === 7)?.minutes).toBe(60);
+  });
+
+  it('excludes skipped and unassigned library shows when building apply selections', () => {
+    const shows: OnboardingShowCandidate[] = [
+      makeShow({ seriesId: 's1', title: 'Assigned Show' }),
+      makeShow({ seriesId: 's2', title: 'Unassigned Show' }),
+      makeShow({ seriesId: 's3', title: 'Skipped Show' }),
+      makeShow({ seriesId: 's4', title: 'Airing Show', isAiringNow: true, suggestedAction: 'airing' }),
+      makeShow({ seriesId: 's5', title: 'Waiting Show', source: 'caughtUp', suggestedAction: 'waiting' }),
+    ];
+
+    const drafts = buildInitialShowDrafts(shows, 1);
+    drafts.get('s1')!.weekdays = [1, 4];
+    drafts.get('s3')!.action = 'skip';
+
+    const selections = buildApplySelections(drafts);
+    const ids = selections.map((s) => s.seriesId);
+    expect(ids).toEqual(['s1', 's4', 's5']);
+    expect(selections.find((s) => s.seriesId === 's4')?.airOffsetDays).toBe(1);
+    expect(shiftWeekday(7, 1)).toBe(1);
+  });
+});
