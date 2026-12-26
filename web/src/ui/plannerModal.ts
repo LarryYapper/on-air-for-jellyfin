@@ -27,7 +27,7 @@ import { createManagedDialog, type ManagedDialog } from './dialogUtils';
 import { createClearableSearchBar, createPosterElement, el, ICONS } from './dom';
 import { renderInspectorPanel } from './inspectorPanel';
 import { renderListView } from './listView';
-import { renderMatrixView, serializeDragPayload } from './matrixView';
+import { clearActiveDragPayload, renderMatrixView, serializeDragPayload } from './matrixView';
 import { renderSettingsView } from './settingsView';
 import { renderUnassignedPanel } from './unassignedPanel';
 import { renderWaitingView } from './waitingView';
@@ -640,8 +640,9 @@ export class PlannerModalController {
 
     const strip = el('div', 'onair-search-results-strip');
     for (const item of this.searchResults) {
-      const chip = el('button', 'onair-search-result-card');
-      chip.type = 'button';
+      const chip = el('div', 'onair-search-result-card');
+      chip.setAttribute('role', 'button');
+      chip.tabIndex = 0;
       chip.draggable = true;
       chip.title = `${item.title} (${formatDuration(item.defaultRuntimeMinutes)}) — drag onto any cell`;
 
@@ -664,15 +665,15 @@ export class PlannerModalController {
           seriesId: item.seriesId,
           modeHint: suggestedMode,
         });
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'copy';
-        }
         window.setTimeout(() => {
           dropdown.classList.remove('is-open');
         }, 0);
       });
+      chip.addEventListener('dragend', () => {
+        clearActiveDragPayload();
+      });
 
-      chip.addEventListener('click', () => {
+      const addByClick = () => {
         const targetDay: IsoWeekday = this.plan?.currentIsoWeekday ?? 1;
         void this.handleDropOnCell(
           { kind: 'add-from-search', seriesId: item.seriesId, modeHint: 'library' },
@@ -680,6 +681,13 @@ export class PlannerModalController {
           false,
         );
         this.searchOpen = false;
+      };
+      chip.addEventListener('click', addByClick);
+      chip.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          addByClick();
+        }
       });
 
       strip.appendChild(chip);

@@ -12,6 +12,7 @@ import type { IsoWeekday, WeekCell, WeekGridEntry, WeekMovieEntry, WeekPlanRespo
 import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 const DRAG_MIME = 'application/x-onair-drag';
+let activeDragPayload: DragPayload | null = null;
 
 export interface MatrixViewCallbacks {
   selectedSeriesId: string | null;
@@ -23,25 +24,40 @@ export interface MatrixViewCallbacks {
 }
 
 export function serializeDragPayload(dt: DataTransfer | null, payload: DragPayload): void {
+  activeDragPayload = payload;
   if (!dt) return;
   const raw = JSON.stringify(payload);
-  dt.setData(DRAG_MIME, raw);
-  dt.setData('text/plain', raw);
+  try {
+    dt.setData(DRAG_MIME, raw);
+    dt.setData('text/plain', raw);
+    dt.effectAllowed = 'copyMove';
+  } catch {
+    // Some synthetic/restricted DataTransfer instances ignore setData/effectAllowed.
+  }
+}
+
+export function clearActiveDragPayload(): void {
+  activeDragPayload = null;
+  document.querySelectorAll('.onair-matrix-cell.is-drop-target').forEach((node) => {
+    node.classList.remove('is-drop-target');
+  });
 }
 
 export function parseDragPayload(dt: DataTransfer | null): DragPayload | null {
-  if (!dt) return null;
-  const raw = dt.getData(DRAG_MIME) || dt.getData('text/plain');
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as DragPayload;
-    if (parsed && typeof parsed.seriesId === 'string' && typeof parsed.kind === 'string') {
-      return parsed;
+  if (dt) {
+    const raw = dt.getData(DRAG_MIME) || dt.getData('text/plain');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as DragPayload;
+        if (parsed && typeof parsed.seriesId === 'string' && typeof parsed.kind === 'string') {
+          return parsed;
+        }
+      } catch {
+        // Fall through to in-memory payload.
+      }
     }
-  } catch {
-    return null;
   }
-  return null;
+  return activeDragPayload;
 }
 
 export function renderMatrixView(
@@ -170,7 +186,7 @@ function renderCell(
   }
   cellEl.appendChild(barEl);
 
-  // Drag-and-drop cell target handlers
+  // Drag-and-drop cell target handlers (matching effectAllowed strictly so Chromium/Edge/Firefox NEVER reject drops!)
   let dragDepth = 0;
   cellEl.addEventListener('dragenter', (e) => {
     e.preventDefault();
@@ -181,7 +197,19 @@ function renderCell(
   cellEl.addEventListener('dragover', (e) => {
     e.preventDefault();
     if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = e.altKey || e.ctrlKey ? 'copy' : 'move';
+      const allowed = e.dataTransfer.effectAllowed;
+      const wantsCopy =
+        activeDragPayload?.kind === 'add-from-search' ||
+        activeDragPayload?.kind === 'duplicate' ||
+        e.altKey ||
+        e.ctrlKey;
+      if (allowed === 'copy') {
+        e.dataTransfer.dropEffect = 'copy';
+      } else if (allowed === 'move') {
+        e.dataTransfer.dropEffect = 'move';
+      } else {
+        e.dataTransfer.dropEffect = wantsCopy ? 'copy' : 'move';
+      }
     }
   });
 
@@ -194,9 +222,10 @@ function renderCell(
 
   cellEl.addEventListener('drop', (e) => {
     e.preventDefault();
+    e.stopPropagation();
     dragDepth = 0;
-    cellEl.classList.remove('is-drop-target');
     const payload = parseDragPayload(e.dataTransfer);
+    clearActiveDragPayload();
     if (!payload) return;
     const forceDuplicate = payload.kind === 'duplicate' || e.altKey || e.ctrlKey;
     callbacks.onDropOnCell(
@@ -353,12 +382,12 @@ function renderTile(
       source: { weekday: entry.weekday, dayPart: entry.dayPart },
     });
     if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'copy';
       e.dataTransfer.setDragImage(tile, 20, 29);
     }
   });
   dupHandle.addEventListener('dragend', () => {
     tile.classList.remove('is-dragging');
+    clearActiveDragPayload();
   });
   tile.appendChild(dupHandle);
 
@@ -370,12 +399,10 @@ function renderTile(
       seriesId: entry.seriesId,
       source: { weekday: entry.weekday, dayPart: entry.dayPart },
     });
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'copyMove';
-    }
   });
   tile.addEventListener('dragend', () => {
     tile.classList.remove('is-dragging');
+    clearActiveDragPayload();
   });
 
   // Click or keyboard activation opens quiet docked inspector highlighting this day

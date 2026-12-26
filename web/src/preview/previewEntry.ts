@@ -46,10 +46,11 @@ if (openMode === 'setup') {
   openMode === 'settings' ||
   openMode === 'movies' ||
   openMode === 'movies-plan' ||
+  openMode === 'movies-browse' ||
   openMode === 'waiting'
 ) {
   const tryOpen = () => {
-    if (openMode === 'movies' || openMode === 'movies-plan') {
+    if (openMode === 'movies' || openMode === 'movies-plan' || openMode === 'movies-browse') {
       const movieBtn = document.querySelector<HTMLButtonElement>('button[title="Evening Movie Picker"]');
       if (movieBtn) {
         movieBtn.click();
@@ -57,10 +58,13 @@ if (openMode === 'setup') {
           if (openMode === 'movies-plan') {
             const firstCard = document.querySelector<HTMLElement>('.onair-mcard');
             firstCard?.click();
+          } else if (openMode === 'movies-browse') {
+            const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.onair-movie-shelf-tabs .onair-tab-btn'));
+            tabs.find((b) => b.textContent?.includes('Browse'))?.click();
           }
           window.setTimeout(() => {
             document.documentElement.dataset.previewReady = '1';
-          }, 350);
+          }, 400);
         }, 320);
         return;
       }

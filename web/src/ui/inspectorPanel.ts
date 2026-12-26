@@ -15,7 +15,7 @@ import {
 } from '../core/time';
 import type { IsoWeekday, TrackedShowView, UpsertShowRequest } from '../core/types';
 import { createNumberStepper, createPosterElement, dayPartIcon, el, ICONS } from './dom';
-import { serializeDragPayload } from './matrixView';
+import { clearActiveDragPayload, serializeDragPayload } from './matrixView';
 
 export interface InspectorCallbacks {
   onClose: () => void;
@@ -69,9 +69,9 @@ export function renderInspectorPanel(
       kind: 'duplicate',
       seriesId: show.seriesId,
     });
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'copy';
-    }
+  });
+  posterBox.addEventListener('dragend', () => {
+    clearActiveDragPayload();
   });
 
   const info = el('div', 'onair-inspector-title-wrap');

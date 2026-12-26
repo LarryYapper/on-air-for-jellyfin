@@ -79,18 +79,18 @@ describe('dragDrop pure reducers', () => {
     expect(moved!.weekdayTimeSlots).toEqual({ 6: ['afternoon'] });
   });
 
-  it('duplicateShowIntoSlot adds target slot without removing existing slots (no modifier key + handle)', () => {
+  it('duplicateShowIntoSlot adds target weekday and enforces one part of day per weekday', () => {
     const show = makeShow({
       weekdays: [6],
       weekdayTimeSlots: { '6': ['afternoon'] },
     });
 
-    // Duplicate onto same day evening (Sat Afternoon + Sat Evening)
+    // Dropping onto same day Evening switches Sat cleanly to Evening (1 slot per day)
     const dupSameDay = duplicateShowIntoSlot(show, { weekday: 6, dayPart: 'evening' });
     expect(dupSameDay.weekdays).toEqual([6]);
-    expect(dupSameDay.weekdayTimeSlots[6]).toEqual(['afternoon', 'evening']);
+    expect(dupSameDay.weekdayTimeSlots[6]).toEqual(['evening']);
 
-    // Duplicate onto Sunday morning
+    // Duplicate onto Sunday morning keeps Sat Afternoon and adds Sun Morning
     const dupOtherDay = duplicateShowIntoSlot(show, { weekday: 7, dayPart: 'morning' });
     expect(dupOtherDay.weekdays).toEqual([6, 7]);
     expect(dupOtherDay.weekdayTimeSlots[6]).toEqual(['afternoon']);
@@ -126,9 +126,14 @@ describe('dragDrop pure reducers', () => {
     const withSun = toggleShowWeekday(show, 7);
     expect(withSun!.weekdays).toEqual([6, 7]);
 
-    // Add Morning to Saturday
+    // Switching Saturday to Morning replaces Evening (exclusive toggle per day!)
     const withSatMorning = toggleShowDaySlot(show, 6, 'morning');
-    expect(withSatMorning!.weekdayTimeSlots[6]).toEqual(['morning', 'evening']);
+    expect(withSatMorning!.weekdayTimeSlots[6]).toEqual(['morning']);
+
+    // Clicking the already-active slot on a multi-day show removes that day cleanly
+    const multi = makeShow({ weekdays: [6, 7], weekdayTimeSlots: { '6': ['evening'], '7': ['afternoon'] } });
+    const removedSun = toggleShowDaySlot(multi, 7, 'afternoon');
+    expect(removedSun!.weekdays).toEqual([6]);
 
     // Immediate airing reset clears constrained weekdays
     const airingConstrained = makeShow({ mode: 'airing', weekdays: [6, 7] });

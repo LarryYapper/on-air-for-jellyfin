@@ -66,6 +66,7 @@ interface MockMovie {
   year: number;
   runtime: number;
   played: boolean;
+  addedDaysAgo: number;
   accent: [string, string];
 }
 
@@ -295,12 +296,12 @@ const SERIES_CATALOG: MockSeries[] = [
 ];
 
 const MOVIE_CATALOG: MockMovie[] = [
-  { id: '22222222-2222-2222-2222-222222222201', name: 'Dune: Part Two', year: 2024, runtime: 166, played: false, accent: ['#c2410c', '#431407'] },
-  { id: '22222222-2222-2222-2222-222222222202', name: 'Blade Runner 2049', year: 2017, runtime: 164, played: false, accent: ['#be123c', '#0f172a'] },
-  { id: '22222222-2222-2222-2222-222222222203', name: 'Arrival', year: 2016, runtime: 116, played: false, accent: ['#475569', '#0f172a'] },
-  { id: '22222222-2222-2222-2222-222222222204', name: 'Past Lives', year: 2023, runtime: 106, played: false, accent: ['#6d28d9', '#1e1b4b'] },
-  { id: '22222222-2222-2222-2222-222222222205', name: 'Parasite', originalTitle: '기생충', year: 2019, runtime: 132, played: true, accent: ['#166534', '#052e16'] },
-  { id: '22222222-2222-2222-2222-222222222206', name: 'Interstellar', year: 2014, runtime: 169, played: false, accent: ['#1e40af', '#020617'] },
+  { id: '22222222-2222-2222-2222-222222222201', name: 'Dune: Part Two', year: 2024, runtime: 166, played: false, addedDaysAgo: 2, accent: ['#c2410c', '#431407'] },
+  { id: '22222222-2222-2222-2222-222222222202', name: 'Blade Runner 2049', year: 2017, runtime: 164, played: false, addedDaysAgo: 9, accent: ['#be123c', '#0f172a'] },
+  { id: '22222222-2222-2222-2222-222222222203', name: 'Arrival', year: 2016, runtime: 116, played: false, addedDaysAgo: 21, accent: ['#475569', '#0f172a'] },
+  { id: '22222222-2222-2222-2222-222222222204', name: 'Past Lives', year: 2023, runtime: 106, played: false, addedDaysAgo: 1, accent: ['#6d28d9', '#1e1b4b'] },
+  { id: '22222222-2222-2222-2222-222222222205', name: 'Parasite', originalTitle: '기생충', year: 2019, runtime: 132, played: true, addedDaysAgo: 45, accent: ['#166534', '#052e16'] },
+  { id: '22222222-2222-2222-2222-222222222206', name: 'Interstellar', year: 2014, runtime: 169, played: false, addedDaysAgo: 5, accent: ['#1e40af', '#020617'] },
 ];
 
 function getIsoDay(date: Date): IsoWeekday {
@@ -1253,9 +1254,25 @@ export function installMockJellyfinEnvironment(): void {
 
     if (path === 'Library/Movies' && method === 'GET') {
       const q = (url.searchParams.get('query') ?? '').trim().toLowerCase();
-      const matches: LibraryMovieItem[] = MOVIE_CATALOG.filter(
-        (m) => !q || m.name.toLowerCase().includes(q) || m.originalTitle?.toLowerCase().includes(q),
-      ).map((m) => ({
+      const unwatchedOnly = url.searchParams.get('unwatchedOnly') === 'true';
+      const sortBy = (url.searchParams.get('sortBy') ?? 'name').toLowerCase();
+      const skip = Math.max(0, parseInt(url.searchParams.get('skip') ?? '0', 10) || 0);
+      const limit = Math.max(1, parseInt(url.searchParams.get('limit') ?? '36', 10) || 36);
+
+      const filtered = MOVIE_CATALOG.filter(
+        (m) =>
+          (!unwatchedOnly || !m.played) &&
+          (!q || m.name.toLowerCase().includes(q) || m.originalTitle?.toLowerCase().includes(q)),
+      );
+
+      filtered.sort((a, b) => {
+        if (sortBy === 'dateadded') return a.addedDaysAgo - b.addedDaysAgo;
+        if (sortBy === 'year') return b.year - a.year;
+        if (sortBy === 'runtime') return a.runtime - b.runtime;
+        return titleFor(a).localeCompare(titleFor(b));
+      });
+
+      const matches: LibraryMovieItem[] = filtered.slice(skip, skip + limit).map((m) => ({
         movieId: m.id,
         title: titleFor(m),
         name: m.name,
@@ -1264,6 +1281,7 @@ export function installMockJellyfinEnvironment(): void {
         runtimeMinutes: m.runtime,
         imageTag: 'mock',
         isPlayed: m.played,
+        dateCreatedUtc: new Date(Date.now() - m.addedDaysAgo * 86_400_000).toISOString(),
         inWatchlist: state.movieWatchlist.includes(m.id),
         scheduledDates: state.scheduledMovies.filter((s) => s.movieId === m.id).map((s) => s.date),
       }));

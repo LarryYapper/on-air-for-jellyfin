@@ -199,6 +199,8 @@ export interface LibraryShowSearchItem {
   trackedStatus?: ShowStatus | null;
 }
 
+export type MovieSortBy = 'dateAdded' | 'name' | 'year' | 'runtime';
+
 export interface LibraryMovieItem {
   movieId: string;
   title: string;
@@ -208,6 +210,7 @@ export interface LibraryMovieItem {
   runtimeMinutes: number;
   imageTag?: string | null;
   isPlayed: boolean;
+  dateCreatedUtc?: string | null;
   inWatchlist: boolean;
   scheduledDates: string[];
 }

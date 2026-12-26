@@ -11,6 +11,7 @@ import {
 import type { MoviesPlanResponse, TrackedShowView, WeekPlanResponse } from '../src/core/types';
 import { createClearableSearchBar, createNumberStepper } from '../src/ui/dom';
 import { renderInspectorPanel } from '../src/ui/inspectorPanel';
+import { renderMatrixView } from '../src/ui/matrixView';
 import { renderUnassignedPanel } from '../src/ui/unassignedPanel';
 
 function makeBaseWeekPlan(): WeekPlanResponse {
@@ -233,5 +234,52 @@ describe('v1.2 optimistic updates, steppers, search clear, inspector & unassigne
     expect(cards[0].draggable).toBe(true);
     cards[0].click();
     expect(onQuickAdd).toHaveBeenCalledWith(plan.unassignedWatchingShows![0]);
+  });
+
+  it('dragging from Unassigned panel onto a matrix cell uses compatible effectAllowed/dropEffect and fires onDropOnCell', () => {
+    const plan = makeBaseWeekPlan();
+    const onDropOnCell = vi.fn();
+    const unassigned = renderUnassignedPanel([], plan.unassignedWatchingShows ?? [], {
+      onClose: vi.fn(),
+      onSelectTrackedShow: vi.fn(),
+      onQuickAddWatchingShow: vi.fn(),
+    });
+    const matrix = renderMatrixView(plan, {
+      selectedSeriesId: null,
+      selectedDay: null,
+      onSelectTile: vi.fn(),
+      onRemoveSlot: vi.fn(),
+      onDropOnCell,
+    });
+
+    const card = unassigned.querySelector<HTMLElement>('.onair-unassigned-card')!;
+    const thuEve = matrix.querySelector<HTMLElement>('.onair-matrix-cell[data-weekday="4"][data-day-part="evening"]')!;
+
+    const store = new Map<string, string>();
+    const dt = {
+      effectAllowed: 'uninitialized',
+      dropEffect: 'none',
+      setData: (type: string, val: string) => { store.set(type, val); },
+      getData: (type: string) => store.get(type) ?? '',
+    };
+
+    const dragStart = new Event('dragstart', { bubbles: true, cancelable: true }) as Event & { dataTransfer?: typeof dt };
+    dragStart.dataTransfer = dt;
+    card.dispatchEvent(dragStart);
+    expect(dt.effectAllowed).toBe('copyMove');
+
+    const dragOver = new Event('dragover', { bubbles: true, cancelable: true }) as Event & { dataTransfer?: typeof dt };
+    dragOver.dataTransfer = dt;
+    thuEve.dispatchEvent(dragOver);
+    expect(dragOver.defaultPrevented).toBe(true);
+    expect(['copy', 'move']).toContain(dt.dropEffect);
+
+    const drop = new Event('drop', { bubbles: true, cancelable: true }) as Event & { dataTransfer?: typeof dt };
+    drop.dataTransfer = dt;
+    thuEve.dispatchEvent(drop);
+
+    expect(onDropOnCell).toHaveBeenCalledTimes(1);
+    expect(onDropOnCell.mock.calls[0][0].seriesId).toBe('watch-1');
+    expect(onDropOnCell.mock.calls[0][1]).toEqual({ weekday: 4, dayPart: 'evening' });
   });
 });

@@ -4,6 +4,7 @@ import type {
   DayPlanResponse,
   LibraryMovieItem,
   LibraryShowSearchItem,
+  MovieSortBy,
   MoviesPlanResponse,
   OnboardingApplyRequest,
   OnboardingDiscoveryResponse,
@@ -242,8 +243,20 @@ export const onAirApi = {
     return items;
   },
 
-  async searchMovies(query: string, limit = 25, signal?: AbortSignal): Promise<LibraryMovieItem[]> {
-    const key = `${query.trim().toLowerCase()}|${limit}`;
+  async searchMovies(
+    query: string,
+    limit = 36,
+    signalOrOpts?: AbortSignal | { unwatchedOnly?: boolean; sortBy?: MovieSortBy; skip?: number; signal?: AbortSignal },
+  ): Promise<LibraryMovieItem[]> {
+    const opts =
+      signalOrOpts && 'aborted' in signalOrOpts
+        ? { signal: signalOrOpts }
+        : (signalOrOpts ?? {});
+    const unwatchedOnly = Boolean(opts.unwatchedOnly);
+    const sortBy: MovieSortBy = opts.sortBy ?? 'dateAdded';
+    const skip = Math.max(0, opts.skip ?? 0);
+
+    const key = `${query.trim().toLowerCase()}|${limit}|${skip}|${unwatchedOnly ? 'u' : 'a'}|${sortBy}`;
     const hit = movieSearchCache.get(key);
     if (hit && Date.now() - hit.fetchedAt < SEARCH_CACHE_TTL_MS) {
       return hit.items;
@@ -251,7 +264,13 @@ export const onAirApi = {
     const params = localContextParams();
     params.set('query', query);
     params.set('limit', String(limit));
-    const items = await requestJson<LibraryMovieItem[]>(`OnAir/Library/Movies?${params.toString()}`, { signal });
+    if (unwatchedOnly) params.set('unwatchedOnly', 'true');
+    if (sortBy) params.set('sortBy', sortBy);
+    if (skip > 0) params.set('skip', String(skip));
+
+    const items = await requestJson<LibraryMovieItem[]>(`OnAir/Library/Movies?${params.toString()}`, {
+      signal: opts.signal,
+    });
     movieSearchCache.set(key, { items, fetchedAt: Date.now() });
     trimSearchCache(movieSearchCache);
     return items;

@@ -90,13 +90,12 @@ export function createShowAtSlot(target: SlotCoord, mode: ShowMode = 'library'):
 }
 
 /**
- * Adds a show into a target (weekday, dayPart) cell without removing existing slots (used by '+' handle,
- * Alt/Ctrl+drag duplicate, inspector poster drag, or dropping an already-tracked show from search).
+ * Adds a show into a target (weekday, dayPart) cell while enforcing one part of day per weekday:
+ * if the show already has a slot on target.weekday, that day switches to target.dayPart cleanly.
  */
 export function duplicateShowIntoSlot(show: TrackedShowView, target: SlotCoord): UpsertShowRequest {
   const req = toUpsertRequest(show);
-  const current = req.weekdayTimeSlots[target.weekday] ?? [];
-  req.weekdayTimeSlots[target.weekday] = sortDayParts([...current, target.dayPart]);
+  req.weekdayTimeSlots[target.weekday] = [target.dayPart];
   if (!req.weekdays.includes(target.weekday)) {
     req.weekdays.push(target.weekday);
   }
@@ -108,6 +107,7 @@ export function duplicateShowIntoSlot(show: TrackedShowView, target: SlotCoord):
  * Moves a single slot from source to target.
  * If source and target are identical, returns null (no-op).
  * For an Airing show in Immediate mode (no weekdays), dragging onto a cell constrains it to that weekday & slot.
+ * Enforces one part of day per weekday on target.weekday.
  */
 export function moveShowSlot(
   show: TrackedShowView,
@@ -137,9 +137,8 @@ export function moveShowSlot(
     req.weekdays = req.weekdays.filter((d) => d !== source.weekday);
   }
 
-  // Add the target (weekday, dayPart) slot.
-  const dstParts = req.weekdayTimeSlots[target.weekday] ?? [];
-  req.weekdayTimeSlots[target.weekday] = sortDayParts([...dstParts, target.dayPart]);
+  // Assign target (weekday, dayPart) — one part of day per weekday.
+  req.weekdayTimeSlots[target.weekday] = [target.dayPart];
   if (!req.weekdays.includes(target.weekday)) {
     req.weekdays.push(target.weekday);
   }
@@ -201,7 +200,9 @@ export function toggleShowWeekday(show: TrackedShowView, weekday: IsoWeekday): U
 }
 
 /**
- * Toggles a specific Morning/Afternoon/Evening pill on one of the Inspector's per-day rows.
+ * Exclusive per-day part-of-day toggle on one of the Inspector's unified 7 weekday rows:
+ * - Clicking a different part of day switches that day cleanly to `[dayPart]`.
+ * - Clicking the already-selected part of day toggles that weekday off (unless it is the last day of a Library show).
  */
 export function toggleShowDaySlot(
   show: TrackedShowView,
@@ -210,16 +211,10 @@ export function toggleShowDaySlot(
 ): UpsertShowRequest | null {
   const req = toUpsertRequest(show);
   const current = req.weekdayTimeSlots[weekday] ?? [];
-  const exists = current.includes(dayPart);
+  const isAlreadyOnlySelected = current.length === 1 && current[0] === dayPart;
 
-  if (exists) {
-    const next = current.filter((p) => p !== dayPart);
-    if (next.length > 0) {
-      req.weekdayTimeSlots[weekday] = next;
-      return normalizeRequest(req);
-    }
-
-    // Removing the last slot of this day removes the day itself (unless last day of Library show).
+  if (isAlreadyOnlySelected) {
+    // Clicking the active slot again removes this day (unless last day of Library show).
     if (show.mode === 'library' && req.weekdays.length <= 1) {
       return null;
     }
@@ -229,7 +224,7 @@ export function toggleShowDaySlot(
     return normalizeRequest(req);
   }
 
-  req.weekdayTimeSlots[weekday] = sortDayParts([...current, dayPart]);
+  req.weekdayTimeSlots[weekday] = [dayPart];
   if (!req.weekdays.includes(weekday)) {
     req.weekdays.push(weekday);
   }

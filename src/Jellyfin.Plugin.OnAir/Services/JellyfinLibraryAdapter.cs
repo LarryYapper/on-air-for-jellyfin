@@ -478,25 +478,53 @@ public sealed class JellyfinLibraryAdapter
     }
 
     /// <summary>
-    /// Searches the user's accessible Jellyfin Movies library.
+    /// Searches or browses the user's accessible Jellyfin Movies library with optional
+    /// unwatched filtering, sorting (latest added, A-Z, release year, runtime), and pagination.
     /// </summary>
     public List<LibraryMovieItemDto> SearchMovies(
         JellyfinUser user,
         string? query,
         int limit,
         WatchPlanData plan,
-        DateOnly localToday)
+        DateOnly localToday,
+        bool unwatchedOnly = false,
+        string? sortBy = null,
+        int skip = 0)
     {
         var clampedLimit = Math.Clamp(limit, 1, 100);
+        var clampedSkip = Math.Max(0, skip);
         var trimmed = query?.Trim();
+
+        var sortMode = (sortBy ?? string.Empty).Trim().ToLowerInvariant();
+        (ItemSortBy, JellyfinSortOrder)[] orderBy = sortMode switch
+        {
+            "dateadded" or "latest" or "datecreated" =>
+            [
+                (ItemSortBy.DateCreated, JellyfinSortOrder.Descending),
+                (ItemSortBy.SortName, JellyfinSortOrder.Ascending)
+            ],
+            "year" or "release" =>
+            [
+                (ItemSortBy.ProductionYear, JellyfinSortOrder.Descending),
+                (ItemSortBy.SortName, JellyfinSortOrder.Ascending)
+            ],
+            "runtime" =>
+            [
+                (ItemSortBy.Runtime, JellyfinSortOrder.Ascending),
+                (ItemSortBy.SortName, JellyfinSortOrder.Ascending)
+            ],
+            _ => [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
+        };
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             IncludeItemTypes = [BaseItemKind.Movie],
             Recursive = true,
             SearchTerm = string.IsNullOrEmpty(trimmed) ? null : trimmed,
+            IsPlayed = unwatchedOnly ? false : null,
+            StartIndex = clampedSkip > 0 ? clampedSkip : null,
             Limit = clampedLimit,
-            OrderBy = [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
+            OrderBy = orderBy
         });
 
         var watchlistIds = plan.MovieWatchlist.Select(w => w.MovieId).ToHashSet();
@@ -525,6 +553,7 @@ public sealed class JellyfinLibraryAdapter
                 RuntimeMinutes = TicksToMinutes(movie.RunTimeTicks) ?? FallbackMovieRuntimeMinutes,
                 ImageTag = GetImageTag(movie, ImageType.Primary),
                 IsPlayed = userData?.Played == true,
+                DateCreatedUtc = movie.DateCreated == default ? null : DateTime.SpecifyKind(movie.DateCreated, DateTimeKind.Utc),
                 InWatchlist = watchlistIds.Contains(movie.Id),
                 ScheduledDates = scheduledByMovie.TryGetValue(movie.Id, out var dates) ? dates : new List<string>()
             });

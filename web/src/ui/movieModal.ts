@@ -19,6 +19,7 @@ import { ALL_WEEKDAYS, formatDuration, formatShortDate, WEEKDAY_SHORT } from '..
 import type {
   IsoWeekday,
   LibraryMovieItem,
+  MovieSortBy,
   MoviesPlanResponse,
   ScheduledMovieView,
 } from '../core/types';
@@ -34,6 +35,27 @@ type WeekdayAssignMode = 'closestFree' | 'next';
 type ShelfMode = 'watchlist' | 'browse';
 
 const MOVIE_DRAG_MIME = 'application/x-onair-movie';
+const BROWSE_PAGE_SIZE = 48;
+let activeMovieDragId: string | null = null;
+
+function clearActiveMovieDrag(): void {
+  activeMovieDragId = null;
+  document.querySelectorAll('.onair-movie-cal-day.is-drop-target').forEach((n) => {
+    n.classList.remove('is-drop-target');
+  });
+}
+
+function formatAddedRelative(isoUtc?: string | null): string | null {
+  if (!isoUtc) return null;
+  const dt = new Date(isoUtc);
+  if (Number.isNaN(dt.getTime())) return null;
+  const diffDays = Math.floor((Date.now() - dt.getTime()) / 86_400_000);
+  if (diffDays <= 0) return 'Added today';
+  if (diffDays === 1) return 'Added yesterday';
+  if (diffDays < 14) return `Added ${diffDays}d ago`;
+  const short = dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return `Added ${short}`;
+}
 
 export class MovieModalController {
   private managedDialog: ManagedDialog | null = null;
@@ -43,6 +65,9 @@ export class MovieModalController {
   private browseMovies: LibraryMovieItem[] = [];
   private browseLoaded = false;
   private browseLoading = false;
+  private browseHasMore = false;
+  private browseUnwatchedOnly = true;
+  private browseSortBy: MovieSortBy = 'dateAdded';
   private shelfMode: ShelfMode = 'watchlist';
   private weekOffset = 0;
   private selectedMovie: LibraryMovieItem | null = null;
@@ -216,11 +241,23 @@ export class MovieModalController {
     return null;
   }
 
-  private async ensureBrowseLoaded(): Promise<void> {
-    if (this.browseLoaded || this.browseLoading) return;
+  private async ensureBrowseLoaded(reset = false): Promise<void> {
+    if (this.browseLoading) return;
+    if (this.browseLoaded && !reset) return;
     this.browseLoading = true;
+    const skip = reset ? 0 : this.browseMovies.length;
+    if (reset) {
+      this.browseMovies = [];
+      this.browseHasMore = false;
+    }
     try {
-      this.browseMovies = await onAirApi.searchMovies('', 36);
+      const page = await onAirApi.searchMovies('', BROWSE_PAGE_SIZE, {
+        unwatchedOnly: this.browseUnwatchedOnly,
+        sortBy: this.browseSortBy,
+        skip,
+      });
+      this.browseMovies = reset ? page : [...this.browseMovies, ...page];
+      this.browseHasMore = page.length === BROWSE_PAGE_SIZE;
       this.browseLoaded = true;
       if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
         this.renderShelfOnly();
@@ -517,7 +554,9 @@ export class MovieModalController {
       });
       dayCol.addEventListener('dragover', (e) => {
         e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'move' ? 'move' : 'copy';
+        }
       });
       dayCol.addEventListener('dragleave', () => {
         dragDepth = Math.max(0, dragDepth - 1);
@@ -525,9 +564,13 @@ export class MovieModalController {
       });
       dayCol.addEventListener('drop', (e) => {
         e.preventDefault();
+        e.stopPropagation();
         dragDepth = 0;
-        dayCol.classList.remove('is-drop-target');
-        const movieId = e.dataTransfer?.getData(MOVIE_DRAG_MIME) || e.dataTransfer?.getData('text/plain');
+        const movieId =
+          e.dataTransfer?.getData(MOVIE_DRAG_MIME) ||
+          e.dataTransfer?.getData('text/plain') ||
+          activeMovieDragId;
+        clearActiveMovieDrag();
         if (movieId) {
           void this.handleSchedule(movieId, iso);
         }
@@ -577,10 +620,66 @@ export class MovieModalController {
 
     const head = el('div', 'onair-movie-shelf-head');
 
+    const renderFilterSortControls = (): HTMLElement => {
+      const controls = el('div', 'onair-movie-shelf-controls');
+
+      const unwatchedBtn = el(
+        'button',
+        `onair-movie-filter-pill ${this.browseUnwatchedOnly ? 'is-active' : ''}`,
+        this.browseUnwatchedOnly ? 'Unwatched only ✓' : 'Unwatched only',
+      );
+      unwatchedBtn.type = 'button';
+      unwatchedBtn.setAttribute('aria-pressed', String(this.browseUnwatchedOnly));
+      unwatchedBtn.title = this.browseUnwatchedOnly
+        ? 'Showing unwatched movies only. Click to include watched movies.'
+        : 'Showing all movies. Click to hide watched movies.';
+      unwatchedBtn.addEventListener('click', () => {
+        this.browseUnwatchedOnly = !this.browseUnwatchedOnly;
+        if (isSearching) {
+          void this.runMovieSearch(this.searchQuery);
+        } else {
+          this.browseLoaded = false;
+          this.populateShelf(container, data);
+          void this.ensureBrowseLoaded(true);
+        }
+      });
+
+      const sortSel = document.createElement('select');
+      sortSel.className = 'onair-movie-sort-select';
+      sortSel.setAttribute('aria-label', 'Sort movies by');
+      for (const opt of [
+        { value: 'dateAdded' as MovieSortBy, label: 'Latest added' },
+        { value: 'name' as MovieSortBy, label: 'A – Z' },
+        { value: 'year' as MovieSortBy, label: 'Release year' },
+        { value: 'runtime' as MovieSortBy, label: 'Shortest first' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = this.browseSortBy === opt.value;
+        sortSel.appendChild(o);
+      }
+      sortSel.addEventListener('change', () => {
+        this.browseSortBy = sortSel.value as MovieSortBy;
+        if (isSearching) {
+          void this.runMovieSearch(this.searchQuery);
+        } else {
+          this.browseLoaded = false;
+          this.populateShelf(container, data);
+          void this.ensureBrowseLoaded(true);
+        }
+      });
+
+      controls.append(unwatchedBtn, sortSel);
+      return controls;
+    };
+
     if (isSearching) {
       head.appendChild(
         el('div', 'onair-movie-shelf-search-title', `Library Matches (${this.searchResults.length})`),
       );
+      const right = el('div', 'onair-movie-shelf-right');
+      right.appendChild(renderFilterSortControls());
       const clearLink = el('button', 'onair-btn-quiet onair-btn-xs', 'Back to Watchlist');
       clearLink.type = 'button';
       clearLink.addEventListener('click', () => {
@@ -588,7 +687,8 @@ export class MovieModalController {
         this.searchResults = [];
         this.render();
       });
-      head.appendChild(clearLink);
+      right.appendChild(clearLink);
+      head.appendChild(right);
     } else {
       const tabs = el('div', 'onair-movie-shelf-tabs');
       tabs.setAttribute('role', 'tablist');
@@ -617,16 +717,21 @@ export class MovieModalController {
       tabs.append(wlTab, browseTab);
       head.appendChild(tabs);
 
-      if (this.selectedTargetDate) {
-        const hint = el(
-          'span',
-          'onair-movie-target-pill',
-          `Assigning to ${this.formatDateFriendly(this.selectedTargetDate, data)}`,
+      const right = el('div', 'onair-movie-shelf-right');
+      if (this.shelfMode === 'browse') {
+        right.appendChild(renderFilterSortControls());
+      } else if (this.selectedTargetDate) {
+        right.appendChild(
+          el(
+            'span',
+            'onair-movie-target-pill',
+            `Assigning to ${this.formatDateFriendly(this.selectedTargetDate, data)}`,
+          ),
         );
-        head.appendChild(hint);
       } else {
-        head.appendChild(el('span', 'onair-movie-shelf-hint', 'Drag onto an evening above or click to plan'));
+        right.appendChild(el('span', 'onair-movie-shelf-hint', 'Drag onto an evening above or click to plan'));
       }
+      head.appendChild(right);
     }
 
     container.appendChild(head);
@@ -642,23 +747,48 @@ export class MovieModalController {
       scroll.appendChild(el('div', 'onair-movie-empty', 'Loading library movies…'));
     } else if (items.length === 0) {
       const msg = isSearching
-        ? 'No matching movies found in your library.'
+        ? (this.browseUnwatchedOnly
+            ? 'No matching unwatched movies found. Toggle off "Unwatched only" to include watched films.'
+            : 'No matching movies found in your library.')
         : this.shelfMode === 'watchlist'
           ? 'Your watchlist is empty. Search above or switch to Browse Library to bookmark movies.'
-          : 'No movies found in your Jellyfin library.';
+          : (this.browseUnwatchedOnly
+              ? 'No unwatched movies found in your library. Toggle off "Unwatched only" to browse watched films.'
+              : 'No movies found in your Jellyfin library.');
       scroll.appendChild(el('div', 'onair-movie-empty', msg));
     } else {
       const grid = el('div', 'onair-movie-grid');
+      const showAddedDate = (isSearching || this.shelfMode === 'browse') && this.browseSortBy === 'dateAdded';
       for (const movie of items) {
-        grid.appendChild(this.renderCleanMovieCard(movie, data));
+        grid.appendChild(this.renderCleanMovieCard(movie, data, showAddedDate));
       }
       scroll.appendChild(grid);
+
+      if (!isSearching && this.shelfMode === 'browse' && this.browseHasMore) {
+        const moreWrap = el('div', 'onair-movie-load-more-wrap');
+        const moreBtn = el(
+          'button',
+          'onair-btn-quiet onair-movie-load-more',
+          this.browseLoading ? 'Loading…' : 'Load more movies',
+        );
+        moreBtn.type = 'button';
+        moreBtn.disabled = this.browseLoading;
+        moreBtn.addEventListener('click', () => {
+          void this.ensureBrowseLoaded(false);
+        });
+        moreWrap.appendChild(moreBtn);
+        scroll.appendChild(moreWrap);
+      }
     }
 
     container.appendChild(scroll);
   }
 
-  private renderCleanMovieCard(movie: LibraryMovieItem, data: MoviesPlanResponse): HTMLElement {
+  private renderCleanMovieCard(
+    movie: LibraryMovieItem,
+    data: MoviesPlanResponse,
+    showAddedDate = false,
+  ): HTMLElement {
     const isSelected = this.selectedMovie?.movieId === movie.movieId;
     const inWatchlist = data.watchlist.some((w) => w.movieId === movie.movieId);
     const plannedDates = this.allScheduled(data)
@@ -673,14 +803,22 @@ export class MovieModalController {
     if (isSelected) card.classList.add('is-selected');
 
     card.addEventListener('dragstart', (e) => {
+      activeMovieDragId = movie.movieId;
       card.classList.add('is-dragging');
       if (e.dataTransfer) {
-        e.dataTransfer.setData(MOVIE_DRAG_MIME, movie.movieId);
-        e.dataTransfer.setData('text/plain', movie.movieId);
-        e.dataTransfer.effectAllowed = 'copy';
+        try {
+          e.dataTransfer.setData(MOVIE_DRAG_MIME, movie.movieId);
+          e.dataTransfer.setData('text/plain', movie.movieId);
+          e.dataTransfer.effectAllowed = 'copyMove';
+        } catch {
+          // Fallback to activeMovieDragId.
+        }
       }
     });
-    card.addEventListener('dragend', () => card.classList.remove('is-dragging'));
+    card.addEventListener('dragend', () => {
+      card.classList.remove('is-dragging');
+      clearActiveMovieDrag();
+    });
 
     card.addEventListener('click', () => {
       this.selectedMovie = movie;
@@ -724,7 +862,9 @@ export class MovieModalController {
     const metaParts: string[] = [];
     if (movie.productionYear) metaParts.push(String(movie.productionYear));
     if (movie.runtimeMinutes) metaParts.push(formatDuration(movie.runtimeMinutes));
-    if (movie.isPlayed) metaParts.push('Watched');
+    const addedStr = showAddedDate ? formatAddedRelative(movie.dateCreatedUtc) : null;
+    if (addedStr) metaParts.push(addedStr);
+    else if (movie.isPlayed) metaParts.push('Watched');
     const subEl = el('div', 'onair-mcard-sub', metaParts.join(' · '));
 
     const footRow = el('div', 'onair-mcard-foot');
@@ -1076,7 +1216,11 @@ export class MovieModalController {
     const ctrl = new AbortController();
     this.searchAbort = ctrl;
     try {
-      this.searchResults = await onAirApi.searchMovies(trimmed, 24, ctrl.signal);
+      this.searchResults = await onAirApi.searchMovies(trimmed, 36, {
+        unwatchedOnly: this.browseUnwatchedOnly,
+        sortBy: this.browseSortBy,
+        signal: ctrl.signal,
+      });
       if (!ctrl.signal.aborted) {
         this.renderShelfOnly();
       }

@@ -329,6 +329,9 @@ public sealed class OnAirController : ControllerBase
     public async Task<ActionResult> SearchMovies(
         [FromQuery] string? query,
         [FromQuery] int limit = 30,
+        [FromQuery] bool unwatchedOnly = false,
+        [FromQuery] string? sortBy = null,
+        [FromQuery] int skip = 0,
         [FromQuery] string? localDate = null,
         [FromQuery] int? tzOffsetMinutes = null,
         CancellationToken cancellationToken = default)
@@ -339,7 +342,15 @@ public sealed class OnAirController : ControllerBase
         }
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
-        var results = await _service.SearchMoviesAsync(user, query, limit, today, cancellationToken).ConfigureAwait(false);
+        var results = await _service.SearchMoviesAsync(
+            user,
+            query,
+            limit,
+            today,
+            unwatchedOnly,
+            sortBy,
+            skip,
+            cancellationToken).ConfigureAwait(false);
         return CamelOk(results);
     }
 

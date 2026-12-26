@@ -112,32 +112,31 @@ describe('onboarding core helpers', () => {
     expect(shiftWeekday(7, 1)).toBe(1);
   });
 
-  it('supports multiple independent parts of day per weekday and accurate preview runtimes', () => {
+  it('toggles one exclusive part of day per weekday and computes accurate preview runtimes', () => {
     const show = makeShow({ seriesId: 's1', title: 'Overcompensating', defaultRuntimeMinutes: 38 });
     const byId = new Map([[show.seriesId, show]]);
     const drafts = buildInitialShowDrafts([show], 0);
     const draft = drafts.get('s1')!;
 
-    // Pick Tue and Sat
+    // Pick Tue and Sat (both seed with Evening)
     toggleDraftWeekday(draft, 2);
     toggleDraftWeekday(draft, 6);
-    // Give Sat both Morning & Evening; change Tue to Afternoon only
+    // Switch Sat to Morning and Tue to Afternoon (1 exclusive slot per day!)
     toggleDraftWeekdaySlot(draft, 6, 'morning');
     toggleDraftWeekdaySlot(draft, 2, 'afternoon');
-    toggleDraftWeekdaySlot(draft, 2, 'evening');
 
     expect(getDraftSlotsForWeekday(draft, 2)).toEqual(['afternoon']);
-    expect(getDraftSlotsForWeekday(draft, 6)).toEqual(['morning', 'evening']);
+    expect(getDraftSlotsForWeekday(draft, 6)).toEqual(['morning']);
 
     const preview = computeWizardWeekPreview(drafts, byId, BASE_PREFS);
     expect(preview.days.find((d) => d.weekday === 2)?.minutes).toBe(38);
-    expect(preview.days.find((d) => d.weekday === 6)?.minutes).toBe(76);
+    expect(preview.days.find((d) => d.weekday === 6)?.minutes).toBe(38);
 
     const selections = buildApplySelections(drafts);
     expect(selections[0].weekdayTimeSlots[2]).toEqual(['afternoon']);
-    expect(selections[0].weekdayTimeSlots[6]).toEqual(['morning', 'evening']);
+    expect(selections[0].weekdayTimeSlots[6]).toEqual(['morning']);
 
-    // Unchecking the last remaining slot on Tue removes Tue cleanly
+    // Clicking the already-selected slot on Tue toggles Tue off cleanly
     toggleDraftWeekdaySlot(draft, 2, 'afternoon');
     expect(draft.weekdays).toEqual([6]);
   });

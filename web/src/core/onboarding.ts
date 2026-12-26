@@ -115,31 +115,30 @@ export function toggleDraftWeekday(draft: WizardShowDraft, weekday: IsoWeekday):
   }
 }
 
+/**
+ * Exclusive per-day part-of-day toggle in the Setup Wizard:
+ * - Selecting another part of day switches that weekday to `[part]`.
+ * - Clicking the already-selected part of day toggles that weekday off cleanly.
+ */
 export function toggleDraftWeekdaySlot(
   draft: WizardShowDraft,
   weekday: IsoWeekday,
   part: DayPart,
 ): void {
   const current = getDraftSlotsForWeekday(draft, weekday);
-  let next: DayPart[];
-  if (current.includes(part)) {
-    next = current.filter((p) => p !== part);
-  } else {
-    next = sortDayParts([...current, part]);
-    draft.dayPart = part;
-  }
+  const isAlreadyOnlySelected = draft.weekdays.includes(weekday) && current.length === 1 && current[0] === part;
 
-  if (next.length === 0) {
-    // Unchecking the last remaining part of day removes that weekday cleanly.
+  if (isAlreadyOnlySelected) {
     draft.weekdays = draft.weekdays.filter((d) => d !== weekday);
     delete draft.weekdayTimeSlots[weekday];
     return;
   }
 
+  draft.dayPart = part;
   if (!draft.weekdays.includes(weekday)) {
     draft.weekdays = [...draft.weekdays, weekday].sort((a, b) => a - b);
   }
-  draft.weekdayTimeSlots[weekday] = next;
+  draft.weekdayTimeSlots[weekday] = [part];
 }
 
 export function detectMatchingPreset(prefs: UserPreferences): RhythmPresetId | null {

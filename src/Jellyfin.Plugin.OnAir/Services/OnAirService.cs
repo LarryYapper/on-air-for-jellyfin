@@ -702,10 +702,13 @@ public sealed class OnAirService
         string? query,
         int limit,
         DateOnly localToday,
+        bool unwatchedOnly = false,
+        string? sortBy = null,
+        int skip = 0,
         CancellationToken cancellationToken = default)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        return _library.SearchMovies(user, query, limit, plan, localToday);
+        return _library.SearchMovies(user, query, limit, plan, localToday, unwatchedOnly, sortBy, skip);
     }
 
     public async Task<MoviesPlanResponseDto> GetMoviesPlanAsync(

@@ -335,6 +335,8 @@ public sealed class LibraryMovieItemDto
 
     public bool IsPlayed { get; set; }
 
+    public DateTime? DateCreatedUtc { get; set; }
+
     public bool InWatchlist { get; set; }
 
     public List<string> ScheduledDates { get; set; } = new();

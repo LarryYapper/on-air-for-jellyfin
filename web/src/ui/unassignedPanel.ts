@@ -1,7 +1,7 @@
 import { formatDuration } from '../core/time';
 import type { TrackedShowView, UnassignedWatchingShow } from '../core/types';
 import { createPosterElement, el, ICONS } from './dom';
-import { serializeDragPayload } from './matrixView';
+import { clearActiveDragPayload, serializeDragPayload } from './matrixView';
 
 export interface UnassignedPanelCallbacks {
   onClose: () => void;
@@ -89,11 +89,11 @@ export function renderUnassignedPanel(
           kind: 'duplicate',
           seriesId: show.seriesId,
         });
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'move';
-        }
       });
-      card.addEventListener('dragend', () => card.classList.remove('is-dragging'));
+      card.addEventListener('dragend', () => {
+        card.classList.remove('is-dragging');
+        clearActiveDragPayload();
+      });
       card.addEventListener('click', () => callbacks.onSelectTrackedShow(show.seriesId));
       card.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -151,11 +151,11 @@ export function renderUnassignedPanel(
           seriesId: show.seriesId,
           modeHint: 'library',
         });
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'copy';
-        }
       });
-      card.addEventListener('dragend', () => card.classList.remove('is-dragging'));
+      card.addEventListener('dragend', () => {
+        card.classList.remove('is-dragging');
+        clearActiveDragPayload();
+      });
       card.addEventListener('click', () => callbacks.onQuickAddWatchingShow(show));
       card.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
