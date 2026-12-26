@@ -1,0 +1,36 @@
+[
+    {
+        "guid":  "7f2f6a94-6a98-4b75-9a2e-6d4b0f3e19c4",
+        "name":  "On Air",
+        "description":  "Intentional TV Shows \u0026 Movies Watch Planner directly on the Jellyfin Home screen. Assign library shows to weekly Morning/Afternoon/Evening cadences, track airing shows with hiatus detection, park finished seasons in a Waiting shelf with automatic new-season alerts, and pin evening movies from your personal watchlist.",
+        "overview":  "Intentional TV Shows \u0026 Movies Watch Planner for Jellyfin.",
+        "owner":  "LarryYapper",
+        "category":  "General",
+        "versions":  [
+                         {
+                             "version":  "1.0.0.2",
+                             "changelog":  "On Air Watch Planner 1.0.0 for Jellyfin 12.x (.NET 10).",
+                             "targetAbi":  "12.0.0.0",
+                             "sourceUrl":  "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v1.0.0/on-air_1.0.0.2_jf12.zip",
+                             "checksum":  "23b42377d98a1f6cf9c6bf2ddf4a386b",
+                             "timestamp":  "2026-12-26T09:21:01Z"
+                         },
+                         {
+                             "version":  "1.0.0.1",
+                             "changelog":  "On Air Watch Planner 1.0.0 for Jellyfin 10.11.x (.NET 9).",
+                             "targetAbi":  "10.11.0.0",
+                             "sourceUrl":  "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v1.0.0/on-air_1.0.0.1_jf10.11.zip",
+                             "checksum":  "84ba0ecc21a2caa63870994647df10ef",
+                             "timestamp":  "2026-12-26T09:21:01Z"
+                         },
+                         {
+                             "version":  "1.0.0.0",
+                             "changelog":  "On Air Watch Planner 1.0.0 for Jellyfin 10.10.x (.NET 8).",
+                             "targetAbi":  "10.10.0.0",
+                             "sourceUrl":  "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v1.0.0/on-air_1.0.0.0_jf10.10.zip",
+                             "checksum":  "4a531a309ff545f070e0fde877f0dffb",
+                             "timestamp":  "2026-12-26T09:21:01Z"
+                         }
+                     ]
+    }
+]

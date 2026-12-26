@@ -1,0 +1,85 @@
+name: Build & Release On Air
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '3-part base version (e.g. 1.0.1; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
+        required: true
+        default: '1.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - name: Setup .NET 8 and .NET 10 SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Build & test frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Build, test & package Jellyfin 10.10, 10.11, and 12 plugins
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v${{ inputs.version }}" }
+          $rawVer = if ("${{ inputs.version }}") { "${{ inputs.version }}" } else { $tag.TrimStart('v') }
+          $parts = $rawVer.Split('.')
+          while ($parts.Count -lt 3) { $parts += '0' }
+          $baseVer3 = ($parts[0..2]) -join '.'
+          $repoUrl = "https://github.com/${{ github.repository }}"
+
+          ./scripts/package.ps1 -Version $baseVer3 -TagName $tag -RepositoryUrl $repoUrl
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          echo "BASE_VER=$baseVer3" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            dist/on-air_*.zip
+            manifest.json
+
+      - name: Commit updated manifest.json to main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cp manifest.json /tmp/onair-manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp /tmp/onair-manifest.json manifest.json
+          git add manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): update manifest.json for ${{ env.RELEASE_TAG }} [skip ci]"
+            git push origin main
+          fi

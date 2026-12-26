@@ -1,0 +1,194 @@
+using Jellyfin.Plugin.OnAir.Models;
+using Jellyfin.Plugin.OnAir.Scheduling;
+using Xunit;
+
+namespace Jellyfin.Plugin.OnAir.Tests;
+
+public sealed class MovieScheduleTests
+{
+    private static readonly DateOnly Saturday = new(2026, 12, 26); // ISO Saturday (6)
+
+    [Fact]
+    public void ResolveNextWeekday_AlwaysPicksStrictlyUpcomingDate()
+    {
+        // Saturday Dec 26 -> Next Sunday = Dec 27 (+1d), Next Friday = Jan 1 (+6d), Next Saturday = Jan 2 (+7d).
+        Assert.Equal(new DateOnly(2026, 12, 27), MovieScheduleHelper.ResolveNextWeekday(Saturday, IsoWeekday.Sunday));
+        Assert.Equal(new DateOnly(2026, 12, 28), MovieScheduleHelper.ResolveNextWeekday(Saturday, IsoWeekday.Monday));
+        Assert.Equal(new DateOnly(2027, 1, 1), MovieScheduleHelper.ResolveNextWeekday(Saturday, IsoWeekday.Friday));
+        Assert.Equal(new DateOnly(2027, 1, 2), MovieScheduleHelper.ResolveNextWeekday(Saturday, IsoWeekday.Saturday));
+    }
+
+    [Fact]
+    public void ResolveClosestFreeWeekday_SkipsOccupiedMovieDatesIndefinitely()
+    {
+        var occupied = new HashSet<DateOnly>
+        {
+            new(2026, 12, 26), // Sat today occupied
+            new(2027, 1, 1),   // Fri #1 occupied
+            new(2027, 1, 8),   // Fri #2 occupied
+            new(2027, 1, 15)   // Fri #3 occupied
+        };
+
+        // Closest free Saturday skips today (occupied) -> Jan 2
+        Assert.Equal(new DateOnly(2027, 1, 2), MovieScheduleHelper.ResolveClosestFreeWeekday(Saturday, IsoWeekday.Saturday, occupied));
+
+        // Closest free Friday skips Jan 1, Jan 8, Jan 15 -> Jan 22
+        Assert.Equal(new DateOnly(2027, 1, 22), MovieScheduleHelper.ResolveClosestFreeWeekday(Saturday, IsoWeekday.Friday, occupied));
+
+        // Closest free Saturday when today is NOT occupied returns today
+        Assert.Equal(Saturday, MovieScheduleHelper.ResolveClosestFreeWeekday(Saturday, IsoWeekday.Saturday, new HashSet<DateOnly>()));
+    }
+
+    [Fact]
+    public void DayPlan_MovieNightDefault_PausesEveningLibraryTvButKeepsMorningAiringAndTomorrowNextUp()
+    {
+        var librarySeriesId = Guid.NewGuid();
+        var airingSeriesId = Guid.NewGuid();
+        var movieId = Guid.NewGuid();
+
+        var ep1 = new EpisodeSnapshot(Guid.NewGuid(), librarySeriesId, 1, 1, "Morning Ep", 30, null, false, null, null);
+        var ep2 = new EpisodeSnapshot(Guid.NewGuid(), librarySeriesId, 1, 2, "Next Ep", 30, null, false, null, null);
+        var airingEp = new EpisodeSnapshot(Guid.NewGuid(), airingSeriesId, 3, 4, "Live Drop", 58, Saturday, false, null, null);
+
+        var plan = new WatchPlanData
+        {
+            Preferences = new UserPreferences { MovieEveningBehavior = MovieEveningBehavior.PauseEveningTv },
+            Shows =
+            [
+                new TrackedShow
+                {
+                    SeriesId = librarySeriesId,
+                    Mode = ShowMode.Library,
+                    Weekdays = [6, 7], // Sat & Sun
+                    WeekdayTimeSlots = new Dictionary<int, List<DayPart>>
+                    {
+                        [6] = [DayPart.Morning, DayPart.Evening],
+                        [7] = [DayPart.Evening]
+                    }
+                },
+                new TrackedShow
+                {
+                    SeriesId = airingSeriesId,
+                    Mode = ShowMode.Airing,
+                    Weekdays = [],
+                    PreferredTimeOfDay = DayPart.Evening,
+                    AirOffsetDays = 0
+                }
+            ],
+            ScheduledMovies =
+            [
+                new ScheduledMovie { MovieId = movieId, Date = Saturday } // Inherits PauseEveningTv
+            ]
+        };
+
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [librarySeriesId] = new(librarySeriesId, "Andor", null, 2022, 46, "t", null, "Ended", null, [ep1, ep2], ep1),
+            [airingSeriesId] = new(airingSeriesId, "The White Lotus", null, 2021, 58, "t", null, "Continuing", null, [airingEp], airingEp)
+        };
+
+        var movieMap = new Dictionary<Guid, MovieSnapshot>
+        {
+            [movieId] = new(movieId, "Dune: Part Two", null, 2024, 166, "m", false, null)
+        };
+
+        var result = DayPlanResolver.Resolve(
+            plan, seriesMap, movieMap, new Dictionary<string, TmdbShowInfo>(),
+            localToday: Saturday, localHour: 20, tzOffsetMinutes: 0);
+
+        // Today should have: Morning Library TV (ep1), Evening Airing TV (Live Drop), and Movie (Dune).
+        // Evening Library TV slot is paused!
+        Assert.Equal(3, result.Today.Items.Count);
+        Assert.Equal(DayPart.Morning, result.Today.Items[0].DayPart);
+        Assert.Equal("S01E01", result.Today.Items[0].EpisodeCode);
+        Assert.Equal(ShowMode.Airing, result.Today.Items[1].ShowMode);
+        Assert.Equal(DayPlanItemKind.Movie, result.Today.Items[2].Kind);
+
+        // Tomorrow (Sunday) projects ep2 (only 1 uncompleted slot on Saturday, NOT 2!).
+        var tmr = Assert.Single(result.Tomorrow.Items);
+        Assert.Equal("S01E02", tmr.EpisodeCode);
+    }
+
+    [Fact]
+    public void DayPlan_PerMovieOverride_OverridesGlobalMovieEveningBehavior()
+    {
+        var seriesId = Guid.NewGuid();
+        var movieId = Guid.NewGuid();
+        var ep1 = new EpisodeSnapshot(Guid.NewGuid(), seriesId, 1, 1, "Ep1", 45, null, false, null, null);
+
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [seriesId] = new(seriesId, "Severance", null, 2022, 48, "t", null, "Continuing", null, [ep1], ep1)
+        };
+        var movieMap = new Dictionary<Guid, MovieSnapshot>
+        {
+            [movieId] = new(movieId, "Arrival", null, 2016, 116, "m", false, null)
+        };
+
+        // Case 1: Global PauseEveningTv, per-movie override = false -> Coexist!
+        var planCoexistOverride = new WatchPlanData
+        {
+            Preferences = new UserPreferences { MovieEveningBehavior = MovieEveningBehavior.PauseEveningTv },
+            Shows = [new TrackedShow { SeriesId = seriesId, Weekdays = [6], WeekdayTimeSlots = new() { [6] = [DayPart.Evening] } }],
+            ScheduledMovies = [new ScheduledMovie { MovieId = movieId, Date = Saturday, PauseEveningTvOverride = false }]
+        };
+
+        var res1 = DayPlanResolver.Resolve(planCoexistOverride, seriesMap, movieMap, new Dictionary<string, TmdbShowInfo>(), Saturday, 20, 0);
+        Assert.Equal(2, res1.Today.Items.Count);
+        Assert.Equal(DayPlanItemKind.Episode, res1.Today.Items[0].Kind);
+        Assert.Equal(DayPlanItemKind.Movie, res1.Today.Items[1].Kind);
+
+        // Case 2: Global Coexist, per-movie override = true -> Paused!
+        var planPauseOverride = new WatchPlanData
+        {
+            Preferences = new UserPreferences { MovieEveningBehavior = MovieEveningBehavior.Coexist },
+            Shows = [new TrackedShow { SeriesId = seriesId, Weekdays = [6], WeekdayTimeSlots = new() { [6] = [DayPart.Evening] } }],
+            ScheduledMovies = [new ScheduledMovie { MovieId = movieId, Date = Saturday, PauseEveningTvOverride = true }]
+        };
+
+        var res2 = DayPlanResolver.Resolve(planPauseOverride, seriesMap, movieMap, new Dictionary<string, TmdbShowInfo>(), Saturday, 20, 0);
+        var onlyItem = Assert.Single(res2.Today.Items);
+        Assert.Equal(DayPlanItemKind.Movie, onlyItem.Kind);
+    }
+
+    [Fact]
+    public void WeekGrid_AttachesCurrentWeekMoviesWithoutAlteringTvBudgets()
+    {
+        var seriesId = Guid.NewGuid();
+        var thisWeekMovieId = Guid.NewGuid();
+        var nextWeekMovieId = Guid.NewGuid();
+
+        var plan = new WatchPlanData
+        {
+            Preferences = new UserPreferences { MovieEveningBehavior = MovieEveningBehavior.PauseEveningTv },
+            Shows = [new TrackedShow { SeriesId = seriesId, Weekdays = [6], WeekdayTimeSlots = new() { [6] = [DayPart.Evening] } }],
+            ScheduledMovies =
+            [
+                new ScheduledMovie { MovieId = thisWeekMovieId, Date = Saturday },
+                new ScheduledMovie { MovieId = nextWeekMovieId, Date = Saturday.AddDays(7) } // Next week -> not on this week's grid
+            ]
+        };
+
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [seriesId] = new(seriesId, "Severance", null, 2022, 48, "t", null, "Continuing", null, [])
+        };
+        var movieMap = new Dictionary<Guid, MovieSnapshot>
+        {
+            [thisWeekMovieId] = new(thisWeekMovieId, "Dune: Part Two", null, 2024, 166, "m1", false, null),
+            [nextWeekMovieId] = new(nextWeekMovieId, "Interstellar", null, 2014, 169, "m2", false, null)
+        };
+
+        var week = WeekGridResolver.Resolve(plan, seriesMap, new Dictionary<string, TmdbShowInfo>(), Saturday, tmdbConfigured: false, moviesById: movieMap);
+
+        var satEvening = week.Cells.Single(c => c.Weekday == 6 && c.DayPart == DayPart.Evening);
+        Assert.Equal(48, satEvening.TotalRuntimeMinutes); // Movie runtime does not inflate recurring TV budget
+        Assert.True(satEvening.HasMoviePause);
+        var movieTile = Assert.Single(satEvening.ScheduledMovies);
+        Assert.Equal("Dune: Part Two", movieTile.Title);
+        Assert.True(movieTile.EffectivePauseEveningTv);
+
+        // Next week's movie is excluded from the current ISO week grid
+        Assert.Equal(1, week.Cells.Sum(c => c.ScheduledMovies.Count));
+    }
+}

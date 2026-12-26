@@ -1,0 +1,306 @@
+using System.Text.Json.Serialization;
+using Jellyfin.Plugin.OnAir.Scheduling;
+
+namespace Jellyfin.Plugin.OnAir.Models;
+
+[JsonConverter(typeof(CamelCaseStringEnumConverter))]
+public enum ShowMode
+{
+    Library,
+    Airing
+}
+
+[JsonConverter(typeof(CamelCaseStringEnumConverter))]
+public enum ShowStatus
+{
+    Active,
+    Waiting
+}
+
+[JsonConverter(typeof(CamelCaseStringEnumConverter))]
+public enum TitleDisplayMode
+{
+    Localized,
+    Original
+}
+
+[JsonConverter(typeof(CamelCaseStringEnumConverter))]
+public enum HomeSectionPosition
+{
+    AfterMyMedia,
+    Top,
+    AfterContinueWatching
+}
+
+[JsonConverter(typeof(CamelCaseStringEnumConverter))]
+public enum MovieEveningBehavior
+{
+    PauseEveningTv,
+    Coexist
+}
+
+/// <summary>
+/// Root per-user watch plan persisted as JSON.
+/// </summary>
+public sealed class WatchPlanData
+{
+    public int SchemaVersion { get; set; } = 1;
+
+    public List<TrackedShow> Shows { get; set; } = new();
+
+    public List<WatchlistMovie> MovieWatchlist { get; set; } = new();
+
+    public List<ScheduledMovie> ScheduledMovies { get; set; } = new();
+
+    public UserPreferences Preferences { get; set; } = new();
+}
+
+/// <summary>
+/// A tracked TV series in the user's watch planner.
+/// </summary>
+public sealed class TrackedShow
+{
+    public Guid SeriesId { get; set; }
+
+    public ShowMode Mode { get; set; } = ShowMode.Library;
+
+    public ShowStatus Status { get; set; } = ShowStatus.Active;
+
+    /// <summary>
+    /// ISO weekdays (1=Mon..7=Sun).
+    /// In Library mode: the scheduled days.
+    /// In Airing mode: empty = Immediate (airDate + offset), non-empty = constrained to preferred weekdays.
+    /// </summary>
+    public List<int> Weekdays { get; set; } = new();
+
+    /// <summary>
+    /// Per-weekday parts of day (1..7 -> list of Morning/Afternoon/Evening).
+    /// </summary>
+    public Dictionary<int, List<DayPart>> WeekdayTimeSlots { get; set; } = new();
+
+    /// <summary>
+    /// Fallback part of day when a weekday has no explicit slot list, or in Airing Immediate mode.
+    /// </summary>
+    public DayPart PreferredTimeOfDay { get; set; } = DayPart.Evening;
+
+    /// <summary>
+    /// Airing mode lag offset in days (0..3).
+    /// </summary>
+    public int AirOffsetDays { get; set; }
+
+    /// <summary>
+    /// Optional user override for episode runtime in minutes.
+    /// </summary>
+    public int? RuntimeOverrideMinutes { get; set; }
+
+    public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime? WaitingSinceUtc { get; set; }
+
+    /// <summary>
+    /// Returns normalized, deduplicated, sorted slots for a given ISO weekday.
+    /// </summary>
+    public IReadOnlyList<DayPart> GetSlotsForWeekday(IsoWeekday weekday)
+    {
+        var key = (int)weekday;
+        if (WeekdayTimeSlots.TryGetValue(key, out var slots) && slots.Count > 0)
+        {
+            return slots.Distinct().OrderBy(s => (int)s).ToList();
+        }
+
+        return [PreferredTimeOfDay];
+    }
+
+    /// <summary>
+    /// Returns all normalized ISO weekdays configured on this show.
+    /// </summary>
+    public IReadOnlyList<IsoWeekday> GetNormalizedWeekdays()
+    {
+        var set = new SortedSet<int>();
+        foreach (var d in Weekdays)
+        {
+            if (TimeSlotHelpers.IsValidIsoWeekday(d))
+            {
+                set.Add(d);
+            }
+        }
+
+        foreach (var kvp in WeekdayTimeSlots)
+        {
+            if (TimeSlotHelpers.IsValidIsoWeekday(kvp.Key) && kvp.Value.Count > 0)
+            {
+                set.Add(kvp.Key);
+            }
+        }
+
+        return set.Select(d => (IsoWeekday)d).ToList();
+    }
+
+    /// <summary>
+    /// Sanitizes weekdays, weekdayTimeSlots, and airOffsetDays in place.
+    /// </summary>
+    public void Normalize()
+    {
+        AirOffsetDays = Math.Clamp(AirOffsetDays, 0, 3);
+        if (RuntimeOverrideMinutes is <= 0)
+        {
+            RuntimeOverrideMinutes = null;
+        }
+
+        var cleanedSlots = new Dictionary<int, List<DayPart>>();
+        foreach (var kvp in WeekdayTimeSlots)
+        {
+            if (!TimeSlotHelpers.IsValidIsoWeekday(kvp.Key) || kvp.Value is null || kvp.Value.Count == 0)
+            {
+                continue;
+            }
+
+            cleanedSlots[kvp.Key] = kvp.Value.Distinct().OrderBy(s => (int)s).ToList();
+        }
+
+        var mergedDays = new SortedSet<int>(
+            Weekdays.Where(TimeSlotHelpers.IsValidIsoWeekday));
+        foreach (var day in cleanedSlots.Keys)
+        {
+            mergedDays.Add(day);
+        }
+
+        // For any weekday without explicit slots, seed with PreferredTimeOfDay so UI & backend stay consistent.
+        foreach (var day in mergedDays)
+        {
+            if (!cleanedSlots.ContainsKey(day))
+            {
+                cleanedSlots[day] = [PreferredTimeOfDay];
+            }
+        }
+
+        Weekdays = mergedDays.ToList();
+        WeekdayTimeSlots = cleanedSlots;
+    }
+}
+
+public sealed class WatchlistMovie
+{
+    public Guid MovieId { get; set; }
+
+    public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class ScheduledMovie
+{
+    public Guid MovieId { get; set; }
+
+    public DateOnly Date { get; set; }
+
+    /// <summary>
+    /// Optional per-movie override for evening TV behavior on this date.
+    /// null inherits UserPreferences.MovieEveningBehavior; true pauses evening Library TV; false coexists.
+    /// </summary>
+    public bool? PauseEveningTvOverride { get; set; }
+
+    public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class UserPreferences
+{
+    public SlotBudgetPreferences SlotBudgets { get; set; } = new();
+
+    public DailyBudgetPreferences DailyBudgets { get; set; } = new();
+
+    public TimeWindowPreferences TimeWindows { get; set; } = new();
+
+    public TitleDisplayMode TitleDisplay { get; set; } = TitleDisplayMode.Localized;
+
+    public bool HideHiatus { get; set; }
+
+    public HomeSectionPosition HomePosition { get; set; } = HomeSectionPosition.AfterMyMedia;
+
+    public bool HideHomeWhenBothDaysEmpty { get; set; }
+
+    public MovieEveningBehavior MovieEveningBehavior { get; set; } = MovieEveningBehavior.PauseEveningTv;
+
+    public void Normalize()
+    {
+        SlotBudgets ??= new SlotBudgetPreferences();
+        DailyBudgets ??= new DailyBudgetPreferences();
+        TimeWindows ??= new TimeWindowPreferences();
+
+        SlotBudgets.Morning = Math.Clamp(SlotBudgets.Morning, 10, 480);
+        SlotBudgets.Afternoon = Math.Clamp(SlotBudgets.Afternoon, 10, 480);
+        SlotBudgets.Evening = Math.Clamp(SlotBudgets.Evening, 10, 480);
+
+        DailyBudgets.Normalize();
+
+        TimeWindows.MorningStartHour = Math.Clamp(TimeWindows.MorningStartHour, 0, 23);
+        TimeWindows.AfternoonStartHour = Math.Clamp(TimeWindows.AfternoonStartHour, 0, 23);
+        TimeWindows.EveningStartHour = Math.Clamp(TimeWindows.EveningStartHour, 0, 23);
+
+        // Enforce strictly monotonic windows if misconfigured.
+        if (TimeWindows.AfternoonStartHour <= TimeWindows.MorningStartHour)
+        {
+            TimeWindows.AfternoonStartHour = Math.Min(22, TimeWindows.MorningStartHour + 1);
+        }
+
+        if (TimeWindows.EveningStartHour <= TimeWindows.AfternoonStartHour)
+        {
+            TimeWindows.EveningStartHour = Math.Min(23, TimeWindows.AfternoonStartHour + 1);
+        }
+    }
+}
+
+public sealed class SlotBudgetPreferences
+{
+    public int Morning { get; set; } = 45;
+
+    public int Afternoon { get; set; } = 60;
+
+    public int Evening { get; set; } = 90;
+}
+
+/// <summary>
+/// General daily runtime limit (minutes, 0 = unlimited) with optional per-weekday overrides (ISO 1=Mon..7=Sun).
+/// </summary>
+public sealed class DailyBudgetPreferences
+{
+    public int DefaultMinutes { get; set; } = 120;
+
+    public Dictionary<int, int> PerDayOverrides { get; set; } = new();
+
+    public int GetLimitForWeekday(IsoWeekday weekday)
+    {
+        if (PerDayOverrides is not null &&
+            PerDayOverrides.TryGetValue((int)weekday, out var overrideMinutes) &&
+            overrideMinutes > 0)
+        {
+            return overrideMinutes;
+        }
+
+        return Math.Max(0, DefaultMinutes);
+    }
+
+    public void Normalize()
+    {
+        DefaultMinutes = DefaultMinutes <= 0 ? 0 : Math.Clamp(DefaultMinutes, 15, 720);
+        PerDayOverrides ??= new Dictionary<int, int>();
+
+        var cleaned = new Dictionary<int, int>();
+        foreach (var kvp in PerDayOverrides)
+        {
+            if (TimeSlotHelpers.IsValidIsoWeekday(kvp.Key) && kvp.Value > 0)
+            {
+                cleaned[kvp.Key] = Math.Clamp(kvp.Value, 15, 720);
+            }
+        }
+
+        PerDayOverrides = cleaned;
+    }
+}
+
+public sealed class TimeWindowPreferences
+{
+    public int MorningStartHour { get; set; } = 8;
+
+    public int AfternoonStartHour { get; set; } = 14;
+
+    public int EveningStartHour { get; set; } = 20;
+}

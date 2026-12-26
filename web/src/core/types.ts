@@ -1,0 +1,220 @@
+export type IsoWeekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type DayPart = 'morning' | 'afternoon' | 'evening';
+export type ShowMode = 'library' | 'airing';
+export type ShowStatus = 'active' | 'waiting';
+export type TitleDisplayMode = 'localized' | 'original';
+export type HomeSectionPosition = 'afterMyMedia' | 'top' | 'afterContinueWatching';
+export type MovieEveningBehavior = 'pauseEveningTv' | 'coexist';
+export type DayPlanItemKind = 'episode' | 'movie';
+
+export interface SlotBudgetPreferences {
+  morning: number;
+  afternoon: number;
+  evening: number;
+}
+
+export interface DailyBudgetPreferences {
+  defaultMinutes: number;
+  perDayOverrides: Record<string, number>;
+}
+
+export interface TimeWindowPreferences {
+  morningStartHour: number;
+  afternoonStartHour: number;
+  eveningStartHour: number;
+}
+
+export interface UserPreferences {
+  slotBudgets: SlotBudgetPreferences;
+  dailyBudgets?: DailyBudgetPreferences;
+  timeWindows: TimeWindowPreferences;
+  titleDisplay: TitleDisplayMode;
+  hideHiatus: boolean;
+  homePosition: HomeSectionPosition;
+  hideHomeWhenBothDaysEmpty: boolean;
+  movieEveningBehavior?: MovieEveningBehavior;
+}
+
+export interface DayPlanItem {
+  kind: DayPlanItemKind;
+  dayPart: DayPart;
+  itemId: string;
+  seriesId?: string | null;
+  episodeId?: string | null;
+  title: string;
+  subtitle?: string | null;
+  episodeCode?: string | null;
+  runtimeMinutes?: number | null;
+  imageItemId?: string | null;
+  imageTag?: string | null;
+  showMode?: ShowMode | null;
+  isCompleted: boolean;
+  isAvailableInLibrary: boolean;
+  airDateLabel?: string | null;
+}
+
+export interface DaySchedule {
+  date: string;
+  isoWeekday: IsoWeekday;
+  items: DayPlanItem[];
+}
+
+export interface DayPlanResponse {
+  activeDayPart: DayPart;
+  today: DaySchedule;
+  tomorrow: DaySchedule;
+  preferences: UserPreferences;
+  waitingNewSeasonCount: number;
+  hasAnyTrackedContent: boolean;
+}
+
+export interface WeekGridEntry {
+  seriesId: string;
+  title: string;
+  imageTag?: string | null;
+  mode: ShowMode;
+  weekday: IsoWeekday;
+  dayPart: DayPart;
+  effectiveRuntimeMinutes: number;
+  isHiatus: boolean;
+  nextAirDate?: string | null;
+  episodeCode?: string | null;
+  airDate?: string | null;
+}
+
+export interface WeekMovieEntry {
+  movieId: string;
+  date: string;
+  title: string;
+  productionYear?: number | null;
+  runtimeMinutes: number;
+  imageTag?: string | null;
+  isPlayed: boolean;
+  effectivePauseEveningTv: boolean;
+}
+
+export interface WeekCell {
+  weekday: IsoWeekday;
+  dayPart: DayPart;
+  totalRuntimeMinutes: number;
+  budgetMinutes: number;
+  entries: WeekGridEntry[];
+  scheduledMovies?: WeekMovieEntry[];
+  hasMoviePause?: boolean;
+}
+
+export interface WeekDaySummary {
+  weekday: IsoWeekday;
+  totalRuntimeMinutes: number;
+  dailyBudgetMinutes: number;
+  isOverBudget: boolean;
+}
+
+export interface TrackedShowView {
+  seriesId: string;
+  title: string;
+  name: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  imageTag?: string | null;
+  mode: ShowMode;
+  status: ShowStatus;
+  weekdays: IsoWeekday[];
+  weekdayTimeSlots: Record<string, DayPart[]>;
+  preferredTimeOfDay: DayPart;
+  airOffsetDays: number;
+  defaultRuntimeMinutes: number;
+  runtimeOverrideMinutes?: number | null;
+  effectiveRuntimeMinutes: number;
+  isHiatus: boolean;
+  nextAirDate?: string | null;
+  nextEpisodeCode?: string | null;
+  hasNewSeasonAvailable: boolean;
+  newEpisodeCode?: string | null;
+  addedAtUtc: string;
+  waitingSinceUtc?: string | null;
+}
+
+export interface WeekPlanResponse {
+  localDate: string;
+  weekStartDate: string;
+  weekEndDate: string;
+  currentIsoWeekday: IsoWeekday;
+  cells: WeekCell[];
+  daySummaries?: WeekDaySummary[];
+  activeShows: TrackedShowView[];
+  waitingShows: TrackedShowView[];
+  hasWaitingNewSeason: boolean;
+  preferences: UserPreferences;
+  tmdbConfigured: boolean;
+}
+
+export interface UpsertShowRequest {
+  mode: ShowMode;
+  status: ShowStatus;
+  weekdays: IsoWeekday[];
+  weekdayTimeSlots: Record<number, DayPart[]>;
+  preferredTimeOfDay: DayPart;
+  airOffsetDays: number;
+  runtimeOverrideMinutes: number | null;
+}
+
+export interface LibraryShowSearchItem {
+  seriesId: string;
+  title: string;
+  name: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  defaultRuntimeMinutes: number;
+  imageTag?: string | null;
+  seriesStatus?: string | null;
+  isTracked: boolean;
+  trackedStatus?: ShowStatus | null;
+}
+
+export interface LibraryMovieItem {
+  movieId: string;
+  title: string;
+  name: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  runtimeMinutes: number;
+  imageTag?: string | null;
+  isPlayed: boolean;
+  inWatchlist: boolean;
+  scheduledDates: string[];
+}
+
+export interface WeekdayTvEveningLoad {
+  weekday: IsoWeekday;
+  libraryShowCount: number;
+  airingShowCount: number;
+  totalRuntimeMinutes: number;
+  showTitles: string[];
+}
+
+export interface ScheduledMovieView {
+  movieId: string;
+  date: string;
+  title: string;
+  productionYear?: number | null;
+  runtimeMinutes: number;
+  imageTag?: string | null;
+  isPlayed: boolean;
+  pauseEveningTvOverride?: boolean | null;
+  effectivePauseEveningTv?: boolean;
+  eveningTvShowCount?: number;
+  eveningTvRuntimeMinutes?: number;
+  eveningTvShowTitles?: string[];
+}
+
+export interface MoviesPlanResponse {
+  todayDate: string;
+  tomorrowDate: string;
+  defaultMovieEveningBehavior?: MovieEveningBehavior;
+  weekdayTvEveningLoads?: WeekdayTvEveningLoad[];
+  tonight: ScheduledMovieView[];
+  tomorrow: ScheduledMovieView[];
+  upcoming: ScheduledMovieView[];
+  watchlist: LibraryMovieItem[];
+}

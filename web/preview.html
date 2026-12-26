@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>On Air — Jellyfin Web Local Preview</title>
+  <style>
+    /* Minimal Jellyfin Web dark shell so On Air mounts identically to production */
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #101010;
+      color: rgba(255, 255, 255, 0.92);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    .skinHeader {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      height: 54px;
+      background: rgba(16, 16, 16, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+    }
+
+    .headerLeft {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .jf-logo-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #aa5cc3, #00a4dc);
+    }
+
+    .jf-preview-badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(223, 90, 69, 0.14);
+      color: #ee7763;
+      border: 1px solid rgba(223, 90, 69, 0.34);
+    }
+
+    .headerRight {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .paper-icon-button-light {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 0;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.8);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .paper-icon-button-light:hover {
+      background: rgba(255, 255, 255, 0.09);
+      color: #fff;
+    }
+
+    #indexPage {
+      padding: 22px 0 84px;
+    }
+
+    .verticalSection {
+      margin-bottom: 1.8em;
+    }
+
+    .sectionTitle-cards {
+      margin: 0 0 12px;
+      padding: 0 3.3%;
+      font-size: 1.25em;
+      font-weight: 600;
+    }
+
+    .mock-media-row {
+      display: flex;
+      gap: 14px;
+      padding: 0 3.3%;
+      overflow-x: auto;
+    }
+
+    .mock-library-card {
+      flex: 0 0 210px;
+      height: 112px;
+      border-radius: 8px;
+      padding: 16px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-weight: 600;
+      font-size: 15px;
+      user-select: none;
+    }
+
+    .mock-library-card.tv {
+      background: linear-gradient(135deg, #1b2838, #12364d);
+    }
+
+    .mock-library-card.movies {
+      background: linear-gradient(135deg, #2b1d3d, #1c2238);
+    }
+
+    .mock-cw-card {
+      flex: 0 0 220px;
+      height: 124px;
+      border-radius: 8px;
+      padding: 12px;
+      box-sizing: border-box;
+      background: #1a1c22;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+
+    .mock-cw-sub {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.55);
+    }
+
+    /* Floating Preview Sandbox Bar */
+    .preview-dock {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 9000;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 11px;
+      border-radius: 6px;
+      background: rgba(28, 30, 29, 0.94);
+      border: 1px solid rgba(244, 240, 230, 0.14);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(10px);
+      font-size: 12px;
+    }
+
+    .preview-dock-label {
+      color: #939088;
+      font-weight: 600;
+      margin-right: 4px;
+    }
+
+    .preview-dock button {
+      border: 1px solid rgba(244, 240, 230, 0.16);
+      background: rgba(244, 240, 230, 0.05);
+      color: #f4f0e6;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .preview-dock button:hover {
+      background: rgba(244, 240, 230, 0.12);
+      border-color: rgba(244, 240, 230, 0.34);
+    }
+
+    .preview-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 66px;
+      transform: translateX(-50%);
+      z-index: 10001;
+      padding: 8px 14px;
+      border-radius: 5px;
+      background: #1c1e1d;
+      border: 1px solid rgba(244, 240, 230, 0.24);
+      color: #f4f0e6;
+      font-size: 12.5px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .preview-toast.is-visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <header class="skinHeader">
+    <div class="headerLeft">
+      <span class="jf-logo-dot"></span>
+      <span>Jellyfin</span>
+      <span class="jf-preview-badge">On Air Local Preview</span>
+    </div>
+    <div class="headerRight">
+      <!-- On Air automatically prepends its TV icon button here -->
+      <button class="paper-icon-button-light" type="button" title="Mock User">U</button>
+    </div>
+  </header>
+
+  <main id="indexPage" class="mainAnimatedPage">
+    <div class="homeSectionsContainer">
+      <section class="verticalSection section0">
+        <h2 class="sectionTitle sectionTitle-cards">My Media</h2>
+        <div class="mock-media-row">
+          <div class="mock-library-card tv">TV Shows</div>
+          <div class="mock-library-card movies">Movies</div>
+        </div>
+      </section>
+
+      <!-- On Air mounts cleanly right here (afterMyMedia) -->
+
+      <section class="verticalSection section1">
+        <h2 class="sectionTitle sectionTitle-cards">Continue Watching</h2>
+        <div class="mock-media-row">
+          <div class="mock-cw-card">
+            <div>Severance</div>
+            <div class="mock-cw-sub">S2:E5 · Trojan's Horse</div>
+          </div>
+          <div class="mock-cw-card">
+            <div>Ted Lasso</div>
+            <div class="mock-cw-sub">S1:E4 · For the Children</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="preview-dock">
+    <span class="preview-dock-label">Sandbox:</span>
+    <button id="preview-toggle-watched" type="button">Mark Today's 1st Show Watched</button>
+    <button id="preview-reset" type="button">Reset Mock Data</button>
+  </div>
+  <div id="preview-toast" class="preview-toast"></div>
+
+  <script type="module" src="/src/preview/previewEntry.ts"></script>
+</body>
+</html>

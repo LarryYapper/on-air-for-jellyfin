@@ -1,0 +1,182 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Jellyfin.Plugin.OnAir.Models;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.OnAir.Storage;
+
+/// <summary>
+/// Per-user atomic JSON file persistence for On Air watch plans.
+/// Thread-safe per userId via SemaphoreSlim and atomic temp-file replacement.
+/// </summary>
+public sealed class UserWatchPlanStore
+{
+    public static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        Converters =
+        {
+            new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)
+        }
+    };
+
+    private readonly string _usersDirectory;
+    private readonly Func<UserPreferences> _defaultPreferencesFactory;
+    private readonly ILogger<UserWatchPlanStore>? _logger;
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
+
+    public UserWatchPlanStore(
+        string dataRootDirectory,
+        Func<UserPreferences>? defaultPreferencesFactory = null,
+        ILogger<UserWatchPlanStore>? logger = null)
+    {
+        _usersDirectory = Path.Combine(dataRootDirectory, "users");
+        _defaultPreferencesFactory = defaultPreferencesFactory ?? (() => new UserPreferences());
+        _logger = logger;
+        Directory.CreateDirectory(_usersDirectory);
+    }
+
+    public async Task<WatchPlanData> GetAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        var gate = _locks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ReadUnlockedAsync(userId, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<WatchPlanData> UpdateAsync(
+        Guid userId,
+        Action<WatchPlanData> mutator,
+        CancellationToken cancellationToken = default)
+    {
+        var gate = _locks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var data = await ReadUnlockedAsync(userId, cancellationToken).ConfigureAwait(false);
+            mutator(data);
+            NormalizePlan(data);
+            await WriteUnlockedAsync(userId, data, cancellationToken).ConfigureAwait(false);
+            return data;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private string GetUserFilePath(Guid userId) => Path.Combine(_usersDirectory, $"{userId:N}.json");
+
+    private async Task<WatchPlanData> ReadUnlockedAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var path = GetUserFilePath(userId);
+        if (!File.Exists(path))
+        {
+            return CreateDefaultPlan();
+        }
+
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            var parsed = await JsonSerializer.DeserializeAsync<WatchPlanData>(stream, SerializerOptions, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (parsed is null)
+            {
+                return CreateDefaultPlan();
+            }
+
+            NormalizePlan(parsed);
+            return parsed;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            _logger?.LogWarning(ex, "On Air: Failed to read user watch plan at {Path}; backing up corrupt file and resetting.", path);
+            TryBackupCorruptFile(path);
+            return CreateDefaultPlan();
+        }
+    }
+
+    private async Task WriteUnlockedAsync(Guid userId, WatchPlanData data, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(_usersDirectory);
+        var path = GetUserFilePath(userId);
+        var tmpPath = $"{path}.{Guid.NewGuid():N}.tmp";
+
+        try
+        {
+            await using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            {
+                await JsonSerializer.SerializeAsync(stream, data, SerializerOptions, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tmpPath))
+            {
+                try
+                {
+                    File.Delete(tmpPath);
+                }
+                catch
+                {
+                    // Best-effort cleanup of temp file.
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private void TryBackupCorruptFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                var backupPath = $"{path}.corrupt.{DateTime.UtcNow:yyyyMMddHHmmss}";
+                File.Move(path, backupPath, overwrite: true);
+            }
+        }
+        catch
+        {
+            // Ignore backup errors.
+        }
+    }
+
+    private WatchPlanData CreateDefaultPlan()
+    {
+        var prefs = _defaultPreferencesFactory();
+        prefs.Normalize();
+        return new WatchPlanData
+        {
+            SchemaVersion = 1,
+            Preferences = prefs
+        };
+    }
+
+    private static void NormalizePlan(WatchPlanData data)
+    {
+        data.Shows ??= new List<TrackedShow>();
+        data.MovieWatchlist ??= new List<WatchlistMovie>();
+        data.ScheduledMovies ??= new List<ScheduledMovie>();
+        data.Preferences ??= new UserPreferences();
+        data.Preferences.Normalize();
+
+        foreach (var show in data.Shows)
+        {
+            show.Normalize();
+        }
+    }
+}

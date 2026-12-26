@@ -1,0 +1,402 @@
+using Jellyfin.Plugin.OnAir.Models;
+
+namespace Jellyfin.Plugin.OnAir.Scheduling;
+
+/// <summary>
+/// Pure resolver that produces Today's and Tomorrow's ordered Home Screen Watch Plan rows,
+/// implementing slot-anchored anti-binge episode progression and evening movie placement.
+/// </summary>
+public static class DayPlanResolver
+{
+    public static DayPlanResponseDto Resolve(
+        WatchPlanData plan,
+        IReadOnlyDictionary<Guid, SeriesSnapshot> seriesById,
+        IReadOnlyDictionary<Guid, MovieSnapshot> moviesById,
+        IReadOnlyDictionary<string, TmdbShowInfo> tmdbById,
+        DateOnly localToday,
+        int localHour,
+        int tzOffsetMinutes)
+    {
+        var prefs = plan.Preferences ?? new UserPreferences();
+        prefs.Normalize();
+
+        var localTomorrow = localToday.AddDays(1);
+        var todayWeekday = TimeSlotHelpers.ToIsoWeekday(localToday);
+        var tomorrowWeekday = TimeSlotHelpers.ToIsoWeekday(localTomorrow);
+
+        var pauseTodayEveningLibrary = MovieScheduleHelper.ShouldPauseEveningLibraryTv(plan, localToday);
+        var pauseTomorrowEveningLibrary = MovieScheduleHelper.ShouldPauseEveningLibraryTv(plan, localTomorrow);
+
+        var todayItems = new List<DayPlanItemDto>();
+        var tomorrowItems = new List<DayPlanItemDto>();
+
+        var activeShows = plan.Shows
+            .Where(s => s.Status == ShowStatus.Active)
+            .OrderBy(s => seriesById.TryGetValue(s.SeriesId, out var sr) ? sr.GetDisplayTitle(prefs.TitleDisplay) : string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var show in activeShows)
+        {
+            if (!seriesById.TryGetValue(show.SeriesId, out var series))
+            {
+                continue;
+            }
+
+            TmdbShowInfo? tmdbInfo = null;
+            if (!string.IsNullOrWhiteSpace(series.TmdbId))
+            {
+                tmdbById.TryGetValue(series.TmdbId, out tmdbInfo);
+            }
+
+            var displayTitle = series.GetDisplayTitle(prefs.TitleDisplay);
+
+            if (show.Mode == ShowMode.Library)
+            {
+                ResolveLibraryShowForTodayAndTomorrow(
+                    show,
+                    series,
+                    displayTitle,
+                    localToday,
+                    todayWeekday,
+                    tomorrowWeekday,
+                    tzOffsetMinutes,
+                    pauseTodayEveningLibrary,
+                    pauseTomorrowEveningLibrary,
+                    todayItems,
+                    tomorrowItems);
+            }
+            else
+            {
+                var airingEpisodes = AiringScheduleHelper.ResolveAiringEpisodes(show, series, tmdbInfo);
+
+                ResolveAiringShowForDate(
+                    show,
+                    series,
+                    displayTitle,
+                    airingEpisodes,
+                    localToday,
+                    todayItems);
+
+                ResolveAiringShowForDate(
+                    show,
+                    series,
+                    displayTitle,
+                    airingEpisodes,
+                    localTomorrow,
+                    tomorrowItems);
+            }
+        }
+
+        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, localToday, todayItems);
+        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, localTomorrow, tomorrowItems);
+
+        SortDayItems(todayItems);
+        SortDayItems(tomorrowItems);
+
+        var waitingShows = WaitingShelfResolver.Resolve(plan, seriesById, tmdbById, localToday);
+        var activeDayPart = TimeSlotHelpers.GetActiveDayPart(
+            localHour,
+            prefs.TimeWindows.MorningStartHour,
+            prefs.TimeWindows.AfternoonStartHour,
+            prefs.TimeWindows.EveningStartHour);
+
+        return new DayPlanResponseDto
+        {
+            ActiveDayPart = activeDayPart,
+            Today = new DayScheduleDto
+            {
+                Date = localToday.ToString("yyyy-MM-dd"),
+                IsoWeekday = (int)todayWeekday,
+                Items = todayItems
+            },
+            Tomorrow = new DayScheduleDto
+            {
+                Date = localTomorrow.ToString("yyyy-MM-dd"),
+                IsoWeekday = (int)tomorrowWeekday,
+                Items = tomorrowItems
+            },
+            Preferences = prefs,
+            WaitingNewSeasonCount = waitingShows.Count(w => w.HasNewSeasonAvailable),
+            HasAnyTrackedContent = plan.Shows.Count > 0 || plan.MovieWatchlist.Count > 0 || plan.ScheduledMovies.Any(m => m.Date >= localToday)
+        };
+    }
+
+    private static void ResolveLibraryShowForTodayAndTomorrow(
+        TrackedShow show,
+        SeriesSnapshot series,
+        string displayTitle,
+        DateOnly localToday,
+        IsoWeekday todayWeekday,
+        IsoWeekday tomorrowWeekday,
+        int tzOffsetMinutes,
+        bool pauseTodayEveningLibrary,
+        bool pauseTomorrowEveningLibrary,
+        List<DayPlanItemDto> todayItems,
+        List<DayPlanItemDto> tomorrowItems)
+    {
+        var normalizedWeekdays = show.GetNormalizedWeekdays();
+        IReadOnlyList<DayPart> todaySlots = normalizedWeekdays.Contains(todayWeekday)
+            ? show.GetSlotsForWeekday(todayWeekday)
+            : Array.Empty<DayPart>();
+        IReadOnlyList<DayPart> tomorrowSlots = normalizedWeekdays.Contains(tomorrowWeekday)
+            ? show.GetSlotsForWeekday(tomorrowWeekday)
+            : Array.Empty<DayPart>();
+
+        if (pauseTodayEveningLibrary && todaySlots.Count > 0)
+        {
+            todaySlots = todaySlots.Where(s => s != DayPart.Evening).ToList();
+        }
+
+        if (pauseTomorrowEveningLibrary && tomorrowSlots.Count > 0)
+        {
+            tomorrowSlots = tomorrowSlots.Where(s => s != DayPart.Evening).ToList();
+        }
+
+        if (todaySlots.Count == 0 && tomorrowSlots.Count == 0)
+        {
+            return;
+        }
+
+        // Regular playable episodes ordered chronologically.
+        var playableEpisodes = series.Episodes
+            .Where(e => e.SeasonNumber > 0 && !e.IsMissing)
+            .OrderBy(e => e.SeasonNumber)
+            .ThenBy(e => e.EpisodeNumber)
+            .ToList();
+
+        var unwatched = BuildUnwatchedQueue(playableEpisodes, series.NextUpEpisode);
+
+        // Episodes of this series marked watched on the viewer's localToday.
+        var watchedToday = playableEpisodes
+            .Where(e => e.IsPlayed &&
+                        e.LastPlayedDateUtc.HasValue &&
+                        TimeSlotHelpers.ToLocalDate(e.LastPlayedDateUtc.Value, tzOffsetMinutes) == localToday)
+            .OrderBy(e => e.LastPlayedDateUtc)
+            .ThenBy(e => e.SeasonNumber)
+            .ThenBy(e => e.EpisodeNumber)
+            .ToList();
+
+        // Today: slot-anchored anti-binge assignment.
+        var uncompletedTodayCount = 0;
+        for (var i = 0; i < todaySlots.Count; i++)
+        {
+            var slot = todaySlots[i];
+            if (i < watchedToday.Count)
+            {
+                var ep = watchedToday[i];
+                todayItems.Add(BuildEpisodeItem(show, series, displayTitle, slot, ep, isCompleted: true));
+            }
+            else
+            {
+                var unwatchedIdx = i - watchedToday.Count;
+                if (unwatchedIdx < unwatched.Count)
+                {
+                    var ep = unwatched[unwatchedIdx];
+                    todayItems.Add(BuildEpisodeItem(show, series, displayTitle, slot, ep, isCompleted: false));
+                    uncompletedTodayCount++;
+                }
+            }
+        }
+
+        // Tomorrow: project forward past today's still-uncompleted slots.
+        for (var j = 0; j < tomorrowSlots.Count; j++)
+        {
+            var slot = tomorrowSlots[j];
+            var unwatchedIdx = uncompletedTodayCount + j;
+            if (unwatchedIdx < unwatched.Count)
+            {
+                var ep = unwatched[unwatchedIdx];
+                tomorrowItems.Add(BuildEpisodeItem(show, series, displayTitle, slot, ep, isCompleted: false));
+            }
+        }
+    }
+
+    private static List<EpisodeSnapshot> BuildUnwatchedQueue(
+        IReadOnlyList<EpisodeSnapshot> orderedPlayableEpisodes,
+        EpisodeSnapshot? nextUpSeed)
+    {
+        var allUnwatched = orderedPlayableEpisodes.Where(e => !e.IsPlayed).ToList();
+        if (nextUpSeed is null || nextUpSeed.IsPlayed || nextUpSeed.IsMissing)
+        {
+            return allUnwatched;
+        }
+
+        var seedIndex = allUnwatched.FindIndex(e => e.EpisodeId == nextUpSeed.EpisodeId);
+        if (seedIndex >= 0)
+        {
+            // Keep NextUpSeed first followed by all subsequent unwatched episodes.
+            return allUnwatched.Skip(seedIndex).ToList();
+        }
+
+        // If NextUpSeed wasn't in the list (e.g. special handling), prepend it safely.
+        var result = new List<EpisodeSnapshot>(allUnwatched.Count + 1) { nextUpSeed };
+        result.AddRange(allUnwatched.Where(e =>
+            e.SeasonNumber > nextUpSeed.SeasonNumber ||
+            (e.SeasonNumber == nextUpSeed.SeasonNumber && e.EpisodeNumber > nextUpSeed.EpisodeNumber)));
+        return result;
+    }
+
+    private static void ResolveAiringShowForDate(
+        TrackedShow show,
+        SeriesSnapshot series,
+        string displayTitle,
+        IReadOnlyList<ResolvedAiringEpisode> airingEpisodes,
+        DateOnly targetDate,
+        List<DayPlanItemDto> output)
+    {
+        var matching = airingEpisodes
+            .Where(e => e.ScheduledDate == targetDate)
+            .OrderBy(e => e.SeasonNumber)
+            .ThenBy(e => e.EpisodeNumber)
+            .ToList();
+
+        if (matching.Count == 0)
+        {
+            return;
+        }
+
+        var slots = matching[0].Slots;
+        if (slots.Count >= matching.Count)
+        {
+            for (var i = 0; i < matching.Count; i++)
+            {
+                output.Add(BuildAiringEpisodeItem(show, series, displayTitle, slots[i], matching[i]));
+            }
+
+            return;
+        }
+
+        // Fewer slots than episodes dropping on this date (e.g., 2-episode premiere on 1 Evening slot).
+        if (slots.Count == 1)
+        {
+            var chosen = matching.FirstOrDefault(e => e.LibraryEpisode?.IsPlayed != true) ?? matching[^1];
+            output.Add(BuildAiringEpisodeItem(show, series, displayTitle, slots[0], chosen));
+            return;
+        }
+
+        for (var i = 0; i < slots.Count; i++)
+        {
+            output.Add(BuildAiringEpisodeItem(show, series, displayTitle, slots[i], matching[i]));
+        }
+    }
+
+    private static DayPlanItemDto BuildEpisodeItem(
+        TrackedShow show,
+        SeriesSnapshot series,
+        string displayTitle,
+        DayPart dayPart,
+        EpisodeSnapshot episode,
+        bool isCompleted)
+    {
+        var runtime = show.RuntimeOverrideMinutes is > 0
+            ? show.RuntimeOverrideMinutes.Value
+            : (episode.RuntimeMinutes is > 0 ? episode.RuntimeMinutes.Value : series.DefaultEpisodeRuntimeMinutes);
+
+        return new DayPlanItemDto
+        {
+            Kind = DayPlanItemKind.Episode,
+            DayPart = dayPart,
+            ItemId = episode.EpisodeId,
+            SeriesId = series.SeriesId,
+            EpisodeId = episode.EpisodeId,
+            Title = displayTitle,
+            Subtitle = episode.Name,
+            EpisodeCode = TimeSlotHelpers.FormatEpisodeCode(episode.SeasonNumber, episode.EpisodeNumber),
+            RuntimeMinutes = runtime,
+            ImageItemId = series.SeriesId.ToString("N"),
+            ImageTag = series.PrimaryImageTag,
+            ShowMode = show.Mode,
+            IsCompleted = isCompleted,
+            IsAvailableInLibrary = true
+        };
+    }
+
+    private static DayPlanItemDto BuildAiringEpisodeItem(
+        TrackedShow show,
+        SeriesSnapshot series,
+        string displayTitle,
+        DayPart dayPart,
+        ResolvedAiringEpisode airingEp)
+    {
+        var libEp = airingEp.LibraryEpisode is { IsMissing: false } availableEp ? availableEp : null;
+        var runtime = show.RuntimeOverrideMinutes is > 0
+            ? show.RuntimeOverrideMinutes.Value
+            : (airingEp.RuntimeMinutes is > 0 ? airingEp.RuntimeMinutes.Value : series.DefaultEpisodeRuntimeMinutes);
+
+        return new DayPlanItemDto
+        {
+            Kind = DayPlanItemKind.Episode,
+            DayPart = dayPart,
+            ItemId = libEp?.EpisodeId ?? series.SeriesId,
+            SeriesId = series.SeriesId,
+            EpisodeId = libEp?.EpisodeId,
+            Title = displayTitle,
+            Subtitle = libEp?.Name ?? airingEp.Title,
+            EpisodeCode = TimeSlotHelpers.FormatEpisodeCode(airingEp.SeasonNumber, airingEp.EpisodeNumber),
+            RuntimeMinutes = runtime,
+            ImageItemId = series.SeriesId.ToString("N"),
+            ImageTag = series.PrimaryImageTag,
+            ShowMode = ShowMode.Airing,
+            IsCompleted = libEp?.IsPlayed == true,
+            IsAvailableInLibrary = libEp is not null,
+            AirDateLabel = airingEp.AirDate.ToString("yyyy-MM-dd")
+        };
+    }
+
+    private static void AppendMoviesForDate(
+        WatchPlanData plan,
+        IReadOnlyDictionary<Guid, MovieSnapshot> moviesById,
+        TitleDisplayMode titleDisplay,
+        DateOnly targetDate,
+        List<DayPlanItemDto> items)
+    {
+        var scheduled = plan.ScheduledMovies
+            .Where(m => m.Date == targetDate)
+            .OrderBy(m => m.AddedAtUtc)
+            .ToList();
+
+        foreach (var sm in scheduled)
+        {
+            if (!moviesById.TryGetValue(sm.MovieId, out var movie))
+            {
+                continue;
+            }
+
+            items.Add(new DayPlanItemDto
+            {
+                Kind = DayPlanItemKind.Movie,
+                DayPart = DayPart.Evening,
+                ItemId = movie.MovieId,
+                Title = movie.GetDisplayTitle(titleDisplay),
+                Subtitle = movie.ProductionYear?.ToString(),
+                RuntimeMinutes = movie.RuntimeMinutes > 0 ? movie.RuntimeMinutes : null,
+                ImageItemId = movie.MovieId.ToString("N"),
+                ImageTag = movie.PrimaryImageTag,
+                IsCompleted = movie.IsPlayed,
+                IsAvailableInLibrary = true
+            });
+        }
+    }
+
+    private static void SortDayItems(List<DayPlanItemDto> items)
+    {
+        // Strictly Morning TV -> Afternoon TV -> Evening TV -> Movies.
+        items.Sort((a, b) =>
+        {
+            var kindRankA = a.Kind == DayPlanItemKind.Movie ? 1 : 0;
+            var kindRankB = b.Kind == DayPlanItemKind.Movie ? 1 : 0;
+            if (kindRankA != kindRankB)
+            {
+                return kindRankA.CompareTo(kindRankB);
+            }
+
+            var partCmp = ((int)a.DayPart).CompareTo((int)b.DayPart);
+            if (partCmp != 0)
+            {
+                return partCmp;
+            }
+
+            return StringComparer.OrdinalIgnoreCase.Compare(a.Title, b.Title);
+        });
+    }
+}

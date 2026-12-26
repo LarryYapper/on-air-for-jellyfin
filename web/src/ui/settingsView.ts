@@ -1,0 +1,416 @@
+import { DEFAULT_DAILY_BUDGET_MINUTES } from '../core/matrix';
+import { ALL_WEEKDAYS, formatDuration, formatHour, WEEKDAY_SHORT } from '../core/time';
+import type { HomeSectionPosition, MovieEveningBehavior, TitleDisplayMode, UserPreferences } from '../core/types';
+import { el } from './dom';
+
+export interface SettingsViewCallbacks {
+  onSavePreferences: (prefs: UserPreferences) => Promise<void>;
+  onBack: () => void;
+}
+
+export function renderSettingsView(
+  initialPrefs: UserPreferences,
+  tmdbConfigured: boolean,
+  callbacks: SettingsViewCallbacks,
+): HTMLElement {
+  const prefs: UserPreferences = {
+    slotBudgets: { ...initialPrefs.slotBudgets },
+    dailyBudgets: {
+      defaultMinutes: initialPrefs.dailyBudgets?.defaultMinutes ?? DEFAULT_DAILY_BUDGET_MINUTES,
+      perDayOverrides: { ...(initialPrefs.dailyBudgets?.perDayOverrides ?? {}) },
+    },
+    timeWindows: { ...initialPrefs.timeWindows },
+    titleDisplay: initialPrefs.titleDisplay,
+    hideHiatus: initialPrefs.hideHiatus,
+    homePosition: initialPrefs.homePosition,
+    hideHomeWhenBothDaysEmpty: initialPrefs.hideHomeWhenBothDaysEmpty,
+    movieEveningBehavior: initialPrefs.movieEveningBehavior ?? 'pauseEveningTv',
+  };
+
+  const wrap = el('div', 'onair-settings-view');
+  let activeSection: 'budgets' | 'windows' | 'display' = 'budgets';
+
+  const nav = el('div', 'onair-settings-tabs');
+  nav.setAttribute('role', 'tablist');
+  nav.setAttribute('aria-label', 'Settings sections');
+
+  const sections: Array<{ id: 'budgets' | 'windows' | 'display'; label: string }> = [
+    { id: 'budgets', label: 'Slot & Daily Limits' },
+    { id: 'windows', label: 'Time Windows' },
+    { id: 'display', label: 'Display & Home' },
+  ];
+
+  const panel = el('div', 'onair-settings-panel');
+  const statusMsg = el('span', 'onair-settings-status');
+  statusMsg.setAttribute('role', 'status');
+  statusMsg.setAttribute('aria-live', 'polite');
+
+  function renderTabs(): void {
+    nav.replaceChildren();
+    for (const s of sections) {
+      const btn = el('button', 'onair-settings-tab', s.label);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(activeSection === s.id));
+      btn.classList.toggle('is-active', activeSection === s.id);
+      btn.addEventListener('click', () => {
+        activeSection = s.id;
+        renderTabs();
+        renderPanel();
+      });
+      nav.appendChild(btn);
+    }
+  }
+
+  function renderPanel(): void {
+    panel.replaceChildren();
+
+    if (activeSection === 'budgets') {
+      // Subsection 1: Slot budgets
+      panel.appendChild(el('h2', 'onair-settings-subhead', 'Slot Budgets (Per Time of Day)'));
+      panel.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Target viewing minutes for each cell. Micro-bars scale against these budgets and flag over-budget slots.',
+        ),
+      );
+
+      const slotGrid = el('div', 'onair-settings-grid');
+      slotGrid.append(
+        numberField('onair-budget-morning', 'Morning (min)', prefs.slotBudgets.morning, 10, 480, (v) => {
+          prefs.slotBudgets.morning = v;
+        }),
+        numberField('onair-budget-afternoon', 'Afternoon (min)', prefs.slotBudgets.afternoon, 10, 480, (v) => {
+          prefs.slotBudgets.afternoon = v;
+        }),
+        numberField('onair-budget-evening', 'Evening (min)', prefs.slotBudgets.evening, 10, 480, (v) => {
+          prefs.slotBudgets.evening = v;
+        }),
+      );
+      panel.appendChild(slotGrid);
+
+      // Subsection 2: General & Per-Day Daily Limits
+      panel.appendChild(el('h2', 'onair-settings-subhead', 'Daily Limits'));
+      panel.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Set a general daily viewing limit (shown under each weekday on the grid) and optional per-day overrides for weekends or lighter days. Enter 0 for unlimited.',
+        ),
+      );
+
+      const dailyWrap = el('div', 'onair-daily-limits-group');
+      const generalRow = el('div', 'onair-general-daily-row');
+
+      const genField = el('div', 'onair-field');
+      const genLabel = el('label', 'onair-field-label', 'General daily limit (min)');
+      genLabel.htmlFor = 'onair-daily-general';
+      const genInput = document.createElement('input');
+      genInput.id = 'onair-daily-general';
+      genInput.type = 'number';
+      genInput.className = 'onair-input';
+      genInput.min = '0';
+      genInput.max = '720';
+      genInput.value = String(prefs.dailyBudgets!.defaultMinutes);
+
+      const genHint = el(
+        'span',
+        'onair-field-hint',
+        prefs.dailyBudgets!.defaultMinutes > 0
+          ? `${formatDuration(prefs.dailyBudgets!.defaultMinutes)} per day`
+          : 'Unlimited',
+      );
+
+      const updatePerDayPlaceholders = () => {
+        const gen = prefs.dailyBudgets!.defaultMinutes;
+        genHint.textContent = gen > 0 ? `${formatDuration(gen)} per day` : 'Unlimited';
+        panel.querySelectorAll<HTMLInputElement>('.onair-perday-input').forEach((inp) => {
+          inp.placeholder = gen > 0 ? String(gen) : '∞';
+        });
+      };
+
+      genInput.addEventListener('change', () => {
+        const raw = parseInt(genInput.value, 10);
+        const clamped = Number.isNaN(raw) ? DEFAULT_DAILY_BUDGET_MINUTES : raw <= 0 ? 0 : Math.max(15, Math.min(720, raw));
+        genInput.value = String(clamped);
+        prefs.dailyBudgets!.defaultMinutes = clamped;
+        updatePerDayPlaceholders();
+      });
+
+      genField.append(genLabel, genInput);
+      generalRow.append(genField, genHint);
+      dailyWrap.appendChild(generalRow);
+
+      // 7-day per-day override strip (Mon-Sun)
+      const perDayLabel = el('div', 'onair-field-label', 'Per-day overrides (blank inherits general limit)');
+      dailyWrap.appendChild(perDayLabel);
+
+      const perDayGrid = el('div', 'onair-perday-grid');
+      for (const day of ALL_WEEKDAYS) {
+        const cell = el('div', 'onair-perday-cell');
+        const id = `onair-daily-day-${day}`;
+        const lbl = el('label', 'onair-perday-label', WEEKDAY_SHORT[day]);
+        lbl.htmlFor = id;
+
+        const inp = document.createElement('input');
+        inp.id = id;
+        inp.type = 'number';
+        inp.className = 'onair-input onair-perday-input';
+        inp.min = '15';
+        inp.max = '720';
+        inp.placeholder = prefs.dailyBudgets!.defaultMinutes > 0 ? String(prefs.dailyBudgets!.defaultMinutes) : '∞';
+        const existingOverride = prefs.dailyBudgets!.perDayOverrides[String(day)];
+        inp.value = existingOverride ? String(existingOverride) : '';
+        inp.setAttribute('aria-label', `${WEEKDAY_SHORT[day]} daily limit override in minutes`);
+
+        inp.addEventListener('change', () => {
+          const trimmed = inp.value.trim();
+          if (trimmed === '') {
+            delete prefs.dailyBudgets!.perDayOverrides[String(day)];
+            return;
+          }
+          const raw = parseInt(trimmed, 10);
+          if (Number.isNaN(raw) || raw <= 0) {
+            inp.value = '';
+            delete prefs.dailyBudgets!.perDayOverrides[String(day)];
+          } else {
+            const clamped = Math.max(15, Math.min(720, raw));
+            inp.value = String(clamped);
+            prefs.dailyBudgets!.perDayOverrides[String(day)] = clamped;
+          }
+        });
+
+        cell.append(lbl, inp);
+        perDayGrid.appendChild(cell);
+      }
+      dailyWrap.appendChild(perDayGrid);
+      panel.appendChild(dailyWrap);
+    } else if (activeSection === 'windows') {
+      panel.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Define when Morning, Afternoon, and Evening begin in your local time. The active window is subtly highlighted on your Jellyfin Home screen.',
+        ),
+      );
+
+      const grid = el('div', 'onair-settings-grid');
+      grid.append(
+        hourField('onair-win-morning', 'Morning starts', prefs.timeWindows.morningStartHour, (v) => {
+          prefs.timeWindows.morningStartHour = v;
+        }),
+        hourField('onair-win-afternoon', 'Afternoon starts', prefs.timeWindows.afternoonStartHour, (v) => {
+          prefs.timeWindows.afternoonStartHour = v;
+        }),
+        hourField('onair-win-evening', 'Evening starts', prefs.timeWindows.eveningStartHour, (v) => {
+          prefs.timeWindows.eveningStartHour = v;
+        }),
+      );
+      panel.appendChild(grid);
+    } else {
+      panel.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Customize title language, hiatus visibility, and where On Air appears on your Jellyfin Home screen.',
+        ),
+      );
+
+      const stack = el('div', 'onair-settings-stack');
+
+      const titleField = el('div', 'onair-field');
+      const titleLabel = el('label', 'onair-field-label', 'Show & Movie Titles');
+      titleLabel.htmlFor = 'onair-pref-title';
+      const titleSelect = document.createElement('select');
+      titleSelect.id = 'onair-pref-title';
+      titleSelect.className = 'onair-select';
+      for (const opt of [
+        { value: 'localized', label: 'Localized (Jellyfin display title)' },
+        { value: 'original', label: 'Original title (when available)' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = prefs.titleDisplay === opt.value;
+        titleSelect.appendChild(o);
+      }
+      titleSelect.addEventListener('change', () => {
+        prefs.titleDisplay = titleSelect.value as TitleDisplayMode;
+      });
+      titleField.append(titleLabel, titleSelect);
+      stack.appendChild(titleField);
+
+      const posField = el('div', 'onair-field');
+      const posLabel = el('label', 'onair-field-label', 'Home Screen Position');
+      posLabel.htmlFor = 'onair-pref-home-pos';
+      const posSelect = document.createElement('select');
+      posSelect.id = 'onair-pref-home-pos';
+      posSelect.className = 'onair-select';
+      for (const opt of [
+        { value: 'afterMyMedia', label: 'Below My Media / above Continue Watching (Default)' },
+        { value: 'top', label: 'Very top of Home screen' },
+        { value: 'afterContinueWatching', label: 'Below Continue Watching' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = prefs.homePosition === opt.value;
+        posSelect.appendChild(o);
+      }
+      posSelect.addEventListener('change', () => {
+        prefs.homePosition = posSelect.value as HomeSectionPosition;
+      });
+      posField.append(posLabel, posSelect);
+      stack.appendChild(posField);
+
+      const movieClashField = el('div', 'onair-field');
+      const movieClashLabel = el('label', 'onair-field-label', 'Movie Night TV Clash Behavior');
+      movieClashLabel.htmlFor = 'onair-pref-movie-behavior';
+      const movieClashSelect = document.createElement('select');
+      movieClashSelect.id = 'onair-pref-movie-behavior';
+      movieClashSelect.className = 'onair-select';
+      for (const opt of [
+        { value: 'pauseEveningTv', label: 'Pause evening Library TV on Movie Nights (Default — overrideable per movie)' },
+        { value: 'coexist', label: 'Coexist alongside evening TV on Home (overrideable per movie)' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = (prefs.movieEveningBehavior ?? 'pauseEveningTv') === opt.value;
+        movieClashSelect.appendChild(o);
+      }
+      movieClashSelect.addEventListener('change', () => {
+        prefs.movieEveningBehavior = movieClashSelect.value as MovieEveningBehavior;
+      });
+      movieClashField.append(movieClashLabel, movieClashSelect);
+      stack.appendChild(movieClashField);
+
+      stack.appendChild(
+        checkboxField(
+          'onair-pref-hide-hiatus',
+          'Hide hiatus shows on Weekly Planner by default',
+          prefs.hideHiatus,
+          (checked) => {
+            prefs.hideHiatus = checked;
+          },
+        ),
+      );
+
+      stack.appendChild(
+        checkboxField(
+          'onair-pref-hide-empty',
+          'Hide On Air Home row completely when both Today and Tomorrow are empty',
+          prefs.hideHomeWhenBothDaysEmpty,
+          (checked) => {
+            prefs.hideHomeWhenBothDaysEmpty = checked;
+          },
+        ),
+      );
+
+      const tmdbInfo = el(
+        'div',
+        'onair-settings-note',
+        tmdbConfigured
+          ? 'TMDB enrichment is active on this server (configured by admin) for upcoming air dates and new-season detection.'
+          : 'TMDB enrichment is not configured on this server. Ask your Jellyfin admin to optionally add a TMDB API key under Dashboard → Plugins → On Air.',
+      );
+      stack.appendChild(tmdbInfo);
+      panel.appendChild(stack);
+    }
+  }
+
+  const footer = el('div', 'onair-settings-footer');
+  const backBtn = el('button', 'onair-btn-quiet', 'Back to Planner');
+  backBtn.type = 'button';
+  backBtn.addEventListener('click', () => callbacks.onBack());
+
+  const right = el('div', 'onair-settings-footer-right');
+  const saveBtn = el('button', 'onair-btn-primary', 'Save Preferences');
+  saveBtn.type = 'button';
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    statusMsg.textContent = 'Saving...';
+    try {
+      await callbacks.onSavePreferences(prefs);
+      statusMsg.textContent = 'Saved';
+    } catch {
+      statusMsg.textContent = 'Failed to save preferences.';
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+  right.append(statusMsg, saveBtn);
+  footer.append(backBtn, right);
+
+  renderTabs();
+  renderPanel();
+  wrap.append(nav, panel, footer);
+  return wrap;
+}
+
+function numberField(
+  id: string,
+  label: string,
+  value: number,
+  min: number,
+  max: number,
+  onChange: (val: number) => void,
+): HTMLElement {
+  const field = el('div', 'onair-field');
+  const lbl = el('label', 'onair-field-label', label);
+  lbl.htmlFor = id;
+  const input = document.createElement('input');
+  input.id = id;
+  input.type = 'number';
+  input.className = 'onair-input';
+  input.min = String(min);
+  input.max = String(max);
+  input.value = String(value);
+  input.addEventListener('change', () => {
+    const parsed = Math.max(min, Math.min(max, parseInt(input.value, 10) || value));
+    input.value = String(parsed);
+    onChange(parsed);
+  });
+  field.append(lbl, input);
+  return field;
+}
+
+function hourField(id: string, label: string, value: number, onChange: (val: number) => void): HTMLElement {
+  const field = el('div', 'onair-field');
+  const lbl = el('label', 'onair-field-label', label);
+  lbl.htmlFor = id;
+  const select = document.createElement('select');
+  select.id = id;
+  select.className = 'onair-select';
+  for (let h = 0; h < 24; h++) {
+    const opt = document.createElement('option');
+    opt.value = String(h);
+    opt.textContent = formatHour(h);
+    opt.selected = h === value;
+    select.appendChild(opt);
+  }
+  select.addEventListener('change', () => {
+    onChange(parseInt(select.value, 10));
+  });
+  field.append(lbl, select);
+  return field;
+}
+
+function checkboxField(
+  id: string,
+  label: string,
+  checked: boolean,
+  onChange: (checked: boolean) => void,
+): HTMLElement {
+  const row = el('div', 'onair-checkbox-row');
+  const input = document.createElement('input');
+  input.id = id;
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.addEventListener('change', () => onChange(input.checked));
+  const lbl = el('label', 'onair-checkbox-label', label);
+  lbl.htmlFor = id;
+  row.append(input, lbl);
+  return row;
+}

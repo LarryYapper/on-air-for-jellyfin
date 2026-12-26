@@ -1,0 +1,233 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Jellyfin.Plugin.OnAir.Models;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.OnAir.Services;
+
+/// <summary>
+/// Optional server-side cached TMDB TV metadata client.
+/// Uses only the admin-configured API key (never sent to browsers) and degrades gracefully when unconfigured or offline.
+/// </summary>
+public sealed class TmdbMetadataService
+{
+    private const string BaseUrl = "https://api.themoviedb.org/3";
+
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<TmdbMetadataService> _logger;
+    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
+
+    public TmdbMetadataService(
+        IHttpClientFactory httpClientFactory,
+        ILogger<TmdbMetadataService> logger)
+    {
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+    }
+
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(GetApiKey());
+
+    public async Task<Dictionary<string, TmdbShowInfo>> GetShowsAsync(
+        IEnumerable<string?> tmdbIds,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return result;
+        }
+
+        var distinctIds = tmdbIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (distinctIds.Count == 0)
+        {
+            return result;
+        }
+
+        // Bound concurrency politely for TMDB rate limits.
+        using var throttler = new SemaphoreSlim(4, 4);
+        var tasks = distinctIds.Select(async id =>
+        {
+            await throttler.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var info = await GetShowAsync(id, apiKey, cancellationToken).ConfigureAwait(false);
+                if (info is not null)
+                {
+                    lock (result)
+                    {
+                        result[id] = info;
+                    }
+                }
+            }
+            finally
+            {
+                throttler.Release();
+            }
+        });
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task<TmdbShowInfo?> GetShowAsync(
+        string tmdbId,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var ttl = TimeSpan.FromHours(Math.Clamp(Plugin.Instance?.Configuration.TmdbCacheHours ?? 6, 1, 72));
+        var now = DateTime.UtcNow;
+
+        if (_cache.TryGetValue(tmdbId, out var cached) && now - cached.FetchedAtUtc < ttl)
+        {
+            return cached.Info;
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
+            client.Timeout = TimeSpan.FromSeconds(8);
+
+            using var showDoc = await SendTmdbJsonAsync(client, $"/tv/{Uri.EscapeDataString(tmdbId)}", apiKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (showDoc is null)
+            {
+                return cached?.Info;
+            }
+
+            var root = showDoc.RootElement;
+            var status = GetString(root, "status");
+            var nextEp = ParseEpisode(root, "next_episode_to_air");
+            var lastEp = ParseEpisode(root, "last_episode_to_air");
+
+            var episodes = new List<TmdbEpisodeInfo>();
+
+            // Also fetch the latest season's episode list so full-week airing detection works accurately.
+            var latestSeasonNum = nextEp?.SeasonNumber ?? lastEp?.SeasonNumber;
+            if (latestSeasonNum is > 0)
+            {
+                using var seasonDoc = await SendTmdbJsonAsync(
+                    client,
+                    $"/tv/{Uri.EscapeDataString(tmdbId)}/season/{latestSeasonNum.Value}",
+                    apiKey,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (seasonDoc is not null &&
+                    seasonDoc.RootElement.TryGetProperty("episodes", out var epArr) &&
+                    epArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in epArr.EnumerateArray())
+                    {
+                        var parsed = ParseEpisodeObject(el);
+                        if (parsed is not null)
+                        {
+                            episodes.Add(parsed);
+                        }
+                    }
+                }
+            }
+
+            var info = new TmdbShowInfo(
+                TmdbId: tmdbId,
+                Status: status,
+                NextEpisodeToAir: nextEp,
+                LastEpisodeToAir: lastEp,
+                RecentAndUpcomingEpisodes: episodes);
+
+            _cache[tmdbId] = new CacheEntry(info, now);
+            return info;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "On Air: Failed TMDB lookup for TV ID {TmdbId}.", tmdbId);
+            return cached?.Info;
+        }
+    }
+
+    private static async Task<JsonDocument?> SendTmdbJsonAsync(
+        HttpClient client,
+        string relativePath,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        // Support both v4 Bearer tokens (long JWTs starting with eyJ) and v3 api_key query param.
+        var isV4Bearer = apiKey.Length > 60 && apiKey.Contains('.', StringComparison.Ordinal);
+        var url = isV4Bearer
+            ? $"{BaseUrl}{relativePath}"
+            : $"{BaseUrl}{relativePath}?api_key={Uri.EscapeDataString(apiKey)}";
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (isV4Bearer)
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+
+        using var resp = await client.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    private static TmdbEpisodeInfo? ParseEpisode(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var el) || el.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        return ParseEpisodeObject(el);
+    }
+
+    private static TmdbEpisodeInfo? ParseEpisodeObject(JsonElement el)
+    {
+        var airDateStr = GetString(el, "air_date");
+        if (string.IsNullOrWhiteSpace(airDateStr) || !DateOnly.TryParse(airDateStr, out var airDate))
+        {
+            return null;
+        }
+
+        var seasonNum = GetInt(el, "season_number");
+        var epNum = GetInt(el, "episode_number");
+        if (!seasonNum.HasValue || !epNum.HasValue || seasonNum.Value <= 0 || epNum.Value <= 0)
+        {
+            return null;
+        }
+
+        return new TmdbEpisodeInfo(
+            SeasonNumber: seasonNum.Value,
+            EpisodeNumber: epNum.Value,
+            AirDate: airDate,
+            Name: GetString(el, "name"),
+            RuntimeMinutes: GetInt(el, "runtime"));
+    }
+
+    private static string? GetString(JsonElement el, string prop)
+    {
+        return el.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.String
+            ? val.GetString()
+            : null;
+    }
+
+    private static int? GetInt(JsonElement el, string prop)
+    {
+        return el.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var num)
+            ? num
+            : null;
+    }
+
+    private static string GetApiKey() => Plugin.Instance?.Configuration.TmdbApiKey?.Trim() ?? string.Empty;
+
+    private sealed record CacheEntry(TmdbShowInfo Info, DateTime FetchedAtUtc);
+}

@@ -1,0 +1,24 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.vsidx
+.vs/
+TestResults/
+
+# Node / Frontend
+web/node_modules/
+.vite/
+web/.vite/
+web/coverage/
+
+# Packaging output
+dist/
+*.zip
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
