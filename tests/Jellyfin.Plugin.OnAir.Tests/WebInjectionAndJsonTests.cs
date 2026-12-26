@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Jellyfin.Plugin.OnAir.Api;
 using Jellyfin.Plugin.OnAir.Models;
+using Jellyfin.Plugin.OnAir.Scheduling;
 using Jellyfin.Plugin.OnAir.Services;
 using Xunit;
 
@@ -72,5 +73,55 @@ public class WebInjectionAndJsonTests
         Assert.Equal(movieId, parsed!.MovieId);
         Assert.Equal("2026-12-31", parsed.Date);
         Assert.True(parsed.PauseEveningTvOverride);
+    }
+
+    [Fact]
+    public void OnboardingApplyRequest_DeserializesMultiSlotPerWeekdayAndPreferences()
+    {
+        var seriesId = Guid.NewGuid();
+        var movieId = Guid.NewGuid();
+        var raw = $$"""
+        {
+          "preferences": {
+            "slotBudgets": { "morning": 45, "afternoon": 60, "evening": 90 },
+            "dailyBudgets": { "defaultMinutes": 60, "perDayOverrides": { "6": 180, "7": 180 } },
+            "timeWindows": { "morningStartHour": 8, "afternoonStartHour": 14, "eveningStartHour": 20 },
+            "titleDisplay": "localized",
+            "hideHiatus": false,
+            "homePosition": "afterMyMedia",
+            "hideHomeWhenBothDaysEmpty": false,
+            "movieEveningBehavior": "pauseEveningTv",
+            "defaultAirOffsetDays": 1,
+            "setupCompleted": true,
+            "setupDismissed": false
+          },
+          "shows": [
+            {
+              "seriesId": "{{seriesId}}",
+              "action": "library",
+              "weekdays": [2, 6],
+              "weekdayTimeSlots": {
+                "2": ["evening"],
+                "6": ["morning", "evening"]
+              },
+              "preferredTimeOfDay": "evening",
+              "airOffsetDays": 0
+            }
+          ],
+          "watchlistMovieIds": ["{{movieId}}"],
+          "markSetupCompleted": true
+        }
+        """;
+
+        var parsed = JsonSerializer.Deserialize<OnboardingApplyRequestDto>(raw, OnAirController.CamelCaseJsonOptions);
+
+        Assert.NotNull(parsed);
+        Assert.NotNull(parsed!.Preferences);
+        Assert.Equal(180, parsed.Preferences!.DailyBudgets.PerDayOverrides[6]);
+        Assert.Equal(1, parsed.Preferences.DefaultAirOffsetDays);
+        Assert.Single(parsed.Shows);
+        Assert.Equal([DayPart.Morning, DayPart.Evening], parsed.Shows[0].WeekdayTimeSlots[6]);
+        Assert.Equal([DayPart.Evening], parsed.Shows[0].WeekdayTimeSlots[2]);
+        Assert.Equal([movieId], parsed.WatchlistMovieIds);
     }
 }

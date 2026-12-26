@@ -43,11 +43,17 @@ public sealed class OnAirService
             .Select(m => m.MovieId);
         var movieMap = _library.GetMovieSnapshots(user, movieIds);
 
-        // Fetch TMDB metadata only for Airing or Waiting shows that have a TMDB ID.
+        // Fetch TMDB metadata only for Airing or Waiting shows with a bounded 3.5s soft timeout
+        // so Home screen & onboarding saves never stall on slow external network requests.
         var tmdbIds = plan.Shows
             .Where(s => s.Mode == ShowMode.Airing || s.Status == ShowStatus.Waiting)
-            .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null);
-        var tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, cancellationToken).ConfigureAwait(false);
+            .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
+            .ToList();
+        var tmdbMap = await FetchTmdbBoundedAsync(
+            tmdbIds,
+            TimeSpan.FromSeconds(3.5),
+            includeSeasonEpisodes: true,
+            cancellationToken).ConfigureAwait(false);
 
         var dto = DayPlanResolver.Resolve(
             plan,
@@ -238,8 +244,60 @@ public sealed class OnAirService
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        return await GetDayPlanAsync(user, localToday, localHour, tzOffsetMinutes, isAdmin, cancellationToken)
-            .ConfigureAwait(false);
+        // Return immediately using cached TMDB data (1.5s max cap) so "Finish & Show on Home" never hangs!
+        var savedPlan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        var seriesMap = _library.GetSeriesSnapshots(user, savedPlan.Shows.Select(s => s.SeriesId));
+        var relevantDates = new HashSet<DateOnly> { localToday, localToday.AddDays(1) };
+        var movieIds = savedPlan.ScheduledMovies
+            .Where(m => relevantDates.Contains(m.Date))
+            .Select(m => m.MovieId);
+        var movieMap = _library.GetMovieSnapshots(user, movieIds);
+        var tmdbIds = savedPlan.Shows
+            .Where(s => s.Mode == ShowMode.Airing || s.Status == ShowStatus.Waiting)
+            .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
+            .ToList();
+        var tmdbMap = await FetchTmdbBoundedAsync(
+            tmdbIds,
+            TimeSpan.FromSeconds(1.5),
+            includeSeasonEpisodes: false,
+            cancellationToken).ConfigureAwait(false);
+
+        var dto = DayPlanResolver.Resolve(
+            savedPlan,
+            seriesMap,
+            movieMap,
+            tmdbMap,
+            localToday,
+            localHour,
+            tzOffsetMinutes);
+        dto.IsAdmin = isAdmin;
+        dto.TmdbConfigured = _tmdb.IsConfigured;
+        dto.NeedsSetup = false;
+        dto.DetectedWatchingCount = 0;
+        return dto;
+    }
+
+    private async Task<Dictionary<string, TmdbShowInfo>> FetchTmdbBoundedAsync(
+        IReadOnlyCollection<string?> tmdbIds,
+        TimeSpan maxWait,
+        bool includeSeasonEpisodes,
+        CancellationToken cancellationToken)
+    {
+        if (!_tmdb.IsConfigured || tmdbIds.Count == 0)
+        {
+            return new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        }
+
+        using var tmdbCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tmdbCts.CancelAfter(maxWait);
+        try
+        {
+            return await _tmdb.GetShowsAsync(tmdbIds, tmdbCts.Token, includeSeasonEpisodes).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return _tmdb.GetCachedShows(tmdbIds);
+        }
     }
 
     public async Task DismissOnboardingAsync(
@@ -321,8 +379,13 @@ public sealed class OnAirService
 
         var tmdbIds = plan.Shows
             .Where(s => s.Mode == ShowMode.Airing || s.Status == ShowStatus.Waiting)
-            .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null);
-        var tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, cancellationToken).ConfigureAwait(false);
+            .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
+            .ToList();
+        var tmdbMap = await FetchTmdbBoundedAsync(
+            tmdbIds,
+            TimeSpan.FromSeconds(4.5),
+            includeSeasonEpisodes: true,
+            cancellationToken).ConfigureAwait(false);
 
         return WeekGridResolver.Resolve(
             plan,

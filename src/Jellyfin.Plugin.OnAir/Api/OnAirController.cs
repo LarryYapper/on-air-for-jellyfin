@@ -5,6 +5,7 @@ using Jellyfin.Plugin.OnAir.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.OnAir.Api;
 
@@ -28,15 +29,18 @@ public sealed class OnAirController : ControllerBase
     private readonly OnAirService _service;
     private readonly WebInjectionService _injectionService;
     private readonly TmdbMetadataService _tmdbService;
+    private readonly ILogger<OnAirController> _logger;
 
     public OnAirController(
         OnAirService service,
         WebInjectionService injectionService,
-        TmdbMetadataService tmdbService)
+        TmdbMetadataService tmdbService,
+        ILogger<OnAirController> logger)
     {
         _service = service;
         _injectionService = injectionService;
         _tmdbService = tmdbService;
+        _logger = logger;
     }
 
     [HttpGet("Status")]
@@ -132,15 +136,23 @@ public sealed class OnAirController : ControllerBase
             ? ((localHour.Value % 24) + 24) % 24
             : DateTime.UtcNow.AddMinutes(tz).Hour;
 
-        var result = await _service.CompleteOnboardingAsync(
-            user,
-            IsCurrentUserAdmin(),
-            request,
-            today,
-            hour,
-            tz,
-            cancellationToken).ConfigureAwait(false);
-        return CamelOk(result);
+        try
+        {
+            var result = await _service.CompleteOnboardingAsync(
+                user,
+                IsCurrentUserAdmin(),
+                request,
+                today,
+                hour,
+                tz,
+                cancellationToken).ConfigureAwait(false);
+            return CamelOk(result);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "On Air: CompleteOnboarding failed for user {UserId}.", user.Id);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { error = ex.Message });
+        }
     }
 
     [HttpPost("Onboarding/Dismiss")]
@@ -440,8 +452,9 @@ public sealed class OnAirController : ControllerBase
                 CamelCaseJsonOptions,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            _logger.LogWarning(ex, "On Air: Failed to deserialize JSON request body for {Type}.", typeof(T).Name);
             return default;
         }
     }

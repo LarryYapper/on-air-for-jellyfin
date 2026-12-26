@@ -3574,6 +3574,36 @@
     color: var(--onair-ivory);
   }
 
+  .onair-wizard-slot-tip {
+    font-size: 11px;
+    color: var(--onair-text-dim);
+  }
+
+  .onair-wizard-perday-slots {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 2px;
+  }
+
+  .onair-wizard-day-slot-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 3px 2px 7px;
+    border-radius: 4px;
+    background: var(--onair-bg);
+    border: 1px solid var(--onair-hairline);
+  }
+
+  .onair-wizard-day-slot-label {
+    font-family: var(--onair-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--onair-text-muted);
+  }
+
   .onair-wizard-air-toggle {
     border: 1px solid var(--onair-border);
     background: var(--onair-bg);

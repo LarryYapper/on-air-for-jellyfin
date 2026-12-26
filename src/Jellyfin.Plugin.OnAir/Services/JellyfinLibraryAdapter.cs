@@ -47,7 +47,8 @@ public sealed class JellyfinLibraryAdapter
     public JellyfinUser? GetUser(Guid userId) => _userManager.GetUserById(userId);
 
     /// <summary>
-    /// Builds full SeriesSnapshots (including regular episodes and NextUp) for a set of tracked series IDs.
+    /// Builds full SeriesSnapshots (including regular episodes and NextUp) for a set of tracked series IDs
+    /// using batched episode &amp; NextUp queries to avoid N+1 database loops.
     /// </summary>
     public Dictionary<Guid, SeriesSnapshot> GetSeriesSnapshots(JellyfinUser user, IEnumerable<Guid> seriesIds)
     {
@@ -65,10 +66,27 @@ public sealed class JellyfinLibraryAdapter
             Recursive = true
         });
 
-        foreach (var item in items.OfType<Series>())
+        var seriesList = items.OfType<Series>().ToList();
+        if (seriesList.Count == 0)
         {
-            var episodes = LoadEpisodesForSeries(user, item.Id);
-            var nextUp = ResolveNextUpEpisode(user, item.Id, episodes);
+            return result;
+        }
+
+        var foundIds = seriesList.Select(s => s.Id).ToArray();
+        var episodesBySeries = LoadEpisodesForSeriesBatch(user, foundIds);
+        var nextUpIdBySeries = LoadNextUpEpisodeIdsBatch(user, foundIds);
+
+        foreach (var item in seriesList)
+        {
+            episodesBySeries.TryGetValue(item.Id, out var episodes);
+            episodes ??= new List<EpisodeSnapshot>();
+
+            EpisodeSnapshot? nextUp = null;
+            if (nextUpIdBySeries.TryGetValue(item.Id, out var nextUpEpId))
+            {
+                nextUp = episodes.FirstOrDefault(e => e.EpisodeId == nextUpEpId);
+            }
+
             var defaultRuntime = ComputeDefaultEpisodeRuntime(item, episodes);
 
             result[item.Id] = new SeriesSnapshot(
@@ -650,21 +668,26 @@ public sealed class JellyfinLibraryAdapter
         return new OnboardingRawDiscovery(rawShows, seriesById, movies);
     }
 
-    private List<EpisodeSnapshot> LoadEpisodesForSeries(JellyfinUser user, Guid seriesId)
+    private Dictionary<Guid, List<EpisodeSnapshot>> LoadEpisodesForSeriesBatch(JellyfinUser user, Guid[] seriesIds)
     {
+        var grouped = new Dictionary<Guid, List<EpisodeSnapshot>>(seriesIds.Length);
+        if (seriesIds.Length == 0)
+        {
+            return grouped;
+        }
+
         var rawEpisodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
-            AncestorIds = [seriesId],
+            AncestorIds = seriesIds,
             IncludeItemTypes = [BaseItemKind.Episode],
             Recursive = true
         });
 
-        var snapshots = new List<EpisodeSnapshot>(rawEpisodes.Count);
         foreach (var ep in rawEpisodes.OfType<Episode>())
         {
             var seasonNum = ep.ParentIndexNumber ?? 0;
             var epNum = ep.IndexNumber ?? 0;
-            if (seasonNum <= 0 || epNum <= 0)
+            if (seasonNum <= 0 || epNum <= 0 || ep.SeriesId == Guid.Empty)
             {
                 continue;
             }
@@ -674,9 +697,15 @@ public sealed class JellyfinLibraryAdapter
                 ? DateOnly.FromDateTime(ep.PremiereDate.Value)
                 : null;
 
-            snapshots.Add(new EpisodeSnapshot(
+            if (!grouped.TryGetValue(ep.SeriesId, out var list))
+            {
+                list = new List<EpisodeSnapshot>();
+                grouped[ep.SeriesId] = list;
+            }
+
+            list.Add(new EpisodeSnapshot(
                 EpisodeId: ep.Id,
-                SeriesId: seriesId,
+                SeriesId: ep.SeriesId,
                 SeasonNumber: seasonNum,
                 EpisodeNumber: epNum,
                 Name: ep.Name ?? string.Empty,
@@ -686,47 +715,58 @@ public sealed class JellyfinLibraryAdapter
                 LastPlayedDateUtc: userData?.LastPlayedDate,
                 DateCreatedUtc: ep.DateCreated == default ? null : ep.DateCreated,
                 IsMissing: ep.LocationType == LocationType.Virtual,
-                ImageTag: GetImageTag(ep, ImageType.Primary)));
+                ImageTag: null));
         }
 
-        snapshots.Sort((a, b) =>
+        foreach (var list in grouped.Values)
         {
-            var sCmp = a.SeasonNumber.CompareTo(b.SeasonNumber);
-            return sCmp != 0 ? sCmp : a.EpisodeNumber.CompareTo(b.EpisodeNumber);
-        });
+            list.Sort((a, b) =>
+            {
+                var sCmp = a.SeasonNumber.CompareTo(b.SeasonNumber);
+                return sCmp != 0 ? sCmp : a.EpisodeNumber.CompareTo(b.EpisodeNumber);
+            });
+        }
 
-        return snapshots;
+        return grouped;
     }
 
-    private EpisodeSnapshot? ResolveNextUpEpisode(
-        JellyfinUser user,
-        Guid seriesId,
-        IReadOnlyList<EpisodeSnapshot> episodes)
+    private Dictionary<Guid, Guid> LoadNextUpEpisodeIdsBatch(JellyfinUser user, Guid[] seriesIds)
     {
+        var result = new Dictionary<Guid, Guid>();
+        if (seriesIds.Length == 0)
+        {
+            return result;
+        }
+
+        var wanted = seriesIds.ToHashSet();
         try
         {
-            var query = new NextUpQuery
-            {
-                User = user,
-                SeriesId = seriesId,
-                Limit = 1,
-                EnableRewatching = false
-            };
+            var nextUp = _tvSeriesManager.GetNextUp(
+                new NextUpQuery
+                {
+                    User = user,
+                    Limit = 100,
+                    EnableRewatching = false
+                },
+                new DtoOptions(false));
 
-            var nextUp = _tvSeriesManager.GetNextUp(query, new DtoOptions(false));
-            var first = nextUp.Items?.OfType<Episode>().FirstOrDefault();
-            if (first is null)
+            if (nextUp.Items is not null)
             {
-                return null;
+                foreach (var ep in nextUp.Items.OfType<Episode>())
+                {
+                    if (ep.SeriesId != Guid.Empty && wanted.Contains(ep.SeriesId))
+                    {
+                        result.TryAdd(ep.SeriesId, ep.Id);
+                    }
+                }
             }
-
-            return episodes.FirstOrDefault(e => e.EpisodeId == first.Id);
         }
         catch
         {
             // Fallback gracefully to chronological unwatched episode resolution.
-            return null;
         }
+
+        return result;
     }
 
     private static int ComputeDefaultEpisodeRuntime(Series series, IReadOnlyList<EpisodeSnapshot> episodes)

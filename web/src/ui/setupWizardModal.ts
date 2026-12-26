@@ -6,8 +6,11 @@ import {
   buildInitialShowDrafts,
   computeWizardWeekPreview,
   detectMatchingPreset,
+  getDraftSlotsForWeekday,
   RHYTHM_PRESETS,
   shiftWeekday,
+  toggleDraftWeekday,
+  toggleDraftWeekdaySlot,
   type WizardShowDraft,
 } from '../core/onboarding';
 import {
@@ -69,6 +72,7 @@ export class SetupWizardModalController {
   private selectedMovieIds = new Set<string>();
   private steps: WizardStepId[] = ['rhythm', 'shows', 'review'];
   private stepIndex = 0;
+  private lastRenderedStepIndex = -1;
 
   // Step 1 (TMDB) local state
   private tmdbInput = '';
@@ -226,6 +230,7 @@ export class SetupWizardModalController {
             seriesId: show.seriesId,
             action: show.suggestedAction,
             weekdays: [],
+            weekdayTimeSlots: {},
             dayPart: 'evening',
             airOffsetDays: defaultOffset,
             constrainAiringDays: false,
@@ -290,6 +295,16 @@ export class SetupWizardModalController {
   private render(): void {
     const dialog = this.managedDialog?.element;
     if (!dialog || !this.discovery || !this.prefs) return;
+
+    // Preserve scroll position on same-step re-renders (e.g., toggling weekday or daypart pills in Step 3!).
+    const sameStep = this.lastRenderedStepIndex === this.stepIndex;
+    const prevBodyScroll = sameStep
+      ? (dialog.querySelector<HTMLElement>('.onair-wizard-body')?.scrollTop ?? 0)
+      : 0;
+    const prevMovieScroll = sameStep
+      ? (dialog.querySelector<HTMLElement>('.onair-wizard-movie-grid')?.scrollTop ?? 0)
+      : 0;
+    this.lastRenderedStepIndex = this.stepIndex;
 
     const currentStep = this.steps[this.stepIndex] ?? 'rhythm';
 
@@ -409,6 +424,14 @@ export class SetupWizardModalController {
 
     footer.append(leftGroup, rightGroup);
     dialog.replaceChildren(header, body, footer);
+
+    if (prevBodyScroll > 0) {
+      body.scrollTop = prevBodyScroll;
+    }
+    if (prevMovieScroll > 0) {
+      const mg = body.querySelector<HTMLElement>('.onair-wizard-movie-grid');
+      if (mg) mg.scrollTop = prevMovieScroll;
+    }
   }
 
   // ---------- Step 1: Admin TMDB Connection ----------
@@ -940,20 +963,20 @@ export class SetupWizardModalController {
         btn.setAttribute('aria-pressed', String(active));
         btn.classList.toggle('is-active', active);
         btn.addEventListener('click', () => {
-          if (draft.weekdays.includes(wd)) {
-            draft.weekdays = draft.weekdays.filter((d) => d !== wd);
-          } else {
-            draft.weekdays = [...draft.weekdays, wd].sort((a, b) => a - b);
-          }
+          toggleDraftWeekday(draft, wd);
           this.autoSpreadFeedback = null;
           this.render();
         });
         dayStrip.appendChild(btn);
       }
 
-      controls.append(dayStrip, this.renderSlotMiniToggle(draft));
+      controls.appendChild(dayStrip);
       if (draft.weekdays.length === 0) {
         controls.appendChild(el('span', 'onair-wizard-pick-note', 'Pick day(s) or Auto-spread'));
+      } else {
+        controls.appendChild(
+          el('span', 'onair-wizard-slot-tip', 'Tap Morn / Aft / Eve per day (multi-select)'),
+        );
       }
     } else if (draft.action === 'airing') {
       const autoLabel = show.detectedAirWeekday
@@ -966,6 +989,7 @@ export class SetupWizardModalController {
       autoBtn.addEventListener('click', () => {
         draft.constrainAiringDays = false;
         draft.weekdays = [];
+        draft.weekdayTimeSlots = {};
         this.render();
       });
 
@@ -976,6 +1000,7 @@ export class SetupWizardModalController {
         draft.constrainAiringDays = true;
         if (draft.weekdays.length === 0) {
           draft.weekdays = [6, 7];
+          draft.weekdayTimeSlots = { 6: [draft.dayPart], 7: [draft.dayPart] };
         }
         this.render();
       });
@@ -991,19 +1016,15 @@ export class SetupWizardModalController {
           btn.title = WEEKDAY_SHORT[wd];
           btn.classList.toggle('is-active', active);
           btn.addEventListener('click', () => {
-            if (draft.weekdays.includes(wd)) {
-              draft.weekdays = draft.weekdays.filter((d) => d !== wd);
-            } else {
-              draft.weekdays = [...draft.weekdays, wd].sort((a, b) => a - b);
-            }
+            toggleDraftWeekday(draft, wd);
             this.render();
           });
           dayStrip.appendChild(btn);
         }
         controls.appendChild(dayStrip);
+      } else {
+        controls.appendChild(this.renderSlotMiniToggle(draft));
       }
-
-      controls.appendChild(this.renderSlotMiniToggle(draft));
     } else if (draft.action === 'waiting') {
       const waitMsg = show.nextAirDate
         ? `Parked in Waiting tab — alerts when new episodes arrive (next: ${show.nextAirDate}).`
@@ -1016,8 +1037,45 @@ export class SetupWizardModalController {
     }
 
     content.appendChild(controls);
+
+    // Per-weekday multi-daypart chips (lets each weekday pick 1, 2, or 3 parts of the day independently!)
+    const showPerDaySlots =
+      (draft.action === 'library' || (draft.action === 'airing' && draft.constrainAiringDays)) &&
+      draft.weekdays.length > 0;
+    if (showPerDaySlots) {
+      content.appendChild(this.renderPerDaySlotChips(show, draft));
+    }
+
     row.appendChild(content);
     return row;
+  }
+
+  private renderPerDaySlotChips(show: OnboardingShowCandidate, draft: WizardShowDraft): HTMLElement {
+    const strip = el('div', 'onair-wizard-perday-slots');
+    for (const wd of draft.weekdays) {
+      const activeSlots = getDraftSlotsForWeekday(draft, wd);
+      const chip = el('div', 'onair-wizard-day-slot-group');
+      chip.appendChild(el('span', 'onair-wizard-day-slot-label', WEEKDAY_SHORT[wd]));
+
+      const seg = el('div', 'onair-wizard-slot-seg');
+      for (const part of ALL_DAY_PARTS) {
+        const isActive = activeSlots.includes(part);
+        const btn = el('button', 'onair-wizard-slot-btn', DAY_PART_TINY[part]);
+        btn.type = 'button';
+        btn.title = `${show.title}: ${WEEKDAY_SHORT[wd]} ${DAY_PART_LABEL[part]}`;
+        btn.setAttribute('aria-pressed', String(isActive));
+        btn.classList.toggle('is-active', isActive);
+        btn.addEventListener('click', () => {
+          toggleDraftWeekdaySlot(draft, wd, part);
+          this.autoSpreadFeedback = null;
+          this.render();
+        });
+        seg.appendChild(btn);
+      }
+      chip.appendChild(seg);
+      strip.appendChild(chip);
+    }
+    return strip;
   }
 
   private renderSlotMiniToggle(draft: WizardShowDraft): HTMLElement {
@@ -1092,6 +1150,7 @@ export class SetupWizardModalController {
             seriesId: added.seriesId,
             action: 'library',
             weekdays: [],
+            weekdayTimeSlots: {},
             dayPart: 'evening',
             airOffsetDays: this.prefs?.defaultAirOffsetDays ?? 0,
             constrainAiringDays: false,
@@ -1129,16 +1188,16 @@ export class SetupWizardModalController {
       el(
         'p',
         'onair-wizard-step-desc',
-        'Seed your Evening Movie Watchlist from Jellyfin favorites or in-progress films, then review your weekly pace before launching On Air on Home.',
+        'Add any in-progress or favorite Jellyfin movies to your Movie Watchlist for future Movie Nights, then review your weekly pace before launching On Air on Home.',
       ),
     );
 
-    // Optional Movie Watchlist Seed
+    // Optional Movie Watchlist Import
     if (movies.length > 0) {
       const movieCard = el('div', 'onair-wizard-card');
       const mHead = el('div', 'onair-wizard-card-head');
       mHead.appendChild(
-        el('div', 'onair-field-label', `Seed Movie Watchlist (${this.selectedMovieIds.size} selected)`),
+        el('div', 'onair-field-label', `Add to Your Movie Watchlist (${this.selectedMovieIds.size} selected)`),
       );
       const mBtns = el('div', 'onair-wizard-mini-btns');
       const selAll = el('button', 'onair-btn-quiet', 'Select all');
@@ -1280,9 +1339,11 @@ export class SetupWizardModalController {
       });
       this.close();
       this.callbacks.onCompleted(freshPlan);
-    } catch {
+    } catch (err) {
       this.saving = false;
-      this.saveError = 'Could not save your schedule. Please try again.';
+      const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
+      this.saveError = `Could not save your schedule${reason}. Please try again.`;
+      console.warn('[On Air] Setup Wizard save failed:', err);
       this.render();
     }
   }

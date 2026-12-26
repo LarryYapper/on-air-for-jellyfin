@@ -84,6 +84,29 @@ public sealed class TmdbMetadataService
         }
     }
 
+    /// <summary>
+    /// Returns currently cached TMDB metadata immediately without performing any network calls.
+    /// </summary>
+    public Dictionary<string, TmdbShowInfo> GetCachedShows(IEnumerable<string?> tmdbIds)
+    {
+        var result = new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        foreach (var raw in tmdbIds)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var id = raw.Trim();
+            if (_cache.TryGetValue(id, out var entry))
+            {
+                result[id] = entry.Info;
+            }
+        }
+
+        return result;
+    }
+
     public async Task<Dictionary<string, TmdbShowInfo>> GetShowsAsync(
         IEnumerable<string?> tmdbIds,
         CancellationToken cancellationToken = default,

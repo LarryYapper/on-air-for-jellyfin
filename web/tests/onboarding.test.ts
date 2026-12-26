@@ -6,7 +6,10 @@ import {
   buildInitialShowDrafts,
   computeWizardWeekPreview,
   detectMatchingPreset,
+  getDraftSlotsForWeekday,
   shiftWeekday,
+  toggleDraftWeekday,
+  toggleDraftWeekdaySlot,
 } from '../src/core/onboarding';
 import type { OnboardingShowCandidate, UserPreferences } from '../src/core/types';
 
@@ -107,5 +110,35 @@ describe('onboarding core helpers', () => {
     expect(ids).toEqual(['s1', 's4', 's5']);
     expect(selections.find((s) => s.seriesId === 's4')?.airOffsetDays).toBe(1);
     expect(shiftWeekday(7, 1)).toBe(1);
+  });
+
+  it('supports multiple independent parts of day per weekday and accurate preview runtimes', () => {
+    const show = makeShow({ seriesId: 's1', title: 'Overcompensating', defaultRuntimeMinutes: 38 });
+    const byId = new Map([[show.seriesId, show]]);
+    const drafts = buildInitialShowDrafts([show], 0);
+    const draft = drafts.get('s1')!;
+
+    // Pick Tue and Sat
+    toggleDraftWeekday(draft, 2);
+    toggleDraftWeekday(draft, 6);
+    // Give Sat both Morning & Evening; change Tue to Afternoon only
+    toggleDraftWeekdaySlot(draft, 6, 'morning');
+    toggleDraftWeekdaySlot(draft, 2, 'afternoon');
+    toggleDraftWeekdaySlot(draft, 2, 'evening');
+
+    expect(getDraftSlotsForWeekday(draft, 2)).toEqual(['afternoon']);
+    expect(getDraftSlotsForWeekday(draft, 6)).toEqual(['morning', 'evening']);
+
+    const preview = computeWizardWeekPreview(drafts, byId, BASE_PREFS);
+    expect(preview.days.find((d) => d.weekday === 2)?.minutes).toBe(38);
+    expect(preview.days.find((d) => d.weekday === 6)?.minutes).toBe(76);
+
+    const selections = buildApplySelections(drafts);
+    expect(selections[0].weekdayTimeSlots[2]).toEqual(['afternoon']);
+    expect(selections[0].weekdayTimeSlots[6]).toEqual(['morning', 'evening']);
+
+    // Unchecking the last remaining slot on Tue removes Tue cleanly
+    toggleDraftWeekdaySlot(draft, 2, 'afternoon');
+    expect(draft.weekdays).toEqual([6]);
   });
 });

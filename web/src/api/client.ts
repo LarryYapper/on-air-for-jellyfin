@@ -136,7 +136,14 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 
   const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
-    throw new Error(`On Air API error ${response.status} on ${path}`);
+    let detail = '';
+    try {
+      const errBody = (await response.json()) as { error?: string; title?: string; detail?: string };
+      detail = errBody?.error ?? errBody?.detail ?? errBody?.title ?? '';
+    } catch {
+      // Ignore non-JSON error body.
+    }
+    throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status} on ${path}`);
   }
   return (await response.json()) as T;
 }

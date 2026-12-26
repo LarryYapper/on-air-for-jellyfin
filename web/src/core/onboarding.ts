@@ -1,5 +1,5 @@
 import { getDailyLimitForWeekday } from './matrix';
-import { ALL_WEEKDAYS } from './time';
+import { ALL_DAY_PARTS, ALL_WEEKDAYS } from './time';
 import type {
   DailyBudgetPreferences,
   DayPart,
@@ -56,6 +56,14 @@ export interface WizardShowDraft {
   seriesId: string;
   action: OnboardingShowAction;
   weekdays: IsoWeekday[];
+  /**
+   * Independent part(s) of day per ISO weekday (1..7 -> 1..3 sorted DayParts).
+   * Supports e.g. Tue: ['evening'], Sat: ['morning', 'evening'].
+   */
+  weekdayTimeSlots: Record<number, DayPart[]>;
+  /**
+   * Default / fallback part of day (used for Auto Airing and when toggling a fresh weekday on).
+   */
   dayPart: DayPart;
   airOffsetDays: number;
   constrainAiringDays: boolean;
@@ -76,6 +84,62 @@ export interface WizardPreviewSummary {
   waitingCount: number;
   skippedCount: number;
   unassignedLibraryCount: number;
+}
+
+const DAY_PART_ORDER: Record<DayPart, number> = {
+  morning: 0,
+  afternoon: 1,
+  evening: 2,
+};
+
+export function sortDayParts(parts: DayPart[]): DayPart[] {
+  const unique = Array.from(new Set(parts.filter((p) => ALL_DAY_PARTS.includes(p))));
+  return unique.sort((a, b) => DAY_PART_ORDER[a] - DAY_PART_ORDER[b]);
+}
+
+export function getDraftSlotsForWeekday(draft: WizardShowDraft, weekday: IsoWeekday): DayPart[] {
+  const explicit = draft.weekdayTimeSlots[weekday];
+  if (explicit && explicit.length > 0) {
+    return sortDayParts(explicit);
+  }
+  return [draft.dayPart];
+}
+
+export function toggleDraftWeekday(draft: WizardShowDraft, weekday: IsoWeekday): void {
+  if (draft.weekdays.includes(weekday)) {
+    draft.weekdays = draft.weekdays.filter((d) => d !== weekday);
+    delete draft.weekdayTimeSlots[weekday];
+  } else {
+    draft.weekdays = [...draft.weekdays, weekday].sort((a, b) => a - b);
+    draft.weekdayTimeSlots[weekday] = [draft.dayPart];
+  }
+}
+
+export function toggleDraftWeekdaySlot(
+  draft: WizardShowDraft,
+  weekday: IsoWeekday,
+  part: DayPart,
+): void {
+  const current = getDraftSlotsForWeekday(draft, weekday);
+  let next: DayPart[];
+  if (current.includes(part)) {
+    next = current.filter((p) => p !== part);
+  } else {
+    next = sortDayParts([...current, part]);
+    draft.dayPart = part;
+  }
+
+  if (next.length === 0) {
+    // Unchecking the last remaining part of day removes that weekday cleanly.
+    draft.weekdays = draft.weekdays.filter((d) => d !== weekday);
+    delete draft.weekdayTimeSlots[weekday];
+    return;
+  }
+
+  if (!draft.weekdays.includes(weekday)) {
+    draft.weekdays = [...draft.weekdays, weekday].sort((a, b) => a - b);
+  }
+  draft.weekdayTimeSlots[weekday] = next;
 }
 
 export function detectMatchingPreset(prefs: UserPreferences): RhythmPresetId | null {
@@ -110,6 +174,7 @@ export function buildInitialShowDrafts(
       seriesId: show.seriesId,
       action: show.suggestedAction,
       weekdays: [],
+      weekdayTimeSlots: {},
       dayPart: 'evening',
       airOffsetDays: Math.max(0, Math.min(3, defaultAirOffsetDays)),
       constrainAiringDays: false,
@@ -132,11 +197,18 @@ export function autoSpreadLibraryShows(
   const dayLoad: Record<IsoWeekday, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
   const dayCount: Record<IsoWeekday, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
 
-  // Clone drafts and seed existing day loads from airing shows + preserved library assignments.
   const toAssign: Array<{ draft: WizardShowDraft; runtime: number }> = [];
 
   for (const [id, d] of drafts.entries()) {
-    const clone: WizardShowDraft = { ...d, weekdays: [...d.weekdays] };
+    const clonedSlots: Record<number, DayPart[]> = {};
+    for (const [k, v] of Object.entries(d.weekdayTimeSlots)) {
+      clonedSlots[Number(k)] = [...v];
+    }
+    const clone: WizardShowDraft = {
+      ...d,
+      weekdays: [...d.weekdays],
+      weekdayTimeSlots: clonedSlots,
+    };
     next.set(id, clone);
 
     const show = showsById.get(id);
@@ -158,17 +230,18 @@ export function autoSpreadLibraryShows(
     if (clone.action === 'library') {
       if (overwriteAssigned || clone.weekdays.length === 0) {
         clone.weekdays = [];
+        clone.weekdayTimeSlots = {};
         toAssign.push({ draft: clone, runtime });
       } else {
         for (const wd of clone.weekdays) {
-          dayLoad[wd] += runtime;
-          dayCount[wd] += 1;
+          const slots = getDraftSlotsForWeekday(clone, wd);
+          dayLoad[wd] += runtime * slots.length;
+          dayCount[wd] += slots.length;
         }
       }
     }
   }
 
-  // Assign longest-runtime shows first for cleanest bin-packing across the week.
   toAssign.sort((a, b) => b.runtime - a.runtime);
 
   for (const item of toAssign) {
@@ -180,7 +253,6 @@ export function autoSpreadLibraryShows(
       const projected = dayLoad[wd] + item.runtime;
       const overPenalty = limit > 0 && projected > limit ? 10_000 + (projected - limit) * 20 : 0;
       const ratio = limit > 0 ? projected / limit : projected / 120;
-      // Favor empty days first, then lowest fill ratio relative to each day's personal budget.
       const score = overPenalty + dayCount[wd] * 120 + ratio * 100 + dayLoad[wd] * 0.25;
       if (score < bestScore) {
         bestScore = score;
@@ -189,6 +261,7 @@ export function autoSpreadLibraryShows(
     }
 
     item.draft.weekdays = [bestDay];
+    item.draft.weekdayTimeSlots = { [bestDay]: [item.draft.dayPart] };
     dayLoad[bestDay] += item.runtime;
     dayCount[bestDay] += 1;
   }
@@ -232,8 +305,9 @@ export function computeWizardWeekPreview(
           ? [shiftWeekday(show.detectedAirWeekday, d.airOffsetDays)]
           : [];
       for (const wd of days) {
-        dayMinutes[wd] += runtime;
-        dayShows[wd] += 1;
+        const slotCount = d.constrainAiringDays ? getDraftSlotsForWeekday(d, wd).length : 1;
+        dayMinutes[wd] += runtime * slotCount;
+        dayShows[wd] += slotCount;
       }
       continue;
     }
@@ -244,8 +318,9 @@ export function computeWizardWeekPreview(
       unassignedLibraryCount++;
     } else {
       for (const wd of d.weekdays) {
-        dayMinutes[wd] += runtime;
-        dayShows[wd] += 1;
+        const slotCount = getDraftSlotsForWeekday(d, wd).length;
+        dayMinutes[wd] += runtime * slotCount;
+        dayShows[wd] += slotCount;
       }
     }
   }
@@ -295,7 +370,7 @@ export function buildApplySelections(drafts: Map<string, WizardShowDraft>): Onbo
       const days = d.constrainAiringDays ? [...d.weekdays].sort((a, b) => a - b) : [];
       const slots: Record<number, DayPart[]> = {};
       for (const wd of days) {
-        slots[wd] = [d.dayPart];
+        slots[wd] = getDraftSlotsForWeekday(d, wd);
       }
       result.push({
         seriesId: d.seriesId,
@@ -316,7 +391,7 @@ export function buildApplySelections(drafts: Map<string, WizardShowDraft>): Onbo
 
     const slots: Record<number, DayPart[]> = {};
     for (const wd of sortedDays) {
-      slots[wd] = [d.dayPart];
+      slots[wd] = getDraftSlotsForWeekday(d, wd);
     }
     result.push({
       seriesId: d.seriesId,
