@@ -305,6 +305,11 @@ public static class DayPlanResolver
             RuntimeMinutes = runtime,
             ImageItemId = series.SeriesId.ToString("N"),
             ImageTag = series.PrimaryImageTag,
+            BackdropItemId = series.BackdropImageTag is not null ? series.SeriesId.ToString("N") : null,
+            BackdropImageTag = series.BackdropImageTag,
+            Overview = episode.Overview,
+            PlaybackPositionTicks = isCompleted ? 0 : episode.PlaybackPositionTicks,
+            PlaybackProgressPercent = isCompleted ? null : episode.PlaybackProgressPercent,
             ShowMode = show.Mode,
             IsCompleted = isCompleted,
             IsAvailableInLibrary = true
@@ -322,6 +327,7 @@ public static class DayPlanResolver
         var runtime = show.RuntimeOverrideMinutes is > 0
             ? show.RuntimeOverrideMinutes.Value
             : (airingEp.RuntimeMinutes is > 0 ? airingEp.RuntimeMinutes.Value : series.DefaultEpisodeRuntimeMinutes);
+        var isCompleted = libEp?.IsPlayed == true;
 
         return new DayPlanItemDto
         {
@@ -336,8 +342,13 @@ public static class DayPlanResolver
             RuntimeMinutes = runtime,
             ImageItemId = series.SeriesId.ToString("N"),
             ImageTag = series.PrimaryImageTag,
+            BackdropItemId = series.BackdropImageTag is not null ? series.SeriesId.ToString("N") : null,
+            BackdropImageTag = series.BackdropImageTag,
+            Overview = libEp?.Overview,
+            PlaybackPositionTicks = isCompleted ? 0 : (libEp?.PlaybackPositionTicks ?? 0),
+            PlaybackProgressPercent = isCompleted ? null : libEp?.PlaybackProgressPercent,
             ShowMode = ShowMode.Airing,
-            IsCompleted = libEp?.IsPlayed == true,
+            IsCompleted = isCompleted,
             IsAvailableInLibrary = libEp is not null,
             AirDateLabel = airingEp.AirDate.ToString("yyyy-MM-dd")
         };
@@ -372,6 +383,11 @@ public static class DayPlanResolver
                 RuntimeMinutes = movie.RuntimeMinutes > 0 ? movie.RuntimeMinutes : null,
                 ImageItemId = movie.MovieId.ToString("N"),
                 ImageTag = movie.PrimaryImageTag,
+                BackdropItemId = movie.BackdropImageTag is not null ? movie.MovieId.ToString("N") : null,
+                BackdropImageTag = movie.BackdropImageTag,
+                Overview = movie.Overview,
+                PlaybackPositionTicks = movie.IsPlayed ? 0 : movie.PlaybackPositionTicks,
+                PlaybackProgressPercent = movie.IsPlayed ? null : movie.PlaybackProgressPercent,
                 IsCompleted = movie.IsPlayed,
                 IsAvailableInLibrary = true
             });

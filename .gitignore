@@ -9,9 +9,16 @@ TestResults/
 
 # Node / Frontend
 web/node_modules/
+web/dist-standalone/
 .vite/
 web/.vite/
 web/coverage/
+
+# Android
+clients/android/.gradle/
+clients/android/**/build/
+clients/android/local.properties
+*.apk
 
 # Packaging output
 dist/

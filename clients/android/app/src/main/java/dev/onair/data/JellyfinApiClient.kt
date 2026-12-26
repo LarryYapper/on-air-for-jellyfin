@@ -1,0 +1,414 @@
+package dev.onair.data
+
+import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
+
+object JellyfinApiClient {
+    const val TICKS_PER_SECOND = 10_000_000L
+    private const val CLIENT_NAME = "On Air Android"
+    private const val CLIENT_VERSION = "2.0.0"
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    fun buildAuthHeader(deviceId: String, token: String? = null, deviceName: String = Build.MODEL ?: "Android"): String {
+        val safeDevice = deviceName.replace("\"", "")
+        val parts = mutableListOf(
+            "Client=\"$CLIENT_NAME\"",
+            "Device=\"$safeDevice\"",
+            "DeviceId=\"$deviceId\"",
+            "Version=\"$CLIENT_VERSION\"",
+        )
+        if (!token.isNullOrBlank()) {
+            parts.add("Token=\"$token\"")
+        }
+        return "MediaBrowser ${parts.joinToString(", ")}"
+    }
+
+    fun posterUrl(baseUrl: String, itemId: String?, imageTag: String?, fillWidth: Int = 340): String? {
+        if (baseUrl.isBlank() || itemId.isNullOrBlank() || imageTag.isNullOrBlank()) return null
+        return "${baseUrl.trimEnd('/')}/Items/${enc(itemId)}/Images/Primary?fillWidth=$fillWidth&quality=90&tag=${enc(imageTag)}"
+    }
+
+    fun backdropUrl(baseUrl: String, itemId: String?, imageTag: String?, fillWidth: Int = 1280): String? {
+        if (baseUrl.isBlank() || itemId.isNullOrBlank() || imageTag.isNullOrBlank()) return null
+        return "${baseUrl.trimEnd('/')}/Items/${enc(itemId)}/Images/Backdrop/0?fillWidth=$fillWidth&quality=85&tag=${enc(imageTag)}"
+    }
+
+    suspend fun authenticateByName(
+        baseUrl: String,
+        username: String,
+        password: String,
+        deviceId: String,
+    ): Result<AuthResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("Username", username)
+                put("Pw", password)
+            }.toString().toRequestBody(jsonType)
+
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/Users/AuthenticateByName")
+                .header("Accept", "application/json")
+                .header("Authorization", buildAuthHeader(deviceId))
+                .post(body)
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    error(if (res.code == 401) "Invalid username or password." else "Sign-in failed (HTTP ${res.code}).")
+                }
+                json.decodeFromString(AuthResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun initiateQuickConnect(baseUrl: String, deviceId: String): Result<QuickConnectResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/QuickConnect/Initiate")
+                    .header("Accept", "application/json")
+                    .header("Authorization", buildAuthHeader(deviceId))
+                    .post("{}".toRequestBody(jsonType))
+                    .build()
+
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        error(
+                            if (res.code == 401 || res.code == 403) {
+                                "Quick Connect is disabled on this Jellyfin server."
+                            } else {
+                                "Quick Connect failed (HTTP ${res.code})."
+                            }
+                        )
+                    }
+                    json.decodeFromString(QuickConnectResult.serializer(), res.body?.string().orEmpty())
+                }
+            }
+        }
+
+    suspend fun pollQuickConnect(baseUrl: String, secret: String, deviceId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/QuickConnect/Connect?secret=${enc(secret)}")
+                    .header("Accept", "application/json")
+                    .header("Authorization", buildAuthHeader(deviceId))
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use false
+                    val parsed = json.decodeFromString(QuickConnectResult.serializer(), res.body?.string().orEmpty())
+                    parsed.authenticated
+                }
+            }.getOrDefault(false)
+        }
+
+    suspend fun authenticateWithQuickConnect(
+        baseUrl: String,
+        secret: String,
+        deviceId: String,
+    ): Result<AuthResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject { put("Secret", secret) }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/Users/AuthenticateWithQuickConnect")
+                .header("Accept", "application/json")
+                .header("Authorization", buildAuthHeader(deviceId))
+                .post(body)
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Quick Connect exchange failed (HTTP ${res.code}).")
+                json.decodeFromString(AuthResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getDayPlan(session: SessionState): Result<DayPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val req = authedRequest(session, "OnAir/Plan/Day?$query").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                json.decodeFromString(DayPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getWeekPlan(session: SessionState): Result<WeekPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val req = authedRequest(session, "OnAir/Plan/Week?$query").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                json.decodeFromString(WeekPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getMoviesPlan(session: SessionState): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val req = authedRequest(session, "OnAir/Movies?$query").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun requestPlaybackPlan(
+        session: SessionState,
+        itemId: String,
+        startPositionTicks: Long? = null,
+        audioStreamIndex: Int? = null,
+        subtitleStreamIndex: Int? = null,
+    ): Result<ResolvedAndroidPlayback> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = session.activeUrl.trimEnd('/')
+
+            // Fetch item detail (best-effort) + PlaybackInfo
+            val itemDetail = runCatching {
+                val itemReq = authedRequest(session, "Users/${enc(session.userId)}/Items/${enc(itemId)}").get().build()
+                httpClient.newCall(itemReq).execute().use { res ->
+                    if (res.isSuccessful) {
+                        json.decodeFromString(JellyfinItemDetailDto.serializer(), res.body?.string().orEmpty())
+                    } else null
+                }
+            }.getOrNull()
+
+            val payload = buildJsonObject {
+                put("UserId", session.userId)
+                put("StartTimeTicks", startPositionTicks ?: 0L)
+                if (audioStreamIndex != null) put("AudioStreamIndex", audioStreamIndex)
+                if (subtitleStreamIndex != null) put("SubtitleStreamIndex", subtitleStreamIndex)
+                put("EnableDirectPlay", true)
+                put("EnableDirectStream", true)
+                put("EnableTranscoding", true)
+                put("AllowVideoStreamCopy", true)
+                put("AllowAudioStreamCopy", true)
+                put("DeviceProfile", buildAndroidDeviceProfile())
+            }.toString().toRequestBody(jsonType)
+
+            val pbReq = authedRequest(
+                session,
+                "Items/${enc(itemId)}/PlaybackInfo?UserId=${enc(session.userId)}&AutoOpenLiveStream=true",
+            ).post(payload).build()
+
+            val playbackInfo = httpClient.newCall(pbReq).execute().use { res ->
+                if (!res.isSuccessful) error("PlaybackInfo failed (HTTP ${res.code}).")
+                json.decodeFromString(PlaybackInfoResponse.serializer(), res.body?.string().orEmpty())
+            }
+
+            val source = playbackInfo.mediaSources.firstOrNull()
+                ?: error("Jellyfin returned no playable media source.")
+
+            val playSessionId = playbackInfo.playSessionId ?: "onair-${System.currentTimeMillis()}"
+            val directRawUrl = "$base/Videos/${enc(itemId)}/stream?static=true&MediaSourceId=${enc(source.id)}&PlaySessionId=${enc(playSessionId)}&api_key=${enc(session.accessToken)}"
+
+            val audioTracks = source.mediaStreams
+                .filter { it.type.equals("Audio", ignoreCase = true) && it.index >= 0 }
+                .map { s ->
+                    MediaTrackOption(
+                        index = s.index,
+                        label = s.displayTitle ?: s.title ?: "${(s.language ?: "Audio").uppercase()} (${s.codec.orEmpty()})",
+                        language = s.language.orEmpty(),
+                        codec = s.codec.orEmpty(),
+                    )
+                }
+
+            val subtitleTracks = source.mediaStreams
+                .filter { it.type.equals("Subtitle", ignoreCase = true) && it.index >= 0 }
+                .map { s ->
+                    val vtt = if (s.isTextSubtitleStream) {
+                        "$base/Videos/${enc(itemId)}/${enc(source.id)}/Subtitles/${s.index}/0/Stream.vtt?api_key=${enc(session.accessToken)}"
+                    } else null
+                    MediaTrackOption(
+                        index = s.index,
+                        label = s.displayTitle ?: s.title ?: (s.language?.uppercase() ?: "Subtitle #${s.index}"),
+                        language = s.language.orEmpty(),
+                        codec = s.codec.orEmpty(),
+                        vttUrl = vtt,
+                    )
+                }
+
+            val useDirectPlay = source.supportsDirectPlay && audioStreamIndex == null
+            val streamUrl: String
+            val isHls: Boolean
+            val playMethod: String
+
+            if (!useDirectPlay && !source.transcodingUrl.isNullOrBlank()) {
+                val rawT = source.transcodingUrl
+                val abs = if (rawT.startsWith("http")) rawT else "$base/${rawT.trimStart('/')}"
+                streamUrl = if (abs.contains("api_key=")) abs else "$abs${if (abs.contains('?')) '&' else '?'}api_key=${enc(session.accessToken)}"
+                isHls = streamUrl.contains(".m3u8")
+                playMethod = if (source.supportsDirectStream) "DirectStream" else "Transcode"
+            } else {
+                streamUrl = directRawUrl
+                isHls = false
+                playMethod = "DirectPlay"
+            }
+
+            val epCode = if (itemDetail?.parentIndexNumber != null && itemDetail.indexNumber != null) {
+                "S%02dE%02d".format(itemDetail.parentIndexNumber, itemDetail.indexNumber)
+            } else ""
+
+            val title = itemDetail?.seriesName ?: itemDetail?.name ?: "Now Playing"
+            val subtitle = if (!itemDetail?.seriesName.isNullOrBlank()) {
+                listOf(epCode, itemDetail?.name.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+            } else {
+                itemDetail?.productionYear?.toString().orEmpty()
+            }
+
+            val resolvedStartTicks = startPositionTicks
+                ?: if (itemDetail?.userData?.played == true) 0L else (itemDetail?.userData?.playbackPositionTicks ?: 0L)
+
+            ResolvedAndroidPlayback(
+                itemId = itemId,
+                mediaSourceId = source.id,
+                playSessionId = playSessionId,
+                title = title,
+                subtitle = subtitle,
+                playMethod = playMethod,
+                isHls = isHls,
+                streamUrl = streamUrl,
+                directRawStreamUrl = directRawUrl,
+                startPositionTicks = resolvedStartTicks,
+                runTimeTicks = source.runTimeTicks ?: itemDetail?.runTimeTicks ?: 0L,
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+                selectedAudioIndex = audioStreamIndex ?: source.defaultAudioStreamIndex ?: audioTracks.firstOrNull()?.index,
+                selectedSubtitleIndex = subtitleStreamIndex ?: source.defaultSubtitleStreamIndex,
+            )
+        }
+    }
+
+    suspend fun reportPlaybackEvent(
+        session: SessionState,
+        endpoint: String,
+        itemId: String,
+        mediaSourceId: String,
+        playSessionId: String,
+        playMethod: String,
+        positionTicks: Long,
+        isPaused: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("ItemId", itemId)
+                put("MediaSourceId", mediaSourceId)
+                put("PlaySessionId", playSessionId)
+                put("PlayMethod", playMethod)
+                put("PositionTicks", positionTicks.coerceAtLeast(0L))
+                put("CanSeek", true)
+                put("IsPaused", isPaused)
+            }.toString().toRequestBody(jsonType)
+
+            val req = authedRequest(session, endpoint).post(payload).build()
+            httpClient.newCall(req).execute().close()
+        }
+    }
+
+    suspend fun setItemPlayed(session: SessionState, itemId: String, played: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val builder = authedRequest(session, "Users/${enc(session.userId)}/PlayedItems/${enc(itemId)}")
+                val req = if (played) builder.post("{}".toRequestBody(jsonType)).build() else builder.delete().build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) error("HTTP ${res.code}")
+                }
+            }
+        }
+
+    private fun buildAndroidDeviceProfile(): JsonObject = buildJsonObject {
+        put("Name", "On Air Android Media3")
+        put("MaxStreamingBitrate", 120_000_000)
+        put("MaxStaticBitrate", 120_000_000)
+        put(
+            "DirectPlayProfiles",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("Container", "mkv,mp4,m4v,webm,ts")
+                        put("Type", "Video")
+                        put("VideoCodec", "h264,hevc,vp8,vp9,av1")
+                        put("AudioCodec", "aac,mp3,opus,vorbis,flac,ac3,eac3")
+                    }
+                )
+            }
+        )
+        put(
+            "TranscodingProfiles",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("Container", "ts")
+                        put("Type", "Video")
+                        put("VideoCodec", "h264")
+                        put("AudioCodec", "aac,mp3")
+                        put("Context", "Streaming")
+                        put("Protocol", "hls")
+                        put("MaxAudioChannels", "6")
+                        put("MinSegments", "1")
+                        put("BreakOnNonKeyFrames", true)
+                        put("SegmentLength", 6)
+                    }
+                )
+            }
+        )
+        put(
+            "SubtitleProfiles",
+            buildJsonArray {
+                add(buildJsonObject { put("Format", "vtt"); put("Method", "External") })
+                add(buildJsonObject { put("Format", "srt"); put("Method", "External") })
+                add(buildJsonObject { put("Format", "subrip"); put("Method", "External") })
+                add(buildJsonObject { put("Format", "ass"); put("Method", "External") })
+                add(buildJsonObject { put("Format", "ssa"); put("Method", "External") })
+            }
+        )
+    }
+
+    private fun authedRequest(session: SessionState, relativePath: String): Request.Builder {
+        return Request.Builder()
+            .url("${session.activeUrl.trimEnd('/')}/${relativePath.trimStart('/')}")
+            .header("Accept", "application/json")
+            .header("Authorization", buildAuthHeader(session.deviceId, session.accessToken))
+            .header("X-Emby-Token", session.accessToken)
+    }
+
+    private fun localContextQuery(): String {
+        val nowDate = LocalDate.now().toString()
+        val nowHour = LocalTime.now().hour
+        val offsetMinutes = ZonedDateTime.now(ZoneId.systemDefault()).offset.totalSeconds / 60
+        return "localDate=${enc(nowDate)}&localHour=$nowHour&tzOffsetMinutes=$offsetMinutes"
+    }
+
+    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+}

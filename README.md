@@ -47,6 +47,11 @@ Instead of binge-watching already-completed library shows until they blur togeth
 - **Per-user** (stored atomically per `UserId` at `<PluginConfigurationsPath>/OnAir/users/{userId}.json`): Slot Budgets, Local Time Windows, Localized vs. Original titles, Hide Hiatus, and Home Screen position.
 - **Admin** (`Dashboard → Plugins → On Air`): optional server-side **TMDB API key** (v3 key or v4 Bearer token, cached server-side, never sent to browsers), Web Injection controls, and default slot budgets.
 
+### 6. Standalone Client Apps (Windows, Android TV & Android Phone)
+Download ready-to-run standalone apps directly from **GitHub Releases** alongside the Jellyfin server plugin (which acts as the multi-device sync brain):
+- **Windows Desktop (`OnAir-Windows-x64.zip` — `clients/windows/`):** Native `.NET 8` + WebView2 app featuring the full 7×3 Drag-and-Drop Weekly Planner, Evening Movies Calendar, Local LAN → Tailscale auto-failover, Quick Connect login, a **built-in seamless video player** (`hls.js` + Direct Play/HLS + audio/subtitles + live Jellyfin resume sync), plus optional external player handoff (`mpv` with Named-Pipe IPC progress sync, `VLC`, `PotPlayer`, `MPC-HC`).
+- **Android TV & Android Phone (`OnAir-Android.apk` — `clients/android/`):** Single universal Kotlin + Jetpack Compose APK (watch-only, zero scheduling clutter) with adaptive 10-foot D-pad TV UI + touch Phone UI, Quick Connect login, Local LAN → Tailscale HTTP auto-failover, **built-in AndroidX Media3 / ExoPlayer**, plus optional **Wholphin (`wholphin://play`)** handoff on Android TV and external video player handoff (`mpv-android`, `VLC`, `Nova`, `Just Player`, `MX Player`) on Android Phone.
+
 ---
 
 ## Architecture Overview

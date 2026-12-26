@@ -7,16 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '3-part base version (e.g. 1.0.1; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
+        description: '3-part base version (e.g. 2.0.0; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
         required: true
-        default: '1.0.1'
+        default: '2.0.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-plugin:
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      base_ver: ${{ steps.meta.outputs.base_ver }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,6 +49,7 @@ jobs:
           npm run build
 
       - name: Build, test & package Jellyfin 10.10, 10.11, and 12 plugins
+        id: meta
         shell: pwsh
         run: |
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v${{ inputs.version }}" }
@@ -56,23 +60,110 @@ jobs:
           $repoUrl = "https://github.com/${{ github.repository }}"
 
           ./scripts/package.ps1 -Version $baseVer3 -TagName $tag -RepositoryUrl $repoUrl
-          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
-          echo "BASE_VER=$baseVer3" >> $env:GITHUB_ENV
+          echo "release_tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "base_ver=$baseVer3" >> $env:GITHUB_OUTPUT
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload plugin artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
-          files: |
+          name: plugin-dist
+          path: |
             dist/on-air_*.zip
             manifest.json
 
-      - name: Commit updated manifest.json to main
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-windows:
+    needs: build-plugin
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build standalone web bundle
+        working-directory: web
         run: |
-          cp manifest.json /tmp/onair-manifest.json
+          npm ci
+          npm run build:standalone
+
+      - name: Test Windows desktop host
+        run: dotnet test clients/windows/OnAir.Desktop.Tests/OnAir.Desktop.Tests.csproj -c Release
+
+      - name: Publish & zip Windows x64 standalone app
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.build-plugin.outputs.base_ver }}"
+          dotnet publish clients/windows/OnAir.Desktop/OnAir.Desktop.csproj -c Release -r win-x64 --self-contained true -p:Version=$ver -o dist/OnAir-Windows-x64
+          Compress-Archive -Path dist/OnAir-Windows-x64/* -DestinationPath dist/OnAir-Windows-x64.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/OnAir-Windows-x64.zip
+
+  build-android:
+    needs: build-plugin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Test & build universal Android TV + Phone APK
+        working-directory: clients/android
+        run: |
+          gradle testDebugUnitTest assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../../OnAir-Android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: OnAir-Android.apk
+
+  publish-release:
+    needs: [build-plugin, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-plugin.outputs.release_tag }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/plugin-dist/dist/on-air_*.zip
+            release-artifacts/plugin-dist/manifest.json
+            release-artifacts/windows-dist/OnAir-Windows-x64.zip
+            release-artifacts/android-dist/OnAir-Android.apk
+
+      - name: Commit updated manifest.json to main
+        run: |
+          cp release-artifacts/plugin-dist/manifest.json /tmp/onair-manifest.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
@@ -80,6 +171,6 @@ jobs:
           cp /tmp/onair-manifest.json manifest.json
           git add manifest.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): update manifest.json for ${{ env.RELEASE_TAG }} [skip ci]"
+            git commit -m "chore(release): update manifest.json for ${{ needs.build-plugin.outputs.release_tag }} [skip ci]"
             git push origin main
           fi

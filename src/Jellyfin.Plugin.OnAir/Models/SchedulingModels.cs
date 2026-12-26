@@ -15,7 +15,10 @@ public sealed record EpisodeSnapshot(
     DateTime? LastPlayedDateUtc,
     DateTime? DateCreatedUtc,
     bool IsMissing = false,
-    string? ImageTag = null);
+    string? ImageTag = null,
+    string? Overview = null,
+    long PlaybackPositionTicks = 0,
+    int? PlaybackProgressPercent = null);
 
 /// <summary>
 /// Pure snapshot of a Jellyfin TV series and its regular-season episodes.
@@ -75,7 +78,11 @@ public sealed record MovieSnapshot(
     int RuntimeMinutes,
     string? PrimaryImageTag,
     bool IsPlayed,
-    DateTime? LastPlayedDateUtc)
+    DateTime? LastPlayedDateUtc,
+    string? BackdropImageTag = null,
+    string? Overview = null,
+    long PlaybackPositionTicks = 0,
+    int? PlaybackProgressPercent = null)
 {
     public string GetDisplayTitle(TitleDisplayMode mode)
     {

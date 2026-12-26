@@ -372,7 +372,7 @@ export class HomeSectionController {
       playBtn.appendChild(ICONS.playFilled());
       playBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        playJellyfinItem(item.itemId);
+        playJellyfinItem(item.itemId, item);
       });
       posterWrap.appendChild(playBtn);
     } else {
@@ -380,8 +380,17 @@ export class HomeSectionController {
       posterWrap.appendChild(upcomingTag);
     }
 
-    // Clicking poster navigates to native Jellyfin details page
-    const handleOpen = () => openJellyfinItem(item.itemId);
+    if (!item.isCompleted && (item.playbackProgressPercent ?? 0) > 0) {
+      const progressTrack = el('div', 'onair-card-progress');
+      progressTrack.setAttribute('aria-label', `${item.playbackProgressPercent}% watched`);
+      const fill = el('span', 'onair-card-progress-fill');
+      fill.style.width = `${Math.min(100, Math.max(2, item.playbackProgressPercent ?? 0))}%`;
+      progressTrack.appendChild(fill);
+      posterWrap.appendChild(progressTrack);
+    }
+
+    // Clicking poster opens details (in Jellyfin Web or standalone detail sheet)
+    const handleOpen = () => openJellyfinItem(item.itemId, item);
     posterWrap.addEventListener('click', handleOpen);
     posterWrap.addEventListener('keydown', (e) => {
       if (e.target !== posterWrap) return;

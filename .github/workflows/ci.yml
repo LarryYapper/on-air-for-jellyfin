@@ -1,0 +1,94 @@
+name: CI — Plugin, Windows & Android
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  plugin-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Web typecheck, unit tests & builds
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          npm run build:standalone
+
+      - name: Jellyfin server plugin unit tests (.NET 8 & .NET 10)
+        run: dotnet test tests/Jellyfin.Plugin.OnAir.Tests/Jellyfin.Plugin.OnAir.Tests.csproj -c Release
+
+  windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build standalone web bundle
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:standalone
+
+      - name: Test Windows desktop host
+        run: dotnet test clients/windows/OnAir.Desktop.Tests/OnAir.Desktop.Tests.csproj -c Release
+
+      - name: Publish Windows desktop app (x64)
+        run: dotnet publish clients/windows/OnAir.Desktop/OnAir.Desktop.csproj -c Release -r win-x64 --self-contained true -o dist/windows-x64
+
+      - name: Verify OnAir.exe and bundled wwwroot
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/windows-x64/OnAir.exe")) { throw "Missing OnAir.exe" }
+          if (-not (Test-Path "dist/windows-x64/wwwroot/standalone.html")) { throw "Missing wwwroot/standalone.html" }
+
+  android-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run Android unit tests & assemble universal APK
+        working-directory: clients/android
+        run: gradle testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Upload CI Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnAir-Android-CI
+          path: clients/android/app/build/outputs/apk/release/app-release.apk

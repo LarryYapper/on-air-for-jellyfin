@@ -1,6 +1,7 @@
 import { getLocalDateString, getLocalHour, getTzOffsetMinutes } from '../core/time';
 import type {
   AdminTmdbResponse,
+  DayPlanItem,
   DayPlanResponse,
   LibraryMovieItem,
   LibraryShowSearchItem,
@@ -13,6 +14,17 @@ import type {
   UserPreferences,
   WeekPlanResponse,
 } from '../core/types';
+
+export interface StandaloneItemHandlers {
+  onOpen?: (itemId: string, item?: DayPlanItem) => void;
+  onPlay?: (itemId: string, item?: DayPlanItem) => void;
+}
+
+let standaloneItemHandlers: StandaloneItemHandlers | null = null;
+
+export function registerStandaloneItemHandlers(handlers: StandaloneItemHandlers | null): void {
+  standaloneItemHandlers = handlers;
+}
 
 interface JellyfinApiClient {
   serverAddress?: () => string;
@@ -84,7 +96,24 @@ export function buildPosterUrl(itemId: string | null | undefined, imageTag?: str
   return `${base}/Items/${encodeURIComponent(itemId)}/Images/Primary?${params.toString()}`;
 }
 
-export function openJellyfinItem(itemId: string): void {
+export function buildBackdropUrl(itemId: string | null | undefined, imageTag?: string | null, fillWidth = 1280): string | null {
+  if (!itemId || !imageTag) {
+    return null;
+  }
+  const base = getBaseUrl();
+  const params = new URLSearchParams({
+    fillWidth: String(fillWidth),
+    quality: '85',
+    tag: imageTag,
+  });
+  return `${base}/Items/${encodeURIComponent(itemId)}/Images/Backdrop/0?${params.toString()}`;
+}
+
+export function openJellyfinItem(itemId: string, item?: DayPlanItem): void {
+  if (standaloneItemHandlers?.onOpen) {
+    standaloneItemHandlers.onOpen(itemId, item);
+    return;
+  }
   const client = getJellyfinApiClient();
   const serverId = client?.serverId?.() ?? '';
   if (window.Emby?.Page?.showItem) {
@@ -101,7 +130,11 @@ export function openJellyfinItem(itemId: string): void {
   window.location.hash = `#!/${route}`;
 }
 
-export function playJellyfinItem(itemId: string): void {
+export function playJellyfinItem(itemId: string, item?: DayPlanItem): void {
+  if (standaloneItemHandlers?.onPlay) {
+    standaloneItemHandlers.onPlay(itemId, item);
+    return;
+  }
   // Attempt native Jellyfin playbackManager if available via require/window, else open details.
   const win = window as unknown as Record<string, unknown>;
   const req = win['require'] as ((deps: string[], cb: (pm: { play?: (opts: { ids: string[]; serverId?: string }) => void }) => void) => void) | undefined;
@@ -113,7 +146,7 @@ export function playJellyfinItem(itemId: string): void {
         if (playbackManager && typeof playbackManager.play === 'function') {
           playbackManager.play({ ids: [itemId], serverId });
         } else {
-          openJellyfinItem(itemId);
+          openJellyfinItem(itemId, item);
         }
       });
       return;
@@ -122,7 +155,7 @@ export function playJellyfinItem(itemId: string): void {
     }
   }
 
-  openJellyfinItem(itemId);
+  openJellyfinItem(itemId, item);
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {

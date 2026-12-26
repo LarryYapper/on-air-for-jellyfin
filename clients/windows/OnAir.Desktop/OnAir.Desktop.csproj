@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OnAir</AssemblyName>
+    <RootNamespace>OnAir.Desktop</RootNamespace>
+    <Version>2.0.0</Version>
+    <Product>On Air for Jellyfin</Product>
+    <Description>Standalone Windows Watch Planner &amp; Player for Jellyfin</Description>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <!-- Bundle the prebuilt standalone web UI next to OnAir.exe -->
+  <ItemGroup Condition="Exists('..\..\..\web\dist-standalone')">
+    <Content Include="..\..\..\web\dist-standalone\**\*">
+      <Link>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

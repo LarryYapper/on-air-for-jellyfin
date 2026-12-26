@@ -40,6 +40,16 @@ public sealed class DayPlanItemDto
 
     public string? ImageTag { get; set; }
 
+    public string? BackdropItemId { get; set; }
+
+    public string? BackdropImageTag { get; set; }
+
+    public string? Overview { get; set; }
+
+    public long PlaybackPositionTicks { get; set; }
+
+    public int? PlaybackProgressPercent { get; set; }
+
     public ShowMode? ShowMode { get; set; }
 
     public bool IsCompleted { get; set; }

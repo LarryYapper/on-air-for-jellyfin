@@ -50,6 +50,11 @@ export interface DayPlanItem {
   runtimeMinutes?: number | null;
   imageItemId?: string | null;
   imageTag?: string | null;
+  backdropItemId?: string | null;
+  backdropImageTag?: string | null;
+  overview?: string | null;
+  playbackPositionTicks?: number;
+  playbackProgressPercent?: number | null;
   showMode?: ShowMode | null;
   isCompleted: boolean;
   isAvailableInLibrary: boolean;

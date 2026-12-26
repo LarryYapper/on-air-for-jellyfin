@@ -231,6 +231,8 @@ public sealed class JellyfinLibraryAdapter
         foreach (var movie in items.OfType<Movie>())
         {
             var userData = _userDataManager.GetUserData(user, movie);
+            var posTicks = userData?.PlaybackPositionTicks ?? 0;
+            var pct = ComputeResumePercent(posTicks, movie.RunTimeTicks, userData?.Played == true);
             var snapshot = new MovieSnapshot(
                 MovieId: movie.Id,
                 Name: movie.Name ?? "Unknown Movie",
@@ -239,7 +241,11 @@ public sealed class JellyfinLibraryAdapter
                 RuntimeMinutes: TicksToMinutes(movie.RunTimeTicks) ?? FallbackMovieRuntimeMinutes,
                 PrimaryImageTag: GetImageTag(movie, ImageType.Primary),
                 IsPlayed: userData?.Played == true,
-                LastPlayedDateUtc: userData?.LastPlayedDate);
+                LastPlayedDateUtc: userData?.LastPlayedDate,
+                BackdropImageTag: GetImageTag(movie, ImageType.Backdrop),
+                Overview: TruncateOverview(movie.Overview),
+                PlaybackPositionTicks: posTicks,
+                PlaybackProgressPercent: pct);
 
             result[movie.Id] = snapshot;
             cache.Movies[movie.Id] = (snapshot, now);
@@ -1017,6 +1023,9 @@ public sealed class JellyfinLibraryAdapter
                 grouped[ep.SeriesId] = list;
             }
 
+            var posTicks = userData?.PlaybackPositionTicks ?? 0;
+            var pct = ComputeResumePercent(posTicks, ep.RunTimeTicks, userData?.Played == true);
+
             list.Add(new EpisodeSnapshot(
                 EpisodeId: ep.Id,
                 SeriesId: ep.SeriesId,
@@ -1029,7 +1038,10 @@ public sealed class JellyfinLibraryAdapter
                 LastPlayedDateUtc: userData?.LastPlayedDate,
                 DateCreatedUtc: ep.DateCreated == default ? null : ep.DateCreated,
                 IsMissing: ep.LocationType == LocationType.Virtual,
-                ImageTag: null));
+                ImageTag: null,
+                Overview: TruncateOverview(ep.Overview),
+                PlaybackPositionTicks: posTicks,
+                PlaybackProgressPercent: pct));
         }
 
         foreach (var list in grouped.Values)
@@ -1098,6 +1110,27 @@ public sealed class JellyfinLibraryAdapter
         }
 
         return TicksToMinutes(series.RunTimeTicks) ?? FallbackEpisodeRuntimeMinutes;
+    }
+
+    private static int? ComputeResumePercent(long positionTicks, long? runtimeTicks, bool isPlayed)
+    {
+        if (isPlayed || positionTicks <= 0 || !runtimeTicks.HasValue || runtimeTicks.Value <= 0)
+        {
+            return null;
+        }
+
+        return Math.Clamp((int)Math.Round(positionTicks * 100.0 / runtimeTicks.Value), 1, 99);
+    }
+
+    private static string? TruncateOverview(string? overview)
+    {
+        if (string.IsNullOrWhiteSpace(overview))
+        {
+            return null;
+        }
+
+        var trimmed = overview.Trim();
+        return trimmed.Length <= 420 ? trimmed : trimmed[..417].TrimEnd() + "...";
     }
 
     private static int? TicksToMinutes(long? ticks)

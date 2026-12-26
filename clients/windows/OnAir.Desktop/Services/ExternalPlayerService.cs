@@ -1,0 +1,423 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace OnAir.Desktop.Services;
+
+public sealed record DetectedExternalPlayerDto(
+    [property: JsonPropertyName("preset")] string Preset,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("executablePath")] string ExecutablePath,
+    [property: JsonPropertyName("supportsIpcSync")] bool SupportsIpcSync);
+
+public sealed record ExternalSubtitleDto(
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("language")] string Language,
+    [property: JsonPropertyName("url")] string Url);
+
+public sealed record ExternalLaunchRequestDto(
+    [property: JsonPropertyName("itemId")] string ItemId,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("streamUrl")] string StreamUrl,
+    [property: JsonPropertyName("startPositionSeconds")] double StartPositionSeconds,
+    [property: JsonPropertyName("durationSeconds")] double DurationSeconds,
+    [property: JsonPropertyName("preset")] string Preset,
+    [property: JsonPropertyName("executablePath")] string ExecutablePath,
+    [property: JsonPropertyName("subtitleUrls")] List<ExternalSubtitleDto>? SubtitleUrls);
+
+public sealed record ExternalPlaybackStoppedDto(
+    [property: JsonPropertyName("itemId")] string ItemId,
+    [property: JsonPropertyName("positionSeconds")] double PositionSeconds,
+    [property: JsonPropertyName("durationSeconds")] double DurationSeconds,
+    [property: JsonPropertyName("completed")] bool Completed,
+    [property: JsonPropertyName("ipcTracked")] bool IpcTracked);
+
+public sealed record ExternalLaunchResultDto(
+    [property: JsonPropertyName("started")] bool Started,
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("ipcTracked")] bool IpcTracked = false);
+
+public sealed class ExternalPlayerService
+{
+    public event Action<ExternalPlaybackStoppedDto>? PlaybackStopped;
+
+    public IReadOnlyList<DetectedExternalPlayerDto> DetectInstalledPlayers()
+    {
+        var results = new List<DetectedExternalPlayerDto>();
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        TryAdd("mpv", "mpv", supportsIpc: true, new[]
+        {
+            FindOnPath("mpv.exe"),
+            Path.Combine(pf, "mpv", "mpv.exe"),
+            Path.Combine(localApp, "Programs", "mpv", "mpv.exe"),
+            Path.Combine(userProfile, "scoop", "shims", "mpv.exe"),
+            @"C:\ProgramData\chocolatey\bin\mpv.exe",
+        }, results);
+
+        TryAdd("vlc", "VLC Media Player", supportsIpc: false, new[]
+        {
+            FindOnPath("vlc.exe"),
+            Path.Combine(pf, "VideoLAN", "VLC", "vlc.exe"),
+            Path.Combine(pf86, "VideoLAN", "VLC", "vlc.exe"),
+        }, results);
+
+        TryAdd("potplayer", "PotPlayer", supportsIpc: false, new[]
+        {
+            Path.Combine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+            Path.Combine(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+        }, results);
+
+        TryAdd("mpchc", "MPC-HC", supportsIpc: false, new[]
+        {
+            Path.Combine(pf, "MPC-HC", "mpc-hc64.exe"),
+            Path.Combine(pf86, "MPC-HC", "mpc-hc.exe"),
+            Path.Combine(pf, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"),
+        }, results);
+
+        return results;
+    }
+
+    public static IReadOnlyList<string> BuildLaunchArguments(
+        ExternalLaunchRequestDto request,
+        string? mpvPipeName = null)
+    {
+        var args = new List<string>();
+        var preset = (request.Preset ?? "custom").Trim().ToLowerInvariant();
+        var startSec = Math.Max(0, (int)Math.Floor(request.StartPositionSeconds));
+
+        switch (preset)
+        {
+            case "mpv":
+                args.Add("--force-window=immediate");
+                if (!string.IsNullOrWhiteSpace(request.Title))
+                {
+                    args.Add($"--force-media-title={request.Title}");
+                }
+
+                if (startSec > 2)
+                {
+                    args.Add($"--start={startSec}");
+                }
+
+                if (!string.IsNullOrWhiteSpace(mpvPipeName))
+                {
+                    args.Add($@"--input-ipc-server=\\.\pipe\{mpvPipeName}");
+                }
+
+                if (request.SubtitleUrls is not null)
+                {
+                    foreach (var sub in request.SubtitleUrls.Take(6))
+                    {
+                        if (!string.IsNullOrWhiteSpace(sub.Url))
+                        {
+                            args.Add($"--sub-file={sub.Url}");
+                        }
+                    }
+                }
+
+                args.Add(request.StreamUrl);
+                break;
+
+            case "vlc":
+                args.Add("--play-and-exit");
+                if (!string.IsNullOrWhiteSpace(request.Title))
+                {
+                    args.Add($"--meta-title={request.Title}");
+                }
+
+                if (startSec > 2)
+                {
+                    args.Add($"--start-time={startSec}");
+                }
+
+                args.Add(request.StreamUrl);
+                break;
+
+            case "potplayer":
+                args.Add(request.StreamUrl);
+                if (startSec > 2)
+                {
+                    var ts = TimeSpan.FromSeconds(startSec);
+                    args.Add($"/seek={ts:hh\\:mm\\:ss}");
+                }
+
+                break;
+
+            case "mpchc":
+                args.Add(request.StreamUrl);
+                args.Add("/play");
+                args.Add("/close");
+                if (startSec > 2)
+                {
+                    args.Add("/start");
+                    args.Add((startSec * 1000L).ToString());
+                }
+
+                break;
+
+            default:
+                args.Add(request.StreamUrl);
+                break;
+        }
+
+        return args;
+    }
+
+    public static double? ParseMpvDoubleProperty(string jsonLine)
+    {
+        if (string.IsNullOrWhiteSpace(jsonLine))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonLine);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var err) && err.GetString() != "success")
+            {
+                return null;
+            }
+
+            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Number)
+            {
+                return data.GetDouble();
+            }
+        }
+        catch
+        {
+            // Ignore malformed or unsolicited event lines.
+        }
+
+        return null;
+    }
+
+    public static bool IsConsideredCompleted(double positionSeconds, double durationSeconds)
+    {
+        if (durationSeconds <= 0)
+        {
+            return false;
+        }
+
+        return (positionSeconds / durationSeconds) >= 0.90;
+    }
+
+    public ExternalLaunchResultDto Launch(ExternalLaunchRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ExecutablePath) || !File.Exists(request.ExecutablePath))
+        {
+            return new ExternalLaunchResultDto(false, $"Player executable not found: {request.ExecutablePath}");
+        }
+
+        var isMpv = string.Equals(request.Preset, "mpv", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileName(request.ExecutablePath).Contains("mpv", StringComparison.OrdinalIgnoreCase);
+
+        var pipeName = isMpv ? $"onair-mpv-{Guid.NewGuid():N}" : null;
+        var args = BuildLaunchArguments(request, pipeName);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = request.ExecutablePath,
+            UseShellExecute = false,
+            CreateNoWindow = false,
+        };
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        Process? proc;
+        try
+        {
+            proc = Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            return new ExternalLaunchResultDto(false, ex.Message);
+        }
+
+        if (proc is null)
+        {
+            return new ExternalLaunchResultDto(false, "Failed to start player process.");
+        }
+
+        _ = Task.Run(() => MonitorProcessAsync(proc, request, pipeName));
+        return new ExternalLaunchResultDto(true, IpcTracked: isMpv);
+    }
+
+    private async Task MonitorProcessAsync(Process proc, ExternalLaunchRequestDto request, string? mpvPipeName)
+    {
+        var lastPos = Math.Max(0, request.StartPositionSeconds);
+        var duration = Math.Max(0, request.DurationSeconds);
+        var ipcTracked = false;
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(mpvPipeName))
+            {
+                (lastPos, duration, ipcTracked) = await MonitorMpvPipeAsync(proc, mpvPipeName, lastPos, duration)
+                    .ConfigureAwait(false);
+            }
+
+            if (!proc.HasExited)
+            {
+                await proc.WaitForExitAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Process exited or IPC closed.
+        }
+        finally
+        {
+            proc.Dispose();
+            var completed = ipcTracked && IsConsideredCompleted(lastPos, duration);
+            PlaybackStopped?.Invoke(new ExternalPlaybackStoppedDto(
+                request.ItemId,
+                lastPos,
+                duration,
+                completed,
+                ipcTracked));
+        }
+    }
+
+    private static async Task<(double Position, double Duration, bool Tracked)> MonitorMpvPipeAsync(
+        Process proc,
+        string pipeName,
+        double initialPos,
+        double initialDuration)
+    {
+        var lastPos = initialPos;
+        var duration = initialDuration;
+        var tracked = false;
+
+        // Wait up to 8s for mpv to create its named pipe.
+        NamedPipeClientStream? pipe = null;
+        for (var attempt = 0; attempt < 24 && !proc.HasExited; attempt++)
+        {
+            try
+            {
+                var candidate = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await candidate.ConnectAsync(300).ConfigureAwait(false);
+                pipe = candidate;
+                break;
+            }
+            catch
+            {
+                await Task.Delay(300).ConfigureAwait(false);
+            }
+        }
+
+        if (pipe is null)
+        {
+            return (lastPos, duration, false);
+        }
+
+        await using (pipe)
+        using (var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true))
+        await using (var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true })
+        {
+            while (!proc.HasExited && pipe.IsConnected)
+            {
+                try
+                {
+                    await writer.WriteLineAsync("{\"command\":[\"get_property\",\"time-pos\"],\"request_id\":1}").ConfigureAwait(false);
+                    var posVal = await ReadMatchingResponseAsync(reader, 1).ConfigureAwait(false);
+                    if (posVal.HasValue && posVal.Value >= 0)
+                    {
+                        lastPos = posVal.Value;
+                        tracked = true;
+                    }
+
+                    if (duration <= 0)
+                    {
+                        await writer.WriteLineAsync("{\"command\":[\"get_property\",\"duration\"],\"request_id\":2}").ConfigureAwait(false);
+                        var durVal = await ReadMatchingResponseAsync(reader, 2).ConfigureAwait(false);
+                        if (durVal.HasValue && durVal.Value > 0)
+                        {
+                            duration = durVal.Value;
+                        }
+                    }
+                }
+                catch
+                {
+                    break;
+                }
+
+                await Task.Delay(2000).ConfigureAwait(false);
+            }
+        }
+
+        return (lastPos, duration, tracked);
+    }
+
+    private static async Task<double?> ReadMatchingResponseAsync(StreamReader reader, int requestId)
+    {
+        using var cts = new CancellationTokenSource(800);
+        for (var i = 0; i < 8; i++)
+        {
+            var line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            if (line is null)
+            {
+                return null;
+            }
+
+            if (line.Contains($"\"request_id\":{requestId}", StringComparison.Ordinal))
+            {
+                return ParseMpvDoubleProperty(line);
+            }
+        }
+
+        return null;
+    }
+
+    private static void TryAdd(
+        string preset,
+        string name,
+        bool supportsIpc,
+        IEnumerable<string?> candidates,
+        List<DetectedExternalPlayerDto> output)
+    {
+        foreach (var path in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                output.Add(new DetectedExternalPlayerDto(preset, name, path, supportsIpc));
+                return;
+            }
+        }
+    }
+
+    private static string? FindOnPath(string exeName)
+    {
+        var pathVar = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathVar))
+        {
+            return null;
+        }
+
+        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var candidate = Path.Combine(dir.Trim(), exeName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            catch
+            {
+                // Ignore invalid PATH entries.
+            }
+        }
+
+        return null;
+    }
+}

@@ -480,6 +480,21 @@
     border: 1px solid color-mix(in oklab, var(--onair-accent) 38%, transparent);
   }
 
+  .onair-card-progress {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    height: 3px;
+    background: rgba(20, 20, 18, 0.78);
+    pointer-events: none;
+  }
+
+  .onair-card-progress-fill {
+    display: block;
+    height: 100%;
+    background: var(--onair-accent);
+  }
+
   .onair-card-play-btn {
     position: absolute;
     left: 50%;
