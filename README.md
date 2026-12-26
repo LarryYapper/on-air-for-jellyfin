@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="images/logo.png" alt="On Air Logo" width="128" />
+</p>
+
 # On Air — Jellyfin Watch Planner
 
 **On Air** is a Jellyfin plugin supporting **Jellyfin 12.x (.NET 10)**, **Jellyfin 10.11.x (.NET 9)**, and **Jellyfin 10.10.x (.NET 8)** that adds an intentional **TV Shows & Movies Watch Planner** directly to the Jellyfin Home screen.

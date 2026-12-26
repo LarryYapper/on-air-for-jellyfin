@@ -366,5 +366,7 @@ public sealed class PluginStatusResponseDto
 
     public bool FileTransformationRegistered { get; set; }
 
+    public string? FileTransformationDetail { get; set; }
+
     public bool DirectIndexHtmlPatched { get; set; }
 }

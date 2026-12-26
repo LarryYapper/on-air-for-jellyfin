@@ -6,6 +6,7 @@
     "overview": "Intentional TV Shows & Movies Watch Planner for Jellyfin.",
     "owner": "LarryYapper",
     "category": "General",
+    "imageUrl": "https://raw.githubusercontent.com/LarryYapper/on-air-for-jellyfin/main/images/logo.png",
     "versions": [
       {
         "version": "1.0.0.2",

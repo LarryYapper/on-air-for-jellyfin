@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Jellyfin.Plugin.OnAir.Models;
 using Jellyfin.Plugin.OnAir.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -9,7 +10,8 @@ namespace Jellyfin.Plugin.OnAir.Api;
 
 /// <summary>
 /// Authenticated per-user REST API for On Air Watch Planner.
-/// Strictly derives the Jellyfin UserId from the authenticated request principal.
+/// Strictly derives the Jellyfin UserId from the authenticated request principal
+/// and explicitly serializes responses in camelCase without mutating Jellyfin's global PascalCase MVC options.
 /// </summary>
 [ApiController]
 [Authorize]
@@ -17,6 +19,12 @@ namespace Jellyfin.Plugin.OnAir.Api;
 [Produces("application/json")]
 public sealed class OnAirController : ControllerBase
 {
+    public static readonly JsonSerializerOptions CamelCaseJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly OnAirService _service;
     private readonly WebInjectionService _injectionService;
     private readonly TmdbMetadataService _tmdbService;
@@ -33,21 +41,24 @@ public sealed class OnAirController : ControllerBase
 
     [HttpGet("Status")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<PluginStatusResponseDto> GetStatus()
+    public ActionResult GetStatus()
     {
-        return Ok(new PluginStatusResponseDto
+        _injectionService.EnsureFileTransformationSynced();
+
+        return CamelOk(new PluginStatusResponseDto
         {
             Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1.0.0.0",
             TmdbConfigured = _tmdbService.IsConfigured,
             FileTransformationDetected = _injectionService.FileTransformationDetected,
             FileTransformationRegistered = _injectionService.FileTransformationRegistered,
+            FileTransformationDetail = _injectionService.FileTransformationDetail,
             DirectIndexHtmlPatched = _injectionService.DirectIndexHtmlPatched
         });
     }
 
     [HttpGet("Plan/Day")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<DayPlanResponseDto>> GetDayPlan(
+    public async Task<ActionResult> GetDayPlan(
         [FromQuery] string? localDate,
         [FromQuery] int? localHour,
         [FromQuery] int? tzOffsetMinutes,
@@ -65,12 +76,12 @@ public sealed class OnAirController : ControllerBase
             : DateTime.UtcNow.AddMinutes(tz).Hour;
 
         var result = await _service.GetDayPlanAsync(user, today, hour, tz, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpGet("Plan/Week")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<WeekPlanResponseDto>> GetWeekPlan(
+    public async Task<ActionResult> GetWeekPlan(
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
         CancellationToken cancellationToken)
@@ -82,14 +93,14 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.GetWeekPlanAsync(user, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpPut("Shows/{seriesId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<WeekPlanResponseDto>> UpsertShow(
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> UpsertShow(
         [FromRoute] Guid seriesId,
-        [FromBody] UpsertShowRequestDto request,
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
         CancellationToken cancellationToken)
@@ -97,18 +108,24 @@ public sealed class OnAirController : ControllerBase
         if (!TryGetCurrentUser(out var user))
         {
             return Unauthorized();
+        }
+
+        var request = await ReadJsonBodyAsync<UpsertShowRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
         }
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.UpsertShowAsync(user, seriesId, request, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpPatch("Shows/{seriesId:guid}/Status")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<WeekPlanResponseDto>> UpdateShowStatus(
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> UpdateShowStatus(
         [FromRoute] Guid seriesId,
-        [FromBody] UpdateShowStatusRequestDto request,
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
         CancellationToken cancellationToken)
@@ -118,14 +135,20 @@ public sealed class OnAirController : ControllerBase
             return Unauthorized();
         }
 
+        var request = await ReadJsonBodyAsync<UpdateShowStatusRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
+        }
+
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.UpdateShowStatusAsync(user, seriesId, request.Status, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpDelete("Shows/{seriesId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<WeekPlanResponseDto>> DeleteShow(
+    public async Task<ActionResult> DeleteShow(
         [FromRoute] Guid seriesId,
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
@@ -138,12 +161,12 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.DeleteShowAsync(user, seriesId, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpGet("Library/Shows")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<LibraryShowSearchItemDto>>> SearchShows(
+    public async Task<ActionResult> SearchShows(
         [FromQuery] string? query,
         [FromQuery] int limit = 30,
         CancellationToken cancellationToken = default)
@@ -154,12 +177,12 @@ public sealed class OnAirController : ControllerBase
         }
 
         var results = await _service.SearchShowsAsync(user, query, limit, cancellationToken).ConfigureAwait(false);
-        return Ok(results);
+        return CamelOk(results);
     }
 
     [HttpGet("Library/Movies")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<List<LibraryMovieItemDto>>> SearchMovies(
+    public async Task<ActionResult> SearchMovies(
         [FromQuery] string? query,
         [FromQuery] int limit = 30,
         [FromQuery] string? localDate = null,
@@ -173,12 +196,12 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var results = await _service.SearchMoviesAsync(user, query, limit, today, cancellationToken).ConfigureAwait(false);
-        return Ok(results);
+        return CamelOk(results);
     }
 
     [HttpGet("Movies")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<MoviesPlanResponseDto>> GetMoviesPlan(
+    public async Task<ActionResult> GetMoviesPlan(
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
         CancellationToken cancellationToken)
@@ -190,12 +213,12 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.GetMoviesPlanAsync(user, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpPut("Movies/Watchlist/{movieId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<MoviesPlanResponseDto>> AddToWatchlist(
+    public async Task<ActionResult> AddToWatchlist(
         [FromRoute] Guid movieId,
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
@@ -208,12 +231,12 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.AddToWatchlistAsync(user, movieId, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpDelete("Movies/Watchlist/{movieId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<MoviesPlanResponseDto>> RemoveFromWatchlist(
+    public async Task<ActionResult> RemoveFromWatchlist(
         [FromRoute] Guid movieId,
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
@@ -226,14 +249,13 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.RemoveFromWatchlistAsync(user, movieId, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpPut("Movies/Schedule")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<MoviesPlanResponseDto>> ScheduleMovie(
-        [FromBody] ScheduleMovieRequestDto request,
+    public async Task<ActionResult> ScheduleMovie(
         [FromQuery] string? localDate,
         [FromQuery] int? tzOffsetMinutes,
         CancellationToken cancellationToken)
@@ -243,7 +265,8 @@ public sealed class OnAirController : ControllerBase
             return Unauthorized();
         }
 
-        if (!DateOnly.TryParse(request.Date, out var targetDate))
+        var request = await ReadJsonBodyAsync<ScheduleMovieRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null || !DateOnly.TryParse(request.Date, out var targetDate))
         {
             return BadRequest(new { error = "Invalid date format. Expected YYYY-MM-DD." });
         }
@@ -256,13 +279,13 @@ public sealed class OnAirController : ControllerBase
             today,
             request.PauseEveningTvOverride,
             cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpDelete("Movies/Schedule/{movieId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<MoviesPlanResponseDto>> UnscheduleMovie(
+    public async Task<ActionResult> UnscheduleMovie(
         [FromRoute] Guid movieId,
         [FromQuery] string date,
         [FromQuery] string? localDate,
@@ -281,13 +304,13 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.UnscheduleMovieAsync(user, movieId, targetDate, today, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return CamelOk(result);
     }
 
     [HttpPut("Preferences")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult<UserPreferences>> UpdatePreferences(
-        [FromBody] UserPreferences preferences,
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> UpdatePreferences(
         CancellationToken cancellationToken)
     {
         if (!TryGetCurrentUser(out var user))
@@ -295,8 +318,39 @@ public sealed class OnAirController : ControllerBase
             return Unauthorized();
         }
 
+        var preferences = await ReadJsonBodyAsync<UserPreferences>(cancellationToken).ConfigureAwait(false);
+        if (preferences is null)
+        {
+            return BadRequest(new { error = "Invalid preferences JSON body." });
+        }
+
         var saved = await _service.UpdatePreferencesAsync(user, preferences, cancellationToken).ConfigureAwait(false);
-        return Ok(saved);
+        return CamelOk(saved);
+    }
+
+    private async Task<T?> ReadJsonBodyAsync<T>(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<T>(
+                Request.Body,
+                CamelCaseJsonOptions,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
+    }
+
+    private static ContentResult CamelOk(object value)
+    {
+        return new ContentResult
+        {
+            StatusCode = StatusCodes.Status200OK,
+            ContentType = "application/json; charset=utf-8",
+            Content = JsonSerializer.Serialize(value, CamelCaseJsonOptions)
+        };
     }
 
     private bool TryGetCurrentUser(out JellyfinUser user)

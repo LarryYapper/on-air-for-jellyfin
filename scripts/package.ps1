@@ -180,6 +180,13 @@ Write-Host "==> [4/5] Updating manifest.json..." -ForegroundColor Cyan
 $manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
 $pluginEntry = $manifest[0]
 
+$imageUrl = "$($RepositoryUrl.TrimEnd('/').Replace('https://github.com/', 'https://raw.githubusercontent.com/'))/main/images/logo.png"
+if ($pluginEntry.PSObject.Properties['imageUrl']) {
+    $pluginEntry.imageUrl = $imageUrl
+} else {
+    $pluginEntry | Add-Member -NotePropertyName imageUrl -NotePropertyValue $imageUrl
+}
+
 # Preserve older releases (different Major.Minor.Patch), replace entries for the current BaseVer3
 $existingOther = @($pluginEntry.versions | Where-Object {
     -not $_.version.StartsWith("$BaseVer3.")

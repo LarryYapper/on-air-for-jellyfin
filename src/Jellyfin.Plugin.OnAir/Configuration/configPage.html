@@ -118,11 +118,22 @@
                     var statusEl = page.querySelector('#OnAirInjectionStatus');
                     var url = ApiClient.getUrl('OnAir/Status');
                     ApiClient.fetch({ url: url, type: 'GET', dataType: 'json' }).then(function (status) {
+                        var ver = status.version || status.Version || 'unknown';
+                        var ftRegistered = !!(status.fileTransformationRegistered != null ? status.fileTransformationRegistered : status.FileTransformationRegistered);
+                        var ftDetected = !!(status.fileTransformationDetected != null ? status.fileTransformationDetected : status.FileTransformationDetected);
+                        var ftDetail = status.fileTransformationDetail || status.FileTransformationDetail || '';
+                        var directPatched = !!(status.directIndexHtmlPatched != null ? status.directIndexHtmlPatched : status.DirectIndexHtmlPatched);
+                        var tmdb = !!(status.tmdbConfigured != null ? status.tmdbConfigured : status.TmdbConfigured);
+
+                        var ftLabel = ftRegistered
+                            ? 'Active'
+                            : (ftDetected ? ('Detected' + (ftDetail ? ' (' + ftDetail + ')' : ' (inactive)')) : 'Not installed');
+
                         var parts = [];
-                        parts.push('<strong>Version:</strong> ' + status.version);
-                        parts.push('<strong>File Transformation:</strong> ' + (status.fileTransformationRegistered ? 'Active' : (status.fileTransformationDetected ? 'Detected (disabled)' : 'Not installed')));
-                        parts.push('<strong>Direct index.html Patch:</strong> ' + (status.directIndexHtmlPatched ? 'Active' : 'Inactive'));
-                        parts.push('<strong>TMDB:</strong> ' + (status.tmdbConfigured ? 'Configured' : 'Off (Jellyfin metadata only)'));
+                        parts.push('<strong>Version:</strong> ' + ver);
+                        parts.push('<strong>File Transformation:</strong> ' + ftLabel);
+                        parts.push('<strong>Direct index.html Patch:</strong> ' + (directPatched ? 'Active' : 'Inactive'));
+                        parts.push('<strong>TMDB:</strong> ' + (tmdb ? 'Configured' : 'Off (Jellyfin metadata only)'));
                         statusEl.innerHTML = parts.join(' &nbsp;&middot;&nbsp; ');
                     }).catch(function () {
                         statusEl.textContent = 'Unable to query On Air status endpoint.';
