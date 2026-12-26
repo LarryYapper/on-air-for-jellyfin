@@ -270,6 +270,13 @@ export const onAirApi = {
     });
   },
 
+  resetPlan(): Promise<DayPlanResponse> {
+    return requestJson<DayPlanResponse>(
+      `OnAir/Plan/Reset?${localContextParams().toString()}`,
+      { method: 'POST' },
+    );
+  },
+
   testAndSaveTmdbKey(apiKey: string): Promise<AdminTmdbResponse> {
     return requestJson<AdminTmdbResponse>('OnAir/Admin/Tmdb', {
       method: 'POST',

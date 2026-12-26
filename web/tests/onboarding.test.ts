@@ -141,4 +141,24 @@ describe('onboarding core helpers', () => {
     toggleDraftWeekdaySlot(draft, 2, 'afternoon');
     expect(draft.weekdays).toEqual([6]);
   });
+
+  it('pre-fills existing tracked schedule when re-running the Setup Wizard', () => {
+    const tracked = makeShow({
+      seriesId: 's-existing',
+      title: 'Overcompensating',
+      alreadyTracked: true,
+      existingMode: 'library',
+      existingStatus: 'active',
+      existingWeekdays: [2, 6],
+      existingWeekdayTimeSlots: { '2': ['evening'], '6': ['morning', 'evening'] },
+      existingPreferredTimeOfDay: 'evening',
+      existingAirOffsetDays: 0,
+    });
+
+    const drafts = buildInitialShowDrafts([tracked], 1);
+    const d = drafts.get('s-existing')!;
+    expect(d.action).toBe('library');
+    expect(d.weekdays).toEqual([2, 6]);
+    expect(getDraftSlotsForWeekday(d, 6)).toEqual(['morning', 'evening']);
+  });
 });

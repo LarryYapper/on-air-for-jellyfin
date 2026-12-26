@@ -124,9 +124,10 @@ export class MovieModalController {
     const brand = el('div', 'onair-modal-brand');
     const lamp = el('span', 'onair-lamp');
     lamp.setAttribute('aria-hidden', 'true');
-    const title = el('h1', 'onair-modal-title', 'Evening Movies');
+    const title = el('h1', 'onair-modal-title', 'On Air');
     title.id = 'onair-movie-title';
-    brand.append(lamp, title);
+    const subTag = el('span', 'onair-wizard-head-tag', 'Evening Movies');
+    brand.append(lamp, title, subTag);
 
     const searchWrap = el('div', 'onair-header-search onair-movie-search');
     searchWrap.appendChild(ICONS.search());

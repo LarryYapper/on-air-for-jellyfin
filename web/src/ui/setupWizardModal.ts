@@ -3,6 +3,7 @@ import {
   applyRhythmPreset,
   autoSpreadLibraryShows,
   buildApplySelections,
+  buildDraftForShow,
   buildInitialShowDrafts,
   computeWizardWeekPreview,
   detectMatchingPreset,
@@ -22,7 +23,6 @@ import {
   WEEKDAY_SHORT,
 } from '../core/time';
 import type {
-  DayPart,
   DayPlanResponse,
   HomeSectionPosition,
   IsoWeekday,
@@ -34,7 +34,7 @@ import type {
   UserPreferences,
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
-import { createPosterElement, el, ICONS } from './dom';
+import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 export interface SetupWizardCallbacks {
   onCompleted: (freshDayPlan: DayPlanResponse) => void;
@@ -42,12 +42,6 @@ export interface SetupWizardCallbacks {
 
 type WizardStepId = 'tmdb' | 'rhythm' | 'shows' | 'review';
 type ShowFilter = 'all' | 'watching' | 'airing' | 'caughtUp';
-
-const DAY_PART_TINY: Record<DayPart, string> = {
-  morning: 'Morn',
-  afternoon: 'Aft',
-  evening: 'Eve',
-};
 
 const WEEKDAY_LETTER: Record<IsoWeekday, string> = {
   1: 'M',
@@ -226,16 +220,13 @@ export class SetupWizardModalController {
       for (const show of this.shows) {
         const existing = this.drafts.get(show.seriesId);
         if (!existing) {
-          this.drafts.set(show.seriesId, {
-            seriesId: show.seriesId,
-            action: show.suggestedAction,
-            weekdays: [],
-            weekdayTimeSlots: {},
-            dayPart: 'evening',
-            airOffsetDays: defaultOffset,
-            constrainAiringDays: false,
-          });
-        } else if (existing.weekdays.length === 0 && show.isAiringNow && existing.action === 'library') {
+          this.drafts.set(show.seriesId, buildDraftForShow(show, defaultOffset));
+        } else if (
+          !show.alreadyTracked &&
+          existing.weekdays.length === 0 &&
+          show.isAiringNow &&
+          existing.action === 'library'
+        ) {
           existing.action = 'airing';
         }
       }
@@ -974,9 +965,14 @@ export class SetupWizardModalController {
       if (draft.weekdays.length === 0) {
         controls.appendChild(el('span', 'onair-wizard-pick-note', 'Pick day(s) or Auto-spread'));
       } else {
-        controls.appendChild(
-          el('span', 'onair-wizard-slot-tip', 'Tap Morn / Aft / Eve per day (multi-select)'),
-        );
+        const legend = el('span', 'onair-daypart-legend is-inline');
+        legend.setAttribute('aria-hidden', 'true');
+        for (const part of ALL_DAY_PARTS) {
+          const item = el('span', 'onair-daypart-legend-item');
+          item.append(dayPartIcon(part, 11), el('span', '', DAY_PART_LABEL[part]));
+          legend.appendChild(item);
+        }
+        controls.appendChild(legend);
       }
     } else if (draft.action === 'airing') {
       const autoLabel = show.detectedAirWeekday
@@ -1060,11 +1056,13 @@ export class SetupWizardModalController {
       const seg = el('div', 'onair-wizard-slot-seg');
       for (const part of ALL_DAY_PARTS) {
         const isActive = activeSlots.includes(part);
-        const btn = el('button', 'onair-wizard-slot-btn', DAY_PART_TINY[part]);
+        const btn = el('button', 'onair-wizard-slot-btn onair-wizard-slot-icon');
         btn.type = 'button';
         btn.title = `${show.title}: ${WEEKDAY_SHORT[wd]} ${DAY_PART_LABEL[part]}`;
+        btn.setAttribute('aria-label', `${show.title}: ${WEEKDAY_SHORT[wd]} ${DAY_PART_LABEL[part]}`);
         btn.setAttribute('aria-pressed', String(isActive));
         btn.classList.toggle('is-active', isActive);
+        btn.appendChild(dayPartIcon(part, 13));
         btn.addEventListener('click', () => {
           toggleDraftWeekdaySlot(draft, wd, part);
           this.autoSpreadFeedback = null;
@@ -1081,10 +1079,12 @@ export class SetupWizardModalController {
   private renderSlotMiniToggle(draft: WizardShowDraft): HTMLElement {
     const seg = el('div', 'onair-wizard-slot-seg');
     for (const part of ALL_DAY_PARTS) {
-      const btn = el('button', 'onair-wizard-slot-btn', DAY_PART_TINY[part]);
+      const btn = el('button', 'onair-wizard-slot-btn onair-wizard-slot-labeled');
       btn.type = 'button';
       btn.title = DAY_PART_LABEL[part];
+      btn.setAttribute('aria-pressed', String(draft.dayPart === part));
       btn.classList.toggle('is-active', draft.dayPart === part);
+      btn.append(dayPartIcon(part, 12), el('span', '', DAY_PART_LABEL[part]));
       btn.addEventListener('click', () => {
         draft.dayPart = part;
         this.render();

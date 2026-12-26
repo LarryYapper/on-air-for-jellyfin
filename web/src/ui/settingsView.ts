@@ -7,6 +7,7 @@ export interface SettingsViewCallbacks {
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
   onBack: () => void;
   onRunSetupWizard?: () => void;
+  onResetPlan?: () => Promise<void>;
 }
 
 export function renderSettingsView(
@@ -345,21 +346,58 @@ export function renderSettingsView(
       );
       stack.appendChild(tmdbInfo);
 
-      if (callbacks.onRunSetupWizard) {
+      if (callbacks.onRunSetupWizard || callbacks.onResetPlan) {
         const wizardRow = el('div', 'onair-settings-wizard-row');
         const wizText = el('div', '');
         wizText.append(
-          el('div', 'onair-field-label', 'Setup Wizard'),
+          el('div', 'onair-field-label', 'Setup Wizard & Reset'),
           el(
             'div',
             'onair-field-hint',
-            'Re-scan Continue Watching, Next Up, and caught-up shows, or update TMDB and pacing presets.',
+            'Re-run the Setup Wizard to adjust your shows & TMDB, or reset your personal watch plan to start fresh.',
           ),
         );
-        const wizBtn = el('button', 'onair-btn-secondary', 'Run Setup Wizard');
-        wizBtn.type = 'button';
-        wizBtn.addEventListener('click', () => callbacks.onRunSetupWizard?.());
-        wizardRow.append(wizText, wizBtn);
+        const wizActions = el('div', 'onair-settings-wizard-actions');
+        if (callbacks.onRunSetupWizard) {
+          const wizBtn = el('button', 'onair-btn-secondary', 'Run Setup Wizard');
+          wizBtn.type = 'button';
+          wizBtn.addEventListener('click', () => callbacks.onRunSetupWizard?.());
+          wizActions.appendChild(wizBtn);
+        }
+        if (callbacks.onResetPlan) {
+          let armed = false;
+          const resetBtn = el('button', 'onair-btn-danger-outline', 'Reset My Plan');
+          resetBtn.type = 'button';
+          resetBtn.title = 'Clear your shows, movies, and setup flag to start fresh (keeps server TMDB key)';
+          resetBtn.addEventListener('click', async () => {
+            if (!armed) {
+              armed = true;
+              resetBtn.textContent = 'Confirm Reset?';
+              resetBtn.classList.add('is-armed');
+              window.setTimeout(() => {
+                if (armed) {
+                  armed = false;
+                  resetBtn.textContent = 'Reset My Plan';
+                  resetBtn.classList.remove('is-armed');
+                }
+              }, 4500);
+              return;
+            }
+            armed = false;
+            resetBtn.disabled = true;
+            resetBtn.textContent = 'Resetting…';
+            try {
+              await callbacks.onResetPlan?.();
+            } catch {
+              resetBtn.disabled = false;
+              resetBtn.textContent = 'Reset My Plan';
+              resetBtn.classList.remove('is-armed');
+              statusMsg.textContent = 'Failed to reset plan.';
+            }
+          });
+          wizActions.appendChild(resetBtn);
+        }
+        wizardRow.append(wizText, wizActions);
         stack.appendChild(wizardRow);
       }
 
@@ -368,9 +406,19 @@ export function renderSettingsView(
   }
 
   const footer = el('div', 'onair-settings-footer');
+  const left = el('div', 'onair-settings-footer-left');
   const backBtn = el('button', 'onair-btn-quiet', 'Back to Planner');
   backBtn.type = 'button';
   backBtn.addEventListener('click', () => callbacks.onBack());
+  left.appendChild(backBtn);
+
+  if (callbacks.onRunSetupWizard) {
+    const wizQuickBtn = el('button', 'onair-btn-secondary', 'Setup Wizard');
+    wizQuickBtn.type = 'button';
+    wizQuickBtn.title = 'Open the On Air Setup Wizard';
+    wizQuickBtn.addEventListener('click', () => callbacks.onRunSetupWizard?.());
+    left.appendChild(wizQuickBtn);
+  }
 
   const right = el('div', 'onair-settings-footer-right');
   const saveBtn = el('button', 'onair-btn-primary', 'Save Preferences');
@@ -388,7 +436,7 @@ export function renderSettingsView(
     }
   });
   right.append(statusMsg, saveBtn);
-  footer.append(backBtn, right);
+  footer.append(left, right);
 
   renderTabs();
   renderPanel();

@@ -420,6 +420,18 @@ public sealed class OnboardingShowCandidateDto
     public string SuggestedAction { get; set; } = "library";
 
     public bool AlreadyTracked { get; set; }
+
+    public ShowMode? ExistingMode { get; set; }
+
+    public ShowStatus? ExistingStatus { get; set; }
+
+    public List<int>? ExistingWeekdays { get; set; }
+
+    public Dictionary<int, List<DayPart>>? ExistingWeekdayTimeSlots { get; set; }
+
+    public DayPart? ExistingPreferredTimeOfDay { get; set; }
+
+    public int? ExistingAirOffsetDays { get; set; }
 }
 
 public sealed class OnboardingMovieCandidateDto

@@ -168,6 +168,35 @@ public sealed class OnAirController : ControllerBase
         return CamelOk(new { dismissed = true });
     }
 
+    [HttpPost("Plan/Reset")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> ResetPlan(
+        [FromQuery] string? localDate,
+        [FromQuery] int? localHour,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var tz = Math.Clamp(tzOffsetMinutes ?? 0, -720, 840);
+        var today = ParseLocalDateOrDefault(localDate, tz);
+        var hour = localHour.HasValue
+            ? ((localHour.Value % 24) + 24) % 24
+            : DateTime.UtcNow.AddMinutes(tz).Hour;
+
+        var result = await _service.ResetUserPlanAsync(
+            user,
+            IsCurrentUserAdmin(),
+            today,
+            hour,
+            tz,
+            cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
     [HttpPost("Admin/Tmdb")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

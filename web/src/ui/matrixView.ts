@@ -9,7 +9,7 @@ import {
   WEEKDAY_SHORT,
 } from '../core/time';
 import type { IsoWeekday, WeekCell, WeekGridEntry, WeekMovieEntry, WeekPlanResponse } from '../core/types';
-import { createPosterElement, el, ICONS } from './dom';
+import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 const DRAG_MIME = 'application/x-onair-drag';
 
@@ -56,8 +56,10 @@ export function renderMatrixView(
   for (const part of ALL_DAY_PARTS) {
     const colHead = el('div', 'onair-matrix-colhead');
     const budget = plan.preferences.slotBudgets[part];
+    const nameEl = el('span', 'onair-matrix-colhead-name');
+    nameEl.append(dayPartIcon(part, 13), el('span', '', DAY_PART_LABEL[part]));
     colHead.append(
-      el('span', 'onair-matrix-colhead-name', DAY_PART_LABEL[part]),
+      nameEl,
       el('span', 'onair-matrix-colhead-budget', formatDuration(budget)),
     );
     grid.appendChild(colHead);

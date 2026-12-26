@@ -164,21 +164,62 @@ export function applyRhythmPreset(prefs: UserPreferences, presetId: RhythmPreset
   };
 }
 
+export function buildDraftForShow(
+  show: OnboardingShowCandidate,
+  defaultAirOffsetDays: number,
+): WizardShowDraft {
+  if (show.alreadyTracked && show.existingStatus) {
+    const action: OnboardingShowAction =
+      show.existingStatus === 'waiting'
+        ? 'waiting'
+        : show.existingMode === 'airing'
+          ? 'airing'
+          : 'library';
+    const weekdays = [...(show.existingWeekdays ?? [])].sort((a, b) => a - b) as IsoWeekday[];
+    const slots: Record<number, DayPart[]> = {};
+    if (show.existingWeekdayTimeSlots) {
+      for (const [k, v] of Object.entries(show.existingWeekdayTimeSlots)) {
+        const day = Number(k);
+        if (day >= 1 && day <= 7 && Array.isArray(v) && v.length > 0) {
+          slots[day] = sortDayParts(v);
+        }
+      }
+    }
+    const dayPart = show.existingPreferredTimeOfDay ?? 'evening';
+    for (const wd of weekdays) {
+      if (!slots[wd] || slots[wd].length === 0) {
+        slots[wd] = [dayPart];
+      }
+    }
+    return {
+      seriesId: show.seriesId,
+      action,
+      weekdays,
+      weekdayTimeSlots: slots,
+      dayPart,
+      airOffsetDays: Math.max(0, Math.min(3, show.existingAirOffsetDays ?? defaultAirOffsetDays)),
+      constrainAiringDays: action === 'airing' && weekdays.length > 0,
+    };
+  }
+
+  return {
+    seriesId: show.seriesId,
+    action: show.suggestedAction,
+    weekdays: [],
+    weekdayTimeSlots: {},
+    dayPart: 'evening',
+    airOffsetDays: Math.max(0, Math.min(3, defaultAirOffsetDays)),
+    constrainAiringDays: false,
+  };
+}
+
 export function buildInitialShowDrafts(
   shows: OnboardingShowCandidate[],
   defaultAirOffsetDays: number,
 ): Map<string, WizardShowDraft> {
   const map = new Map<string, WizardShowDraft>();
   for (const show of shows) {
-    map.set(show.seriesId, {
-      seriesId: show.seriesId,
-      action: show.suggestedAction,
-      weekdays: [],
-      weekdayTimeSlots: {},
-      dayPart: 'evening',
-      airOffsetDays: Math.max(0, Math.min(3, defaultAirOffsetDays)),
-      constrainAiringDays: false,
-    });
+    map.set(show.seriesId, buildDraftForShow(show, defaultAirOffsetDays));
   }
   return map;
 }

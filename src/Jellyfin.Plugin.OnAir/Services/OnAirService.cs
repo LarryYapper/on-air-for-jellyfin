@@ -87,7 +87,7 @@ public sealed class OnAirService
         plan.Preferences.Normalize();
 
         var raw = _library.DiscoverOnboardingCandidates(user, plan, localToday);
-        var trackedIds = plan.Shows.Select(s => s.SeriesId).ToHashSet();
+        var trackedById = plan.Shows.ToDictionary(s => s.SeriesId, s => s);
 
         // Enrich ONLY Continuing discovery shows with lightweight TMDB /tv/{id} calls (skip Ended shows,
         // skip per-season HTTP hops, and enforce a 3-second soft cap so the wizard always loads snappily).
@@ -132,14 +132,29 @@ public sealed class OnAirService
                 tmdbMap.TryGetValue(snapshot.TmdbId, out tmdbInfo);
             }
 
-            candidates.Add(OnboardingHelper.ClassifyShowCandidate(
+            trackedById.TryGetValue(item.SeriesId, out var existingTracked);
+            var candidate = OnboardingHelper.ClassifyShowCandidate(
                 snapshot,
                 tmdbInfo,
                 item.Source,
                 item.ResumePercent,
-                trackedIds.Contains(item.SeriesId),
+                existingTracked is not null,
                 titleMode,
-                localToday));
+                localToday);
+
+            if (existingTracked is not null)
+            {
+                candidate.ExistingMode = existingTracked.Mode;
+                candidate.ExistingStatus = existingTracked.Status;
+                candidate.ExistingWeekdays = existingTracked.Weekdays.ToList();
+                candidate.ExistingWeekdayTimeSlots = existingTracked.WeekdayTimeSlots.ToDictionary(
+                    k => k.Key,
+                    v => v.Value.ToList());
+                candidate.ExistingPreferredTimeOfDay = existingTracked.PreferredTimeOfDay;
+                candidate.ExistingAirOffsetDays = existingTracked.AirOffsetDays;
+            }
+
+            candidates.Add(candidate);
         }
 
         return new OnboardingDiscoveryResponseDto
@@ -309,6 +324,28 @@ public sealed class OnAirService
             plan.Preferences ??= new UserPreferences();
             plan.Preferences.SetupDismissed = true;
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DayPlanResponseDto> ResetUserPlanAsync(
+        JellyfinUser user,
+        bool isAdmin,
+        DateOnly localToday,
+        int localHour,
+        int tzOffsetMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            plan.Shows.Clear();
+            plan.MovieWatchlist.Clear();
+            plan.ScheduledMovies.Clear();
+            plan.Preferences ??= new UserPreferences();
+            plan.Preferences.SetupCompleted = false;
+            plan.Preferences.SetupDismissed = false;
+        }, cancellationToken).ConfigureAwait(false);
+
+        return await GetDayPlanAsync(user, localToday, localHour, tzOffsetMinutes, isAdmin, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<AdminTmdbResponseDto> TestAndSaveTmdbKeyAsync(

@@ -246,6 +246,12 @@ export interface OnboardingShowCandidate {
   nextAirDate?: string | null;
   suggestedAction: 'airing' | 'library' | 'waiting';
   alreadyTracked: boolean;
+  existingMode?: ShowMode | null;
+  existingStatus?: ShowStatus | null;
+  existingWeekdays?: IsoWeekday[] | null;
+  existingWeekdayTimeSlots?: Record<string, DayPart[]> | null;
+  existingPreferredTimeOfDay?: DayPart | null;
+  existingAirOffsetDays?: number | null;
 }
 
 export interface OnboardingMovieCandidate {

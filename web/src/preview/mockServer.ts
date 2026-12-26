@@ -1323,6 +1323,17 @@ export function installMockJellyfinEnvironment(): void {
       return json({ dismissed: true });
     }
 
+    if (path === 'Plan/Reset' && method === 'POST') {
+      state.shows = [];
+      state.movieWatchlist = [];
+      state.scheduledMovies = [];
+      state.preferences.setupCompleted = false;
+      state.preferences.setupDismissed = false;
+      state.needsSetupOverride = true;
+      showToast('Watch plan reset — launching Setup Wizard');
+      return json(buildDayPlan());
+    }
+
     if (path === 'Admin/Tmdb' && method === 'POST') {
       const key = String(body?.apiKey ?? '').trim();
       if (!key) {

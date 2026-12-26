@@ -62,6 +62,20 @@ class OnAirClientApp {
       onOpenSetupWizard: () => {
         void this.setupWizard.open(undefined, this.latestDayPlan);
       },
+      onResetPlan: async () => {
+        const fresh = await onAirApi.resetPlan();
+        this.latestDayPlan = fresh;
+        this.lastFetchAt = Date.now();
+        this.waitingNewSeasonCount = fresh.waitingNewSeasonCount;
+        this.homeSection.update(fresh);
+        const homeContainer = this.findHomeSectionsContainer();
+        if (homeContainer) {
+          this.homeSection.mountInto(homeContainer);
+        }
+        window.setTimeout(() => {
+          void this.setupWizard.open(undefined, fresh);
+        }, 120);
+      },
     });
 
     this.movieModal = new MovieModalController({

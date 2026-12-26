@@ -9,14 +9,13 @@ import {
   ALL_DAY_PARTS,
   ALL_WEEKDAYS,
   DAY_PART_LABEL,
-  DAY_PART_SHORT,
   formatDuration,
   formatShortDate,
   WEEKDAY_LETTER,
   WEEKDAY_SHORT,
 } from '../core/time';
 import type { IsoWeekday, TrackedShowView, UpsertShowRequest } from '../core/types';
-import { createPosterElement, el, ICONS } from './dom';
+import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 import { serializeDragPayload } from './matrixView';
 
 export interface InspectorCallbacks {
@@ -185,8 +184,9 @@ export function renderInspectorPanel(
       prefRow.appendChild(el('span', 'onair-inspector-hint', 'Default slot'));
       const slotPills = el('div', 'onair-day-slot-pills');
       for (const part of ALL_DAY_PARTS) {
-        const pBtn = el('button', 'onair-slot-chip', DAY_PART_LABEL[part]);
+        const pBtn = el('button', 'onair-slot-chip onair-slot-chip-labeled');
         pBtn.type = 'button';
+        pBtn.append(dayPartIcon(part, 12), el('span', '', DAY_PART_LABEL[part]));
         pBtn.setAttribute('aria-pressed', String(show.preferredTimeOfDay === part));
         pBtn.classList.toggle('is-active', show.preferredTimeOfDay === part);
         pBtn.addEventListener('click', () => {
@@ -215,6 +215,15 @@ export function renderInspectorPanel(
   );
 
   if (show.weekdays.length > 0) {
+    const legend = el('div', 'onair-daypart-legend');
+    legend.setAttribute('aria-hidden', 'true');
+    for (const part of ALL_DAY_PARTS) {
+      const item = el('span', 'onair-daypart-legend-item');
+      item.append(dayPartIcon(part, 11), el('span', '', DAY_PART_LABEL[part]));
+      legend.appendChild(item);
+    }
+    scheduleSection.appendChild(legend);
+
     const dayRows = el('div', 'onair-inspector-day-rows');
     for (const day of show.weekdays) {
       const row = el('div', 'onair-inspector-day-row');
@@ -228,12 +237,13 @@ export function renderInspectorPanel(
       const pillGroup = el('div', 'onair-day-slot-pills');
       for (const part of ALL_DAY_PARTS) {
         const isActive = slots.includes(part);
-        const chip = el('button', 'onair-slot-chip', DAY_PART_SHORT[part]);
+        const chip = el('button', 'onair-slot-chip onair-slot-chip-icon');
         chip.type = 'button';
         chip.title = DAY_PART_LABEL[part];
         chip.setAttribute('aria-label', `${WEEKDAY_SHORT[day]} ${DAY_PART_LABEL[part]}`);
         chip.setAttribute('aria-pressed', String(isActive));
         chip.classList.toggle('is-active', isActive);
+        chip.appendChild(dayPartIcon(part, 13));
         chip.addEventListener('click', () => {
           const next = toggleShowDaySlot(show, day, part);
           if (next) callbacks.onUpdateShow(show.seriesId, next);

@@ -28,6 +28,7 @@ export interface PlannerModalCallbacks {
   onPlanMutated: () => void;
   onSwitchToMovies: () => void;
   onOpenSetupWizard?: () => void;
+  onResetPlan?: () => Promise<void>;
 }
 
 type ModalTab = 'week' | 'list' | 'waiting' | 'settings';
@@ -326,6 +327,12 @@ export class PlannerModalController {
             ? () => {
                 this.close();
                 this.callbacks.onOpenSetupWizard?.();
+              }
+            : undefined,
+          onResetPlan: this.callbacks.onResetPlan
+            ? async () => {
+                await this.callbacks.onResetPlan?.();
+                this.close();
               }
             : undefined,
         }),

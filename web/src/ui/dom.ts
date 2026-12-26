@@ -1,4 +1,5 @@
 import { buildPosterUrl } from '../api/client';
+import type { DayPart } from '../core/types';
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -59,7 +60,19 @@ export const ICONS = {
   warn: () => svgIcon('M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0-13v5m0 3.5h.01', 11),
   eyeOff: () =>
     svgIcon('M17.94 17.94A10.9 10.9 0 0 1 12 20c-7 0-11-8-11-8a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22', 13),
+  morning: (size = 14) =>
+    svgIcon('M12 3v3M4.93 10.93l1.41 1.41M19.07 10.93l-1.41 1.41M3 18h18M7 18a5 5 0 0 1 10 0', size),
+  afternoon: (size = 14) =>
+    svgIcon('M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41', size),
+  evening: (size = 14) =>
+    svgIcon('M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z', size),
 };
+
+export function dayPartIcon(part: DayPart, size = 14): SVGSVGElement {
+  if (part === 'morning') return ICONS.morning(size);
+  if (part === 'afternoon') return ICONS.afternoon(size);
+  return ICONS.evening(size);
+}
 
 export function createPosterElement(
   itemId: string | null | undefined,

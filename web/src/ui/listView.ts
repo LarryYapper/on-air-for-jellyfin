@@ -1,8 +1,8 @@
 import { partitionAndSortShows } from '../core/listSort';
 import { computeShowWeeklyStats, getShowDaySlots } from '../core/matrix';
-import { DAY_PART_SHORT, formatDuration, formatShortDate, WEEKDAY_SHORT } from '../core/time';
+import { DAY_PART_LABEL, formatDuration, formatShortDate, WEEKDAY_SHORT } from '../core/time';
 import type { IsoWeekday, TrackedShowView } from '../core/types';
-import { createPosterElement, el } from './dom';
+import { createPosterElement, dayPartIcon, el } from './dom';
 
 export interface ListViewCallbacks {
   selectedSeriesId: string | null;
@@ -103,8 +103,14 @@ function renderShowRow(
     schedLine.appendChild(el('span', 'onair-list-sched-chip', hint));
   } else {
     for (const day of show.weekdays) {
-      const slots = getShowDaySlots(show, day).map((s) => DAY_PART_SHORT[s]).join('/');
-      schedLine.appendChild(el('span', 'onair-list-sched-chip', `${WEEKDAY_SHORT[day]} ${slots}`));
+      const slots = getShowDaySlots(show, day);
+      const chip = el('span', 'onair-list-sched-chip');
+      chip.title = `${WEEKDAY_SHORT[day]} · ${slots.map((s) => DAY_PART_LABEL[s]).join(', ')}`;
+      chip.appendChild(el('span', '', WEEKDAY_SHORT[day]));
+      for (const s of slots) {
+        chip.appendChild(dayPartIcon(s, 11));
+      }
+      schedLine.appendChild(chip);
     }
   }
   info.appendChild(schedLine);
