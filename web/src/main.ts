@@ -1,5 +1,6 @@
 import './styles/onair.css';
 import { isJellyfinAuthenticated, onAirApi } from './api/client';
+import type { DayPlanResponse } from './core/types';
 import { el, ICONS } from './ui/dom';
 import { HomeSectionController } from './ui/homeSection';
 import { MovieModalController } from './ui/movieModal';
@@ -29,6 +30,7 @@ class OnAirClientApp {
   private readonly plannerModal: PlannerModalController;
   private readonly movieModal: MovieModalController;
   private readonly setupWizard: SetupWizardModalController;
+  private latestDayPlan: DayPlanResponse | null = null;
   private refreshInFlight = false;
   private lastFetchAt = 0;
   private observerTimer: number | null = null;
@@ -38,6 +40,7 @@ class OnAirClientApp {
   constructor() {
     this.setupWizard = new SetupWizardModalController({
       onCompleted: (freshDayPlan) => {
+        this.latestDayPlan = freshDayPlan;
         this.lastFetchAt = Date.now();
         this.waitingNewSeasonCount = freshDayPlan.waitingNewSeasonCount;
         this.homeSection.update(freshDayPlan);
@@ -57,7 +60,7 @@ class OnAirClientApp {
         void this.movieModal.open();
       },
       onOpenSetupWizard: () => {
-        void this.setupWizard.open();
+        void this.setupWizard.open(undefined, this.latestDayPlan);
       },
     });
 
@@ -78,7 +81,7 @@ class OnAirClientApp {
         void this.movieModal.open();
       },
       onOpenSetupWizard: () => {
-        void this.setupWizard.open();
+        void this.setupWizard.open(undefined, this.latestDayPlan);
       },
       onDismissSetup: () => {
         void this.handleDismissSetup();
@@ -87,8 +90,17 @@ class OnAirClientApp {
   }
 
   public start(): void {
-    // Observe Jellyfin SPA DOM changes cleanly (resilient alongside Home Screen Sections & JF 12 React renders).
-    const observer = new MutationObserver(() => {
+    // Observe Jellyfin SPA DOM changes cleanly — ignore mutations inside On Air's own nodes to prevent self-triggering loops.
+    const isOwnNode = (node: Node | null): boolean => {
+      const elNode = node instanceof Element ? node : node?.parentElement ?? null;
+      return Boolean(
+        elNode?.closest('#onair-home-section, #onair-header-trigger-btn, dialog.onair-modal'),
+      );
+    };
+
+    const observer = new MutationObserver((mutations) => {
+      const hasExternalMutation = mutations.some((m) => !isOwnNode(m.target));
+      if (!hasExternalMutation) return;
       if (this.observerTimer !== null) return;
       this.observerTimer = window.setTimeout(() => {
         this.observerTimer = null;
@@ -146,7 +158,8 @@ class OnAirClientApp {
 
     const homeContainer = this.findHomeSectionsContainer();
     if (homeContainer) {
-      if (this.lastFetchAt === 0 || Date.now() - this.lastFetchAt > 10_000) {
+      const hasOpenModal = Boolean(document.querySelector('dialog.onair-modal[open]'));
+      if (this.lastFetchAt === 0 || (!hasOpenModal && Date.now() - this.lastFetchAt > 30_000)) {
         void this.refreshDayPlan(false);
       } else {
         this.homeSection.mountInto(homeContainer);
@@ -305,6 +318,7 @@ class OnAirClientApp {
     this.refreshInFlight = true;
     try {
       const data = await onAirApi.getDayPlan();
+      this.latestDayPlan = data;
       this.lastFetchAt = Date.now();
       this.waitingNewSeasonCount = data.waitingNewSeasonCount;
       this.homeSection.update(data);

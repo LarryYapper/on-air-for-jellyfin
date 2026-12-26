@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { TrackedShowView, WeekPlanResponse } from '../src/core/types';
+import type { DayPlanResponse, TrackedShowView, WeekPlanResponse } from '../src/core/types';
+import { HomeSectionController } from '../src/ui/homeSection';
 import { renderInspectorPanel } from '../src/ui/inspectorPanel';
 import { renderMatrixView } from '../src/ui/matrixView';
 import { renderSettingsView } from '../src/ui/settingsView';
@@ -167,5 +168,48 @@ describe('Matrix & Inspector DOM rendering', () => {
     )!;
     waitBtn.click();
     expect(onMoveToWaiting).toHaveBeenCalledWith('s1');
+  });
+
+  it('HomeSectionController.mountInto is idempotent and does not recreate setup buttons on repeated mounts', () => {
+    const onOpenSetupWizard = vi.fn();
+    const controller = new HomeSectionController({
+      onOpenTvPlanner: vi.fn(),
+      onOpenMoviePicker: vi.fn(),
+      onOpenSetupWizard,
+      onDismissSetup: vi.fn(),
+    });
+
+    const dayPlan: DayPlanResponse = {
+      activeDayPart: 'evening',
+      today: { date: '2026-12-26', isoWeekday: 6, items: [] },
+      tomorrow: { date: '2026-12-27', isoWeekday: 7, items: [] },
+      preferences: buildSamplePlan().preferences,
+      waitingNewSeasonCount: 0,
+      hasAnyTrackedContent: false,
+      needsSetup: true,
+      isAdmin: true,
+      tmdbConfigured: false,
+      detectedWatchingCount: 18,
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    try {
+      controller.update(dayPlan);
+      controller.mountInto(container);
+      const firstBtn = container.querySelector<HTMLButtonElement>('.onair-setup-start-btn');
+      expect(firstBtn).not.toBeNull();
+
+      // Repeated mountInto calls with unchanged data must preserve the exact same DOM node (no flicker/click loss!)
+      controller.mountInto(container);
+      controller.mountInto(container);
+      const afterBtn = container.querySelector<HTMLButtonElement>('.onair-setup-start-btn');
+      expect(afterBtn).toBe(firstBtn);
+
+      firstBtn!.click();
+      expect(onOpenSetupWizard).toHaveBeenCalledTimes(1);
+    } finally {
+      container.remove();
+    }
   });
 });

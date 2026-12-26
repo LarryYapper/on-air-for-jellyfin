@@ -80,14 +80,36 @@ public sealed class OnAirService
         plan.Preferences ??= new UserPreferences();
         plan.Preferences.Normalize();
 
-        var raw = _library.DiscoverOnboardingCandidates(user, plan);
+        var raw = _library.DiscoverOnboardingCandidates(user, plan, localToday);
         var trackedIds = plan.Shows.Select(s => s.SeriesId).ToHashSet();
 
-        // Enrich Continuing / active discovery shows with TMDB when configured so airing status & next air dates are crisp.
+        // Enrich ONLY Continuing discovery shows with lightweight TMDB /tv/{id} calls (skip Ended shows,
+        // skip per-season HTTP hops, and enforce a 3-second soft cap so the wizard always loads snappily).
         var tmdbIds = raw.SeriesById.Values
-            .Where(s => !string.IsNullOrWhiteSpace(s.TmdbId))
+            .Where(s =>
+                !string.IsNullOrWhiteSpace(s.TmdbId) &&
+                string.Equals(s.SeriesStatus, "Continuing", StringComparison.OrdinalIgnoreCase))
             .Select(s => s.TmdbId);
-        var tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, cancellationToken).ConfigureAwait(false);
+
+        Dictionary<string, TmdbShowInfo> tmdbMap;
+        if (_tmdb.IsConfigured)
+        {
+            using var tmdbCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            tmdbCts.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                tmdbMap = await _tmdb.GetShowsAsync(tmdbIds, tmdbCts.Token, includeSeasonEpisodes: false)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                tmdbMap = new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+            }
+        }
+        else
+        {
+            tmdbMap = new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        }
 
         var titleMode = plan.Preferences.TitleDisplay;
         var candidates = new List<OnboardingShowCandidateDto>(raw.RawShows.Count);

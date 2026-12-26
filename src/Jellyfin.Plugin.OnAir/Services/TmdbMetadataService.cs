@@ -86,7 +86,8 @@ public sealed class TmdbMetadataService
 
     public async Task<Dictionary<string, TmdbShowInfo>> GetShowsAsync(
         IEnumerable<string?> tmdbIds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeSeasonEpisodes = true)
     {
         var result = new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
         var apiKey = GetApiKey();
@@ -107,13 +108,22 @@ public sealed class TmdbMetadataService
         }
 
         // Bound concurrency politely for TMDB rate limits.
-        using var throttler = new SemaphoreSlim(4, 4);
+        var maxConcurrency = includeSeasonEpisodes ? 4 : 6;
+        using var throttler = new SemaphoreSlim(maxConcurrency, maxConcurrency);
         var tasks = distinctIds.Select(async id =>
         {
-            await throttler.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var info = await GetShowAsync(id, apiKey, cancellationToken).ConfigureAwait(false);
+                await throttler.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                var info = await GetShowAsync(id, apiKey, includeSeasonEpisodes, cancellationToken).ConfigureAwait(false);
                 if (info is not null)
                 {
                     lock (result)
@@ -135,6 +145,7 @@ public sealed class TmdbMetadataService
     private async Task<TmdbShowInfo?> GetShowAsync(
         string tmdbId,
         string apiKey,
+        bool includeSeasonEpisodes,
         CancellationToken cancellationToken)
     {
         var ttl = TimeSpan.FromHours(Math.Clamp(Plugin.Instance?.Configuration.TmdbCacheHours ?? 6, 1, 72));
@@ -142,13 +153,16 @@ public sealed class TmdbMetadataService
 
         if (_cache.TryGetValue(tmdbId, out var cached) && now - cached.FetchedAtUtc < ttl)
         {
-            return cached.Info;
+            if (!includeSeasonEpisodes || cached.HasSeasonEpisodes)
+            {
+                return cached.Info;
+            }
         }
 
         try
         {
             var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
-            client.Timeout = TimeSpan.FromSeconds(8);
+            client.Timeout = TimeSpan.FromSeconds(includeSeasonEpisodes ? 8 : 4);
 
             using var showDoc = await SendTmdbJsonAsync(client, $"/tv/{Uri.EscapeDataString(tmdbId)}", apiKey, cancellationToken)
                 .ConfigureAwait(false);
@@ -165,9 +179,10 @@ public sealed class TmdbMetadataService
 
             var episodes = new List<TmdbEpisodeInfo>();
 
-            // Also fetch the latest season's episode list so full-week airing detection works accurately.
+            // Fetch full latest season episode list only when requested (weekly grid / day plan),
+            // skipping the second HTTP hop during fast onboarding classification.
             var latestSeasonNum = nextEp?.SeasonNumber ?? lastEp?.SeasonNumber;
-            if (latestSeasonNum is > 0)
+            if (includeSeasonEpisodes && latestSeasonNum is > 0)
             {
                 using var seasonDoc = await SendTmdbJsonAsync(
                     client,
@@ -197,7 +212,7 @@ public sealed class TmdbMetadataService
                 LastEpisodeToAir: lastEp,
                 RecentAndUpcomingEpisodes: episodes);
 
-            _cache[tmdbId] = new CacheEntry(info, now);
+            _cache[tmdbId] = new CacheEntry(info, now, includeSeasonEpisodes);
             return info;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -285,5 +300,5 @@ public sealed class TmdbMetadataService
 
     private static string GetApiKey() => Plugin.Instance?.Configuration.TmdbApiKey?.Trim() ?? string.Empty;
 
-    private sealed record CacheEntry(TmdbShowInfo Info, DateTime FetchedAtUtc);
+    private sealed record CacheEntry(TmdbShowInfo Info, DateTime FetchedAtUtc, bool HasSeasonEpisodes);
 }

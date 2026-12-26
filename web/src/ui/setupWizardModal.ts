@@ -59,6 +59,9 @@ const WEEKDAY_LETTER: Record<IsoWeekday, string> = {
 export class SetupWizardModalController {
   private managedDialog: ManagedDialog | null = null;
   private discovery: OnboardingDiscoveryResponse | null = null;
+  private discoveryLoading = false;
+  private discoveryError: string | null = null;
+  private seededDetectedCount: number | null = null;
   private prefs: UserPreferences | null = null;
   private shows: OnboardingShowCandidate[] = [];
   private showsById = new Map<string, OnboardingShowCandidate>();
@@ -91,7 +94,7 @@ export class SetupWizardModalController {
     this.callbacks = callbacks;
   }
 
-  public async open(initialStep?: WizardStepId): Promise<void> {
+  public async open(initialStep?: WizardStepId, seedDayPlan?: DayPlanResponse | null): Promise<void> {
     this.tmdbInput = '';
     this.tmdbShowSecret = false;
     this.tmdbBusy = false;
@@ -103,13 +106,23 @@ export class SetupWizardModalController {
     this.fallbackSearchResults = [];
     this.saving = false;
     this.saveError = null;
+    this.discoveryError = null;
+    this.discoveryLoading = true;
+    this.seededDetectedCount = seedDayPlan?.detectedWatchingCount ?? null;
 
     this.mountDialog();
-    this.renderLoading();
 
-    try {
-      const data = await onAirApi.getOnboardingCandidates();
-      this.hydrateDiscovery(data, true);
+    if (seedDayPlan) {
+      // Open immediately (0ms wait!) using the Home DayPlan metadata while candidates load in the background.
+      const seedDiscovery: OnboardingDiscoveryResponse = {
+        isAdmin: Boolean(seedDayPlan.isAdmin),
+        tmdbConfigured: Boolean(seedDayPlan.tmdbConfigured),
+        setupCompleted: Boolean(seedDayPlan.preferences.setupCompleted),
+        preferences: seedDayPlan.preferences,
+        shows: [],
+        movies: [],
+      };
+      this.hydrateDiscovery(seedDiscovery, true);
       if (initialStep) {
         const idx = this.steps.indexOf(initialStep);
         this.stepIndex = idx >= 0 ? idx : 0;
@@ -117,8 +130,46 @@ export class SetupWizardModalController {
         this.stepIndex = 0;
       }
       this.render();
+    } else {
+      this.renderLoading();
+    }
+
+    try {
+      const data = await onAirApi.getOnboardingCandidates();
+      this.discoveryLoading = false;
+      this.hydrateDiscovery(data, !seedDayPlan);
+      if (!seedDayPlan) {
+        if (initialStep) {
+          const idx = this.steps.indexOf(initialStep);
+          this.stepIndex = idx >= 0 ? idx : 0;
+        } else {
+          this.stepIndex = 0;
+        }
+      }
+      if (this.managedDialog) {
+        const curStep = this.steps[this.stepIndex];
+        if (!seedDayPlan || curStep === 'shows' || curStep === 'review') {
+          this.render();
+        } else {
+          // Update the "Your Shows (N)" step pill in-place without disturbing focus in Step 1/2 inputs.
+          const showsIdx = this.steps.indexOf('shows');
+          const pills = this.managedDialog.element.querySelectorAll<HTMLButtonElement>('.onair-wizard-step-pill');
+          const labelSpan = showsIdx >= 0 ? pills[showsIdx]?.querySelectorAll('span')[1] : null;
+          if (labelSpan) {
+            labelSpan.textContent = `Your Shows (${this.shows.length})`;
+          }
+        }
+      }
     } catch {
-      this.renderError('Could not load your Jellyfin library for setup. Make sure you are signed in.');
+      this.discoveryLoading = false;
+      if (seedDayPlan) {
+        this.discoveryError = 'Could not scan your library automatically. You can still search shows below.';
+        if (this.managedDialog) {
+          this.render();
+        }
+      } else {
+        this.renderError('Could not load your Jellyfin library for setup. Make sure you are signed in.');
+      }
     }
   }
 
@@ -166,7 +217,7 @@ export class SetupWizardModalController {
         data.movies.filter((m) => !m.alreadyInWatchlist).slice(0, 6).map((m) => m.movieId),
       );
     } else {
-      // Refresh TMDB airing flags without discarding user's manual weekday picks.
+      // Populate freshly arrived background candidates without resetting the user's Step 1/2 prefs or manual picks.
       const defaultOffset = this.prefs.defaultAirOffsetDays ?? 0;
       for (const show of this.shows) {
         const existing = this.drafts.get(show.seriesId);
@@ -182,6 +233,12 @@ export class SetupWizardModalController {
         } else if (existing.weekdays.length === 0 && show.isAiringNow && existing.action === 'library') {
           existing.action = 'airing';
         }
+      }
+
+      if (this.selectedMovieIds.size === 0 && data.movies.length > 0) {
+        this.selectedMovieIds = new Set(
+          data.movies.filter((m) => !m.alreadyInWatchlist).slice(0, 6).map((m) => m.movieId),
+        );
       }
     }
   }
@@ -248,10 +305,14 @@ export class SetupWizardModalController {
 
     const stepper = el('nav', 'onair-wizard-stepper');
     stepper.setAttribute('aria-label', 'Setup steps');
+    const showsCountLabel = this.discoveryLoading
+      ? (this.seededDetectedCount ? `Your Shows (${this.seededDetectedCount}…)` : 'Your Shows (…) ')
+      : `Your Shows (${this.shows.length})`;
+
     const stepLabels: Record<WizardStepId, string> = {
       tmdb: 'TMDB',
       rhythm: 'Rhythm & Home',
-      shows: `Your Shows (${this.shows.length})`,
+      shows: showsCountLabel,
       review: 'Movies & Finish',
     };
 
@@ -690,6 +751,17 @@ export class SetupWizardModalController {
     );
     topRow.appendChild(titleBlock);
     wrap.appendChild(topRow);
+
+    if (this.discoveryLoading) {
+      wrap.appendChild(
+        el('div', 'onair-wizard-card onair-wizard-empty-inline', 'Loading your Continue Watching & Next Up shows…'),
+      );
+      return wrap;
+    }
+
+    if (this.discoveryError) {
+      wrap.appendChild(el('div', 'onair-wizard-status-banner is-err', this.discoveryError));
+    }
 
     if (this.shows.length === 0) {
       wrap.appendChild(this.renderEmptyShowsFallback());

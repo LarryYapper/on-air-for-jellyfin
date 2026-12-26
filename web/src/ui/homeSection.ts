@@ -17,6 +17,8 @@ export class HomeSectionController {
   private data: DayPlanResponse | null = null;
   private rootEl: HTMLElement | null = null;
   private mountedPosition: HomeSectionPosition | null = null;
+  private lastRenderedData: DayPlanResponse | null = null;
+  private lastRenderedDay: 'today' | 'tomorrow' | null = null;
   private readonly callbacks: HomeSectionCallbacks;
 
   constructor(callbacks: HomeSectionCallbacks) {
@@ -44,18 +46,29 @@ export class HomeSectionController {
 
     const desiredPos = this.data.preferences.homePosition;
     let section = homeContainer.querySelector<HTMLElement>(`#${SECTION_ID}`);
+    let needsRender = false;
     if (!section) {
       section = el('section', 'verticalSection onair-home-section');
       section.id = SECTION_ID;
       this.insertAtPosition(homeContainer, section, desiredPos);
       this.mountedPosition = desiredPos;
+      needsRender = true;
     } else if (this.mountedPosition !== desiredPos) {
       this.insertAtPosition(homeContainer, section, desiredPos);
       this.mountedPosition = desiredPos;
     }
 
     this.rootEl = section;
-    this.renderContents(section, this.data);
+    if (
+      needsRender ||
+      section.childElementCount === 0 ||
+      this.lastRenderedData !== this.data ||
+      this.lastRenderedDay !== this.selectedDay
+    ) {
+      this.renderContents(section, this.data);
+      this.lastRenderedData = this.data;
+      this.lastRenderedDay = this.selectedDay;
+    }
     return true;
   }
 
@@ -63,6 +76,8 @@ export class HomeSectionController {
     const existing = document.getElementById(SECTION_ID);
     existing?.remove();
     this.rootEl = null;
+    this.lastRenderedData = null;
+    this.lastRenderedDay = null;
   }
 
   public renderIfMounted(): void {
@@ -140,6 +155,7 @@ export class HomeSectionController {
     todayBtn.addEventListener('click', () => {
       if (this.selectedDay !== 'today') {
         this.selectedDay = 'today';
+        this.lastRenderedDay = 'today';
         this.renderContents(section, data);
       }
     });
@@ -152,6 +168,7 @@ export class HomeSectionController {
     tomorrowBtn.addEventListener('click', () => {
       if (this.selectedDay !== 'tomorrow') {
         this.selectedDay = 'tomorrow';
+        this.lastRenderedDay = 'tomorrow';
         this.renderContents(section, data);
       }
     });
@@ -160,6 +177,7 @@ export class HomeSectionController {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       this.selectedDay = this.selectedDay === 'today' ? 'tomorrow' : 'today';
+      this.lastRenderedDay = this.selectedDay;
       this.renderContents(section, data);
       const nextBtn = section.querySelector<HTMLButtonElement>(
         this.selectedDay === 'today' ? '.onair-seg-btn:first-child' : '.onair-seg-btn:last-child',
