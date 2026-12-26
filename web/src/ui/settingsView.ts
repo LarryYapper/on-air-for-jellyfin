@@ -1,7 +1,7 @@
 import { DEFAULT_DAILY_BUDGET_MINUTES } from '../core/matrix';
 import { ALL_WEEKDAYS, formatDuration, formatHour, WEEKDAY_SHORT } from '../core/time';
 import type { HomeSectionPosition, MovieEveningBehavior, TitleDisplayMode, UserPreferences } from '../core/types';
-import { el } from './dom';
+import { createNumberStepper, el, ICONS } from './dom';
 
 export interface SettingsViewCallbacks {
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
@@ -111,14 +111,8 @@ export function renderSettingsView(
       const genField = el('div', 'onair-field');
       const genLabel = el('label', 'onair-field-label', 'General daily limit (min)');
       genLabel.htmlFor = 'onair-daily-general';
-      const genInput = document.createElement('input');
-      genInput.id = 'onair-daily-general';
-      genInput.type = 'number';
-      genInput.className = 'onair-input';
-      genInput.min = '0';
-      genInput.max = '720';
-      genInput.value = String(prefs.dailyBudgets!.defaultMinutes);
 
+      const perDaySyncFns: Array<() => void> = [];
       const genHint = el(
         'span',
         'onair-field-hint',
@@ -130,24 +124,30 @@ export function renderSettingsView(
       const updatePerDayPlaceholders = () => {
         const gen = prefs.dailyBudgets!.defaultMinutes;
         genHint.textContent = gen > 0 ? `${formatDuration(gen)} per day` : 'Unlimited';
-        panel.querySelectorAll<HTMLInputElement>('.onair-perday-input').forEach((inp) => {
-          inp.placeholder = gen > 0 ? String(gen) : '∞';
-        });
+        for (const sync of perDaySyncFns) sync();
       };
 
-      genInput.addEventListener('change', () => {
-        const raw = parseInt(genInput.value, 10);
-        const clamped = Number.isNaN(raw) ? DEFAULT_DAILY_BUDGET_MINUTES : raw <= 0 ? 0 : Math.max(15, Math.min(720, raw));
-        genInput.value = String(clamped);
-        prefs.dailyBudgets!.defaultMinutes = clamped;
-        updatePerDayPlaceholders();
+      const genStepper = createNumberStepper({
+        id: 'onair-daily-general',
+        ariaLabel: 'General daily limit in minutes',
+        min: 15,
+        max: 720,
+        step: 5,
+        value: prefs.dailyBudgets!.defaultMinutes,
+        getBaseline: () => DEFAULT_DAILY_BUDGET_MINUTES,
+        allowEmpty: false,
+        allowZero: true,
+        onCommit: (val) => {
+          prefs.dailyBudgets!.defaultMinutes = val ?? DEFAULT_DAILY_BUDGET_MINUTES;
+          updatePerDayPlaceholders();
+        },
       });
 
-      genField.append(genLabel, genInput);
+      genField.append(genLabel, genStepper.root);
       generalRow.append(genField, genHint);
       dailyWrap.appendChild(generalRow);
 
-      // 7-day per-day override strip (Mon-Sun)
+      // 7-day per-day override strip (Mon-Sun) — stepping down from blank inherits & lowers general limit (e.g. 120 -> 115)!
       const perDayLabel = el('div', 'onair-field-label', 'Per-day overrides (blank inherits general limit)');
       dailyWrap.appendChild(perDayLabel);
 
@@ -155,38 +155,51 @@ export function renderSettingsView(
       for (const day of ALL_WEEKDAYS) {
         const cell = el('div', 'onair-perday-cell');
         const id = `onair-daily-day-${day}`;
+        const existingOverride = prefs.dailyBudgets!.perDayOverrides[String(day)] ?? null;
+
+        const lblRow = el('div', 'onair-perday-label-row');
         const lbl = el('label', 'onair-perday-label', WEEKDAY_SHORT[day]);
         lbl.htmlFor = id;
 
-        const inp = document.createElement('input');
-        inp.id = id;
-        inp.type = 'number';
-        inp.className = 'onair-input onair-perday-input';
-        inp.min = '15';
-        inp.max = '720';
-        inp.placeholder = prefs.dailyBudgets!.defaultMinutes > 0 ? String(prefs.dailyBudgets!.defaultMinutes) : '∞';
-        const existingOverride = prefs.dailyBudgets!.perDayOverrides[String(day)];
-        inp.value = existingOverride ? String(existingOverride) : '';
-        inp.setAttribute('aria-label', `${WEEKDAY_SHORT[day]} daily limit override in minutes`);
+        const resetBtn = el('button', 'onair-perday-reset');
+        resetBtn.type = 'button';
+        resetBtn.title = `Reset ${WEEKDAY_SHORT[day]} to inherit general limit`;
+        resetBtn.setAttribute('aria-label', `Reset ${WEEKDAY_SHORT[day]} override`);
+        resetBtn.appendChild(ICONS.reset(10));
+        resetBtn.hidden = existingOverride === null;
 
-        inp.addEventListener('change', () => {
-          const trimmed = inp.value.trim();
-          if (trimmed === '') {
-            delete prefs.dailyBudgets!.perDayOverrides[String(day)];
-            return;
-          }
-          const raw = parseInt(trimmed, 10);
-          if (Number.isNaN(raw) || raw <= 0) {
-            inp.value = '';
-            delete prefs.dailyBudgets!.perDayOverrides[String(day)];
-          } else {
-            const clamped = Math.max(15, Math.min(720, raw));
-            inp.value = String(clamped);
-            prefs.dailyBudgets!.perDayOverrides[String(day)] = clamped;
-          }
+        const stepper = createNumberStepper({
+          id,
+          ariaLabel: `${WEEKDAY_SHORT[day]} daily limit override in minutes`,
+          min: 15,
+          max: 720,
+          step: 5,
+          value: existingOverride,
+          getBaseline: () => prefs.dailyBudgets!.defaultMinutes || DEFAULT_DAILY_BUDGET_MINUTES,
+          allowEmpty: true,
+          compact: true,
+          className: 'onair-perday-stepper',
+          onCommit: (next) => {
+            if (next === null || next <= 0) {
+              delete prefs.dailyBudgets!.perDayOverrides[String(day)];
+              resetBtn.hidden = true;
+            } else {
+              prefs.dailyBudgets!.perDayOverrides[String(day)] = next;
+              resetBtn.hidden = false;
+            }
+          },
         });
 
-        cell.append(lbl, inp);
+        resetBtn.addEventListener('click', () => {
+          delete prefs.dailyBudgets!.perDayOverrides[String(day)];
+          stepper.input.value = '';
+          stepper.syncPlaceholder();
+          resetBtn.hidden = true;
+        });
+
+        perDaySyncFns.push(stepper.syncPlaceholder);
+        lblRow.append(lbl, resetBtn);
+        cell.append(lblRow, stepper.root);
         perDayGrid.appendChild(cell);
       }
       dailyWrap.appendChild(perDayGrid);
@@ -455,19 +468,20 @@ function numberField(
   const field = el('div', 'onair-field');
   const lbl = el('label', 'onair-field-label', label);
   lbl.htmlFor = id;
-  const input = document.createElement('input');
-  input.id = id;
-  input.type = 'number';
-  input.className = 'onair-input';
-  input.min = String(min);
-  input.max = String(max);
-  input.value = String(value);
-  input.addEventListener('change', () => {
-    const parsed = Math.max(min, Math.min(max, parseInt(input.value, 10) || value));
-    input.value = String(parsed);
-    onChange(parsed);
+  const stepper = createNumberStepper({
+    id,
+    ariaLabel: label,
+    min,
+    max,
+    step: 5,
+    value,
+    getBaseline: () => value,
+    allowEmpty: false,
+    onCommit: (val) => {
+      if (val !== null) onChange(val);
+    },
   });
-  field.append(lbl, input);
+  field.append(lbl, stepper.root);
   return field;
 }
 

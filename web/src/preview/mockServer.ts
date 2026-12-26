@@ -566,10 +566,13 @@ function buildWeekPlan(): WeekPlanResponse {
         defaultRuntimeMinutes: meta.runtime,
         runtimeOverrideMinutes: s.runtimeOverrideMinutes,
         effectiveRuntimeMinutes: effRuntime,
+        isEnded: meta.status === 'Ended',
+        seriesStatus: meta.status,
         isHiatus: false,
         nextAirDate: meta.waitingNextDate ?? null,
         hasNewSeasonAvailable: Boolean(meta.waitingNewSeasonCode),
         newEpisodeCode: meta.waitingNewSeasonCode ?? null,
+        waitingReason: meta.id.endsWith('08') ? 'Finished Season 1' : null,
         addedAtUtc: s.addedAtUtc,
       });
       continue;
@@ -641,6 +644,8 @@ function buildWeekPlan(): WeekPlanResponse {
       defaultRuntimeMinutes: meta.runtime,
       runtimeOverrideMinutes: s.runtimeOverrideMinutes,
       effectiveRuntimeMinutes: effRuntime,
+      isEnded: meta.status === 'Ended',
+      seriesStatus: meta.status,
       isHiatus,
       nextAirDate: meta.hiatusNextDate ?? null,
       hasNewSeasonAvailable: false,
@@ -693,6 +698,27 @@ function buildWeekPlan(): WeekPlanResponse {
     };
   });
 
+  const trackedIds = new Set(state.shows.map((s) => s.seriesId));
+  const unassignedWatchingShows = SERIES_CATALOG
+    .filter((m) => !trackedIds.has(m.id))
+    .slice(0, 4)
+    .map((m, idx) => ({
+      seriesId: m.id,
+      title: titleFor(m),
+      name: m.name,
+      originalTitle: m.originalTitle,
+      productionYear: m.year,
+      defaultRuntimeMinutes: m.runtime,
+      imageTag: 'mock',
+      seriesStatus: m.status,
+      isEnded: m.status === 'Ended',
+      source: (idx === 0 ? 'continueWatching' : 'nextUp') as 'continueWatching' | 'nextUp',
+      nextEpisodeCode: m.episodes[0]
+        ? `S${String(m.episodes[0].season).padStart(2, '0')}E${String(m.episodes[0].episode).padStart(2, '0')}`
+        : null,
+      resumePercent: idx === 0 ? 46 : null,
+    }));
+
   return {
     localDate: todayStr,
     weekStartDate: weekStartStr,
@@ -702,6 +728,7 @@ function buildWeekPlan(): WeekPlanResponse {
     daySummaries,
     activeShows,
     waitingShows,
+    unassignedWatchingShows,
     hasWaitingNewSeason: waitingShows.some((w) => w.hasNewSeasonAvailable),
     preferences: state.preferences,
     tmdbConfigured: true,
@@ -917,6 +944,7 @@ function buildOnboardingDiscovery(): OnboardingDiscoveryResponse {
       nextEpisodeCode: 'S01E04',
       nextEpisodeName: 'For the Children',
       isContinuing: false,
+      isEnded: true,
       isAiringNow: false,
       suggestedAction: 'library',
       alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111102'),
@@ -932,6 +960,7 @@ function buildOnboardingDiscovery(): OnboardingDiscoveryResponse {
       nextEpisodeCode: 'S01E07',
       nextEpisodeName: 'Announcement',
       isContinuing: false,
+      isEnded: true,
       isAiringNow: false,
       suggestedAction: 'library',
       alreadyTracked: trackedIds.has('11111111-1111-1111-1111-111111111103'),
@@ -1214,6 +1243,7 @@ export function installMockJellyfinEnvironment(): void {
           defaultRuntimeMinutes: s.runtime,
           imageTag: 'mock',
           seriesStatus: s.status,
+          isEnded: s.status === 'Ended',
           isTracked: Boolean(tracked),
           trackedStatus: tracked?.status ?? null,
         };

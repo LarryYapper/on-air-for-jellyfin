@@ -342,6 +342,16 @@ class OnAirClientApp {
       if (homeContainer) {
         this.homeSection.mountInto(homeContainer);
       }
+
+      // Warm the Week Planner cache quietly while idle so opening TV Plan is 0ms instant!
+      if (!data.needsSetup && !onAirApi.peekWeekPlan()) {
+        const scheduleIdle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 900));
+        scheduleIdle(() => {
+          if (isJellyfinAuthenticated() && !onAirApi.peekWeekPlan()) {
+            void onAirApi.getWeekPlan().catch(() => {});
+          }
+        });
+      }
     } catch (err) {
       console.warn('[On Air] Failed to load Watch Plan:', err);
     } finally {

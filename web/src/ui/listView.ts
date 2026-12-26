@@ -91,6 +91,10 @@ function renderShowRow(
     titleLine.appendChild(el('span', 'onair-tag is-library', 'Library'));
   }
 
+  if (show.isEnded) {
+    titleLine.appendChild(el('span', 'onair-tag is-ended', 'Ended'));
+  }
+
   info.appendChild(titleLine);
 
   // Schedule summary chips
@@ -99,8 +103,10 @@ function renderShowRow(
     const offsetStr = show.airOffsetDays > 0 ? ` (+${show.airOffsetDays}d)` : '';
     const hint = show.isHiatus && show.nextAirDate
       ? `Next air: ${formatShortDate(show.nextAirDate)}`
-      : `Immediate${offsetStr} · ${show.preferredTimeOfDay}`;
+      : `On air day${offsetStr} · ${DAY_PART_LABEL[show.preferredTimeOfDay]}`;
     schedLine.appendChild(el('span', 'onair-list-sched-chip', hint));
+  } else if (show.weekdays.length === 0) {
+    schedLine.appendChild(el('span', 'onair-list-sched-chip is-unassigned', 'Unassigned — drag onto Week grid or click to pick days'));
   } else {
     for (const day of show.weekdays) {
       const slots = getShowDaySlots(show, day);

@@ -1,7 +1,7 @@
 import { openJellyfinItem, playJellyfinItem } from '../api/client';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
 import type { DayPlanItem, DayPlanResponse, HomeSectionPosition } from '../core/types';
-import { createPosterElement, el, ICONS } from './dom';
+import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 export interface HomeSectionCallbacks {
   onOpenTvPlanner: () => void;
@@ -227,9 +227,11 @@ export class HomeSectionController {
 
     // Poster row
     const scroller = el('div', 'onair-home-scroller');
-    for (const item of activeSchedule.items) {
-      scroller.appendChild(this.renderCard(item, data.activeDayPart, this.selectedDay === 'today'));
-    }
+    activeSchedule.items.forEach((item, idx) => {
+      scroller.appendChild(
+        this.renderCard(item, data.activeDayPart, this.selectedDay === 'today', idx < 4),
+      );
+    });
     section.appendChild(scroller);
   }
 
@@ -302,6 +304,7 @@ export class HomeSectionController {
     item: DayPlanItem,
     activeDayPart: string,
     isTodayView: boolean,
+    isAboveFold = false,
   ): HTMLElement {
     const card = el('article', 'onair-home-card');
     if (item.isCompleted) card.classList.add('is-completed');
@@ -330,18 +333,23 @@ export class HomeSectionController {
       item.title,
       'onair-home-poster-img',
       300,
+      isAboveFold ? 'high' : 'auto',
     );
     posterWrap.appendChild(poster);
 
-    // Subtle top-left badge: Morning / Afternoon / Evening or Movie
-    const badgeLabel = item.kind === 'movie'
-      ? (isTodayView ? 'Tonight' : 'Movie')
-      : DAY_PART_LABEL[item.dayPart];
-    const badge = el('span', `onair-slot-badge onair-slot-${item.kind === 'movie' ? 'movie' : item.dayPart}`, badgeLabel);
+    // Visual time-of-day atmospheric emblem (Sunrise / Sun / Crescent Moon / Cinema Film — no uppercase text pill)
+    const slotKey = item.kind === 'movie' ? 'movie' : item.dayPart;
+    const emblemLabel = item.kind === 'movie'
+      ? (isTodayView ? "Tonight's movie" : "Tomorrow's movie")
+      : `${DAY_PART_LABEL[item.dayPart]}${isCurrentWindow ? ' · Now' : ''}`;
+    const emblem = el('span', `onair-slot-emblem onair-slot-${slotKey}`);
+    emblem.title = emblemLabel;
+    emblem.setAttribute('aria-label', emblemLabel);
     if (isCurrentWindow) {
-      badge.classList.add('is-now');
+      emblem.classList.add('is-now');
     }
-    posterWrap.appendChild(badge);
+    emblem.appendChild(item.kind === 'movie' ? ICONS.film(13) : dayPartIcon(item.dayPart, 13));
+    posterWrap.appendChild(emblem);
 
     // Airing accent dot or Completed check badge (top-right)
     if (item.isCompleted) {

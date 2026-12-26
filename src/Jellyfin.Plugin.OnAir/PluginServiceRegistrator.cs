@@ -49,5 +49,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<OnAirService>();
         serviceCollection.AddSingleton<WebInjectionService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<WebInjectionService>());
+        serviceCollection.AddHostedService<WatchProgressMonitorService>();
     }
 }

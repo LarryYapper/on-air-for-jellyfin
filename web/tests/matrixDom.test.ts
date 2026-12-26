@@ -154,10 +154,12 @@ describe('Matrix & Inspector DOM rendering', () => {
       onRemoveShow: vi.fn(),
     });
 
-    const dayRows = inspector.querySelectorAll('.onair-inspector-day-row');
-    expect(dayRows).toHaveLength(2); // Mon & Sat shown simultaneously
-    expect(dayRows[0].classList.contains('is-highlighted')).toBe(false);
-    expect(dayRows[1].classList.contains('is-highlighted')).toBe(true); // Sat highlighted!
+    const allRows = inspector.querySelectorAll('.onair-unified-day-row');
+    expect(allRows).toHaveLength(7); // Unified Mon–Sun rows (no duplicate weekdays!)
+    const activeRows = inspector.querySelectorAll('.onair-unified-day-row.is-active');
+    expect(activeRows).toHaveLength(2); // Mon & Sat active simultaneously
+    expect(activeRows[0].classList.contains('is-highlighted')).toBe(false);
+    expect(activeRows[1].classList.contains('is-highlighted')).toBe(true); // Sat highlighted!
 
     // Draggable poster has '+' duplicate badge
     expect(inspector.querySelector('.onair-inspector-poster-wrap')?.getAttribute('draggable')).toBe('true');

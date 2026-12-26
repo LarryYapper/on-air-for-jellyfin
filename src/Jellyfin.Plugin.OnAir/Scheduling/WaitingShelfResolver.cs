@@ -137,11 +137,14 @@ public static class WaitingShelfResolver
                 DefaultRuntimeMinutes = series.DefaultEpisodeRuntimeMinutes,
                 RuntimeOverrideMinutes = show.RuntimeOverrideMinutes,
                 EffectiveRuntimeMinutes = effectiveRuntime,
+                IsEnded = SeriesStatusHelper.IsEnded(series.SeriesStatus, tmdbInfo?.Status),
+                SeriesStatus = series.SeriesStatus,
                 IsHiatus = false,
                 NextAirDate = nextAirDate?.ToString("yyyy-MM-dd"),
                 NextEpisodeCode = nextEpisodeCode,
                 HasNewSeasonAvailable = hasNewSeason,
                 NewEpisodeCode = newEpisodeCode,
+                WaitingReason = show.WaitingReason,
                 AddedAtUtc = show.AddedAtUtc,
                 WaitingSinceUtc = show.WaitingSinceUtc
             });

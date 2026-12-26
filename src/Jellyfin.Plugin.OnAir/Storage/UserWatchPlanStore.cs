@@ -26,6 +26,9 @@ public sealed class UserWatchPlanStore
     private readonly Func<UserPreferences> _defaultPreferencesFactory;
     private readonly ILogger<UserWatchPlanStore>? _logger;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
+    private readonly ConcurrentDictionary<Guid, CachedPlanEntry> _memoryCache = new();
+
+    private sealed record CachedPlanEntry(string SerializedJson, DateTime FileLastWriteUtc, bool FileExisted);
 
     public UserWatchPlanStore(
         string dataRootDirectory,
@@ -78,16 +81,29 @@ public sealed class UserWatchPlanStore
     private async Task<WatchPlanData> ReadUnlockedAsync(Guid userId, CancellationToken cancellationToken)
     {
         var path = GetUserFilePath(userId);
-        if (!File.Exists(path))
+        var exists = File.Exists(path);
+        if (!exists)
         {
+            _memoryCache.TryRemove(userId, out _);
             return CreateDefaultPlan();
+        }
+
+        var lastWriteUtc = File.GetLastWriteTimeUtc(path);
+        if (_memoryCache.TryGetValue(userId, out var cached) &&
+            cached.FileExisted &&
+            cached.FileLastWriteUtc == lastWriteUtc)
+        {
+            var cloned = JsonSerializer.Deserialize<WatchPlanData>(cached.SerializedJson, SerializerOptions);
+            if (cloned is not null)
+            {
+                return cloned;
+            }
         }
 
         try
         {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-            var parsed = await JsonSerializer.DeserializeAsync<WatchPlanData>(stream, SerializerOptions, cancellationToken)
-                .ConfigureAwait(false);
+            var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            var parsed = JsonSerializer.Deserialize<WatchPlanData>(json, SerializerOptions);
 
             if (parsed is null)
             {
@@ -95,11 +111,14 @@ public sealed class UserWatchPlanStore
             }
 
             NormalizePlan(parsed);
+            var normalizedJson = JsonSerializer.Serialize(parsed, SerializerOptions);
+            _memoryCache[userId] = new CachedPlanEntry(normalizedJson, lastWriteUtc, FileExisted: true);
             return parsed;
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {
             _logger?.LogWarning(ex, "On Air: Failed to read user watch plan at {Path}; backing up corrupt file and resetting.", path);
+            _memoryCache.TryRemove(userId, out _);
             TryBackupCorruptFile(path);
             return CreateDefaultPlan();
         }
@@ -113,13 +132,12 @@ public sealed class UserWatchPlanStore
 
         try
         {
-            await using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
-            {
-                await JsonSerializer.SerializeAsync(stream, data, SerializerOptions, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
+            var json = JsonSerializer.Serialize(data, SerializerOptions);
+            await File.WriteAllTextAsync(tmpPath, json, cancellationToken).ConfigureAwait(false);
             File.Move(tmpPath, path, overwrite: true);
+
+            var lastWriteUtc = File.GetLastWriteTimeUtc(path);
+            _memoryCache[userId] = new CachedPlanEntry(json, lastWriteUtc, FileExisted: true);
         }
         catch
         {

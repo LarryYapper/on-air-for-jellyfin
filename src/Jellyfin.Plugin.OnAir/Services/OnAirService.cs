@@ -43,17 +43,20 @@ public sealed class OnAirService
             .Select(m => m.MovieId);
         var movieMap = _library.GetMovieSnapshots(user, movieIds);
 
-        // Fetch TMDB metadata only for Airing or Waiting shows with a bounded 3.5s soft timeout
-        // so Home screen & onboarding saves never stall on slow external network requests.
+        // Stale-while-revalidate TMDB metadata: 0ms when warm in cache, max 450ms soft-wait on cold start,
+        // while background refreshes always complete and populate the cache.
         var tmdbIds = plan.Shows
-            .Where(s => s.Mode == ShowMode.Airing || s.Status == ShowStatus.Waiting)
             .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
             .ToList();
         var tmdbMap = await FetchTmdbBoundedAsync(
             tmdbIds,
-            TimeSpan.FromSeconds(3.5),
+            TimeSpan.FromMilliseconds(450),
             includeSeasonEpisodes: true,
             cancellationToken).ConfigureAwait(false);
+
+        // Auto-move active non-ended shows that finished the last episode of the last published season to Waiting.
+        plan = await ReconcileAutoWaitingAsync(user, plan, seriesMap, tmdbMap, localToday, cancellationToken)
+            .ConfigureAwait(false);
 
         var dto = DayPlanResolver.Resolve(
             plan,
@@ -177,6 +180,22 @@ public sealed class OnAirService
         int tzOffsetMinutes,
         CancellationToken cancellationToken = default)
     {
+        // Resolve ended status upfront for any requested Airing selections so ended shows never enter Airing mode.
+        var airingSelectionIds = (request.Shows ?? new List<OnboardingShowSelectionDto>())
+            .Where(s => s.SeriesId != Guid.Empty &&
+                        string.Equals((s.Action ?? string.Empty).Trim(), "airing", StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.SeriesId)
+            .Distinct()
+            .ToList();
+        var endedSeriesIds = new HashSet<Guid>();
+        foreach (var sid in airingSelectionIds)
+        {
+            if (_library.IsSeriesEnded(user, sid))
+            {
+                endedSeriesIds.Add(sid);
+            }
+        }
+
         await _store.UpdateAsync(user.Id, plan =>
         {
             if (request.Preferences is not null)
@@ -224,15 +243,22 @@ public sealed class OnAirService
                 {
                     existing.Status = ShowStatus.Waiting;
                     existing.WaitingSinceUtc ??= DateTime.UtcNow;
-                    existing.Mode = ShowMode.Airing;
+                    existing.WaitingReason = null;
+                    existing.AutoWaitingSuppressedAtPlayedCount = null;
+                    existing.Mode = endedSeriesIds.Contains(sel.SeriesId) ? ShowMode.Library : ShowMode.Airing;
                     existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
                     existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
                     continue;
                 }
 
+                var effectiveMode = action == "airing" && !endedSeriesIds.Contains(sel.SeriesId)
+                    ? ShowMode.Airing
+                    : ShowMode.Library;
+
                 existing.Status = ShowStatus.Active;
                 existing.WaitingSinceUtc = null;
-                existing.Mode = action == "airing" ? ShowMode.Airing : ShowMode.Library;
+                existing.WaitingReason = null;
+                existing.Mode = effectiveMode;
                 existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
                 existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
                 existing.Weekdays = sel.Weekdays?.ToList() ?? new List<int>();
@@ -259,7 +285,7 @@ public sealed class OnAirService
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        // Return immediately using cached TMDB data (1.5s max cap) so "Finish & Show on Home" never hangs!
+        // Return immediately using cached TMDB data (0ms wait + background warmup) so "Finish & Show on Home" is instant!
         var savedPlan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
         var seriesMap = _library.GetSeriesSnapshots(user, savedPlan.Shows.Select(s => s.SeriesId));
         var relevantDates = new HashSet<DateOnly> { localToday, localToday.AddDays(1) };
@@ -273,8 +299,8 @@ public sealed class OnAirService
             .ToList();
         var tmdbMap = await FetchTmdbBoundedAsync(
             tmdbIds,
-            TimeSpan.FromSeconds(1.5),
-            includeSeasonEpisodes: false,
+            TimeSpan.Zero,
+            includeSeasonEpisodes: true,
             cancellationToken).ConfigureAwait(false);
 
         var dto = DayPlanResolver.Resolve(
@@ -292,27 +318,114 @@ public sealed class OnAirService
         return dto;
     }
 
-    private async Task<Dictionary<string, TmdbShowInfo>> FetchTmdbBoundedAsync(
+    private Task<Dictionary<string, TmdbShowInfo>> FetchTmdbBoundedAsync(
         IReadOnlyCollection<string?> tmdbIds,
         TimeSpan maxWait,
         bool includeSeasonEpisodes,
         CancellationToken cancellationToken)
     {
-        if (!_tmdb.IsConfigured || tmdbIds.Count == 0)
+        return _tmdb.GetShowsFastAsync(tmdbIds, maxWait, includeSeasonEpisodes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Evaluates active non-ended shows and automatically parks any show where the user has finished
+    /// the last episode of the last published season into Waiting (preserving its saved schedule).
+    /// </summary>
+    private async Task<WatchPlanData> ReconcileAutoWaitingAsync(
+        JellyfinUser user,
+        WatchPlanData plan,
+        IReadOnlyDictionary<Guid, SeriesSnapshot> seriesMap,
+        IReadOnlyDictionary<string, TmdbShowInfo> tmdbMap,
+        DateOnly localToday,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<Guid, string?>? toPark = null;
+
+        foreach (var show in plan.Shows)
         {
-            return new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+            if (show.Status != ShowStatus.Active || !seriesMap.TryGetValue(show.SeriesId, out var series))
+            {
+                continue;
+            }
+
+            TmdbShowInfo? tmdbInfo = null;
+            if (!string.IsNullOrWhiteSpace(series.TmdbId))
+            {
+                tmdbMap.TryGetValue(series.TmdbId, out tmdbInfo);
+            }
+
+            var decision = AutoWaitingEvaluator.Evaluate(show, series, tmdbInfo, localToday);
+            if (decision.ShouldMoveToWaiting)
+            {
+                toPark ??= new Dictionary<Guid, string?>();
+                toPark[show.SeriesId] = decision.Reason;
+            }
         }
 
-        using var tmdbCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        tmdbCts.CancelAfter(maxWait);
-        try
+        if (toPark is null || toPark.Count == 0)
         {
-            return await _tmdb.GetShowsAsync(tmdbIds, tmdbCts.Token, includeSeasonEpisodes).ConfigureAwait(false);
+            return plan;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+
+        return await _store.UpdateAsync(user.Id, data =>
         {
-            return _tmdb.GetCachedShows(tmdbIds);
+            foreach (var (seriesId, reason) in toPark)
+            {
+                var target = data.Shows.FirstOrDefault(s => s.SeriesId == seriesId && s.Status == ShowStatus.Active);
+                if (target is null)
+                {
+                    continue;
+                }
+
+                target.Status = ShowStatus.Waiting;
+                target.WaitingSinceUtc = DateTime.UtcNow;
+                target.WaitingReason = reason;
+                target.AutoWaitingSuppressedAtPlayedCount = null;
+            }
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Real-time hook triggered when a user finishes watching an episode in Jellyfin.
+    /// Moves that tracked series to Waiting if the user just finished the last published episode of a non-ended show.
+    /// </summary>
+    public async Task EvaluateAutoWaitingForSeriesAsync(
+        Guid userId,
+        Guid seriesId,
+        CancellationToken cancellationToken = default)
+    {
+        if (userId == Guid.Empty || seriesId == Guid.Empty)
+        {
+            return;
         }
+
+        var user = _library.GetUser(userId);
+        if (user is null)
+        {
+            return;
+        }
+
+        var plan = await _store.GetAsync(userId, cancellationToken).ConfigureAwait(false);
+        var tracked = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId && s.Status == ShowStatus.Active);
+        if (tracked is null)
+        {
+            return;
+        }
+
+        var seriesMap = _library.GetSeriesSnapshots(user, [seriesId]);
+        if (!seriesMap.TryGetValue(seriesId, out var series))
+        {
+            return;
+        }
+
+        var tmdbMap = string.IsNullOrWhiteSpace(series.TmdbId)
+            ? new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal)
+            : await FetchTmdbBoundedAsync([series.TmdbId], TimeSpan.FromSeconds(1.5), includeSeasonEpisodes: true, cancellationToken)
+                .ConfigureAwait(false);
+
+        var localToday = DateOnly.FromDateTime(DateTime.UtcNow);
+        await ReconcileAutoWaitingAsync(user, plan, seriesMap, tmdbMap, localToday, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task DismissOnboardingAsync(
@@ -399,10 +512,20 @@ public sealed class OnAirService
         };
     }
 
-    public async Task<WeekPlanResponseDto> GetWeekPlanAsync(
+    public Task<WeekPlanResponseDto> GetWeekPlanAsync(
         JellyfinUser user,
         DateOnly localToday,
         CancellationToken cancellationToken = default)
+    {
+        return BuildWeekPlanAsync(user, localToday, TimeSpan.FromMilliseconds(450), reconcileAutoWaiting: true, cancellationToken);
+    }
+
+    private async Task<WeekPlanResponseDto> BuildWeekPlanAsync(
+        JellyfinUser user,
+        DateOnly localToday,
+        TimeSpan tmdbMaxWait,
+        bool reconcileAutoWaiting,
+        CancellationToken cancellationToken)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
         var seriesMap = _library.GetSeriesSnapshots(user, plan.Shows.Select(s => s.SeriesId));
@@ -415,22 +538,30 @@ public sealed class OnAirService
         var movieMap = _library.GetMovieSnapshots(user, weekMovieIds);
 
         var tmdbIds = plan.Shows
-            .Where(s => s.Mode == ShowMode.Airing || s.Status == ShowStatus.Waiting)
             .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
             .ToList();
         var tmdbMap = await FetchTmdbBoundedAsync(
             tmdbIds,
-            TimeSpan.FromSeconds(4.5),
+            tmdbMaxWait,
             includeSeasonEpisodes: true,
             cancellationToken).ConfigureAwait(false);
 
-        return WeekGridResolver.Resolve(
+        if (reconcileAutoWaiting)
+        {
+            plan = await ReconcileAutoWaitingAsync(user, plan, seriesMap, tmdbMap, localToday, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var response = WeekGridResolver.Resolve(
             plan,
             seriesMap,
             tmdbMap,
             localToday,
             _tmdb.IsConfigured,
             movieMap);
+
+        response.UnassignedWatchingShows = _library.GetUnassignedWatchingShows(user, plan);
+        return response;
     }
 
     public async Task<WeekPlanResponseDto> UpsertShowAsync(
@@ -440,6 +571,17 @@ public sealed class OnAirService
         DateOnly localToday,
         CancellationToken cancellationToken = default)
     {
+        // Enforce server-side rule: ended shows cannot be switched to Airing mode.
+        var effectiveMode = request.Mode;
+        if (effectiveMode == ShowMode.Airing && _library.IsSeriesEnded(user, seriesId))
+        {
+            effectiveMode = ShowMode.Library;
+        }
+
+        var snapshotsForRestore = request.Status == ShowStatus.Active
+            ? _library.GetSeriesSnapshots(user, [seriesId])
+            : null;
+
         await _store.UpdateAsync(user.Id, plan =>
         {
             var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
@@ -454,7 +596,7 @@ public sealed class OnAirService
             }
 
             var wasWaiting = existing.Status == ShowStatus.Waiting;
-            existing.Mode = request.Mode;
+            existing.Mode = effectiveMode;
             existing.Status = request.Status;
             existing.Weekdays = request.Weekdays?.ToList() ?? new List<int>();
             existing.WeekdayTimeSlots = request.WeekdayTimeSlots is not null
@@ -467,14 +609,23 @@ public sealed class OnAirService
             if (existing.Status == ShowStatus.Waiting && !wasWaiting)
             {
                 existing.WaitingSinceUtc = DateTime.UtcNow;
+                existing.WaitingReason = null;
+                existing.AutoWaitingSuppressedAtPlayedCount = null;
             }
             else if (existing.Status == ShowStatus.Active)
             {
                 existing.WaitingSinceUtc = null;
+                existing.WaitingReason = null;
+                if (wasWaiting && snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr))
+                {
+                    existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(sr);
+                }
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        return await GetWeekPlanAsync(user, localToday, cancellationToken).ConfigureAwait(false);
+        // Mutations return immediately from cache (0ms TMDB wait) for snappy responsiveness!
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<WeekPlanResponseDto> UpdateShowStatusAsync(
@@ -484,6 +635,10 @@ public sealed class OnAirService
         DateOnly localToday,
         CancellationToken cancellationToken = default)
     {
+        var snapshotsForRestore = status == ShowStatus.Active
+            ? _library.GetSeriesSnapshots(user, [seriesId])
+            : null;
+
         await _store.UpdateAsync(user.Id, plan =>
         {
             var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
@@ -495,11 +650,26 @@ public sealed class OnAirService
             if (existing.Status != status)
             {
                 existing.Status = status;
-                existing.WaitingSinceUtc = status == ShowStatus.Waiting ? DateTime.UtcNow : null;
+                if (status == ShowStatus.Waiting)
+                {
+                    existing.WaitingSinceUtc = DateTime.UtcNow;
+                    existing.WaitingReason = null;
+                    existing.AutoWaitingSuppressedAtPlayedCount = null;
+                }
+                else
+                {
+                    existing.WaitingSinceUtc = null;
+                    existing.WaitingReason = null;
+                    if (snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr))
+                    {
+                        existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(sr);
+                    }
+                }
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        return await GetWeekPlanAsync(user, localToday, cancellationToken).ConfigureAwait(false);
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<WeekPlanResponseDto> DeleteShowAsync(
@@ -513,7 +683,8 @@ public sealed class OnAirService
             plan.Shows.RemoveAll(s => s.SeriesId == seriesId);
         }, cancellationToken).ConfigureAwait(false);
 
-        return await GetWeekPlanAsync(user, localToday, cancellationToken).ConfigureAwait(false);
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<List<LibraryShowSearchItemDto>> SearchShowsAsync(

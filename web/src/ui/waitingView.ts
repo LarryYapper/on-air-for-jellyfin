@@ -54,12 +54,15 @@ export function renderWaitingView(
     } else {
       topLine.appendChild(el('span', 'onair-waiting-muted-pill', 'Waiting for new episodes'));
     }
+    if (show.waitingReason) {
+      topLine.appendChild(el('span', 'onair-waiting-reason-pill', show.waitingReason));
+    }
     body.appendChild(topLine);
 
     // Preserved cadence preview
     const savedLine = el('div', 'onair-waiting-saved');
     if (show.mode === 'airing' && show.weekdays.length === 0) {
-      savedLine.textContent = `Saved cadence: Airing (Immediate${show.airOffsetDays > 0 ? ` +${show.airOffsetDays}d` : ''} · ${show.preferredTimeOfDay})`;
+      savedLine.textContent = `Saved cadence: Airing (On air day${show.airOffsetDays > 0 ? ` +${show.airOffsetDays}d` : ''} · ${show.preferredTimeOfDay})`;
     } else if (show.weekdays.length > 0) {
       const slotsDesc = show.weekdays
         .map((d) => `${WEEKDAY_SHORT[d]} ${getShowDaySlots(show, d).map((p) => DAY_PART_SHORT[p]).join('/')}`)

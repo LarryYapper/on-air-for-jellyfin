@@ -187,9 +187,12 @@ public static class WeekGridResolver
                 DefaultRuntimeMinutes = series.DefaultEpisodeRuntimeMinutes,
                 RuntimeOverrideMinutes = show.RuntimeOverrideMinutes,
                 EffectiveRuntimeMinutes = effectiveRuntime,
+                IsEnded = SeriesStatusHelper.IsEnded(series.SeriesStatus, tmdbInfo?.Status),
+                SeriesStatus = series.SeriesStatus,
                 IsHiatus = isHiatus,
                 NextAirDate = nextAirDate?.ToString("yyyy-MM-dd"),
                 NextEpisodeCode = nextEpisodeCode,
+                WaitingReason = show.WaitingReason,
                 AddedAtUtc = show.AddedAtUtc,
                 WaitingSinceUtc = show.WaitingSinceUtc
             });

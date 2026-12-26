@@ -34,7 +34,7 @@ import type {
   UserPreferences,
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
-import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
+import { createClearableSearchBar, createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 export interface SetupWizardCallbacks {
   onCompleted: (freshDayPlan: DayPlanResponse) => void;
@@ -916,7 +916,8 @@ export class SetupWizardModalController {
     );
     titleGroup.appendChild(badges);
 
-    // 4-way mode selector
+    // 4-way mode selector (Airing disabled when series has ended)
+    const isEnded = Boolean(show.isEnded);
     const modeSeg = el('div', 'onair-wizard-mode-seg');
     const modes: Array<{ id: OnboardingShowAction; label: string }> = [
       { id: 'library', label: 'Library' },
@@ -927,9 +928,15 @@ export class SetupWizardModalController {
     for (const m of modes) {
       const btn = el('button', 'onair-wizard-mode-btn', m.label);
       btn.type = 'button';
+      const disabled = m.id === 'airing' && isEnded;
+      btn.disabled = disabled;
+      if (disabled) {
+        btn.title = 'This show has ended and cannot use Airing mode';
+      }
       btn.classList.toggle('is-active', draft.action === m.id);
       btn.setAttribute('aria-pressed', String(draft.action === m.id));
       btn.addEventListener('click', () => {
+        if (disabled) return;
         draft.action = m.id;
         this.autoSpreadFeedback = null;
         this.render();
@@ -976,11 +983,12 @@ export class SetupWizardModalController {
       }
     } else if (draft.action === 'airing') {
       const autoLabel = show.detectedAirWeekday
-        ? `Auto · ${WEEKDAY_SHORT[shiftWeekday(show.detectedAirWeekday, draft.airOffsetDays)]} (+${draft.airOffsetDays}d)`
-        : `Auto on air day (+${draft.airOffsetDays}d)`;
+        ? `On air day · ${WEEKDAY_SHORT[shiftWeekday(show.detectedAirWeekday, draft.airOffsetDays)]}${draft.airOffsetDays > 0 ? ` (+${draft.airOffsetDays}d)` : ''}`
+        : `On air day${draft.airOffsetDays > 0 ? ` (+${draft.airOffsetDays}d)` : ''}`;
 
       const autoBtn = el('button', 'onair-wizard-air-toggle', autoLabel);
       autoBtn.type = 'button';
+      autoBtn.title = 'Appear automatically on the weekday each episode releases';
       autoBtn.classList.toggle('is-active', !draft.constrainAiringDays);
       autoBtn.addEventListener('click', () => {
         draft.constrainAiringDays = false;
@@ -989,8 +997,9 @@ export class SetupWizardModalController {
         this.render();
       });
 
-      const limitBtn = el('button', 'onair-wizard-air-toggle', 'Watch on specific days');
+      const limitBtn = el('button', 'onair-wizard-air-toggle', 'Hold for specific days');
       limitBtn.type = 'button';
+      limitBtn.title = 'Wait until your next chosen weekday after the episode airs';
       limitBtn.classList.toggle('is-active', draft.constrainAiringDays);
       limitBtn.addEventListener('click', () => {
         draft.constrainAiringDays = true;
@@ -1105,19 +1114,25 @@ export class SetupWizardModalController {
       ),
     );
 
-    const searchInput = document.createElement('input');
-    searchInput.type = 'search';
-    searchInput.className = 'onair-input';
-    searchInput.placeholder = 'Search your Jellyfin TV shows…';
-    searchInput.value = this.fallbackSearchQuery;
-    searchInput.addEventListener('input', () => {
-      this.fallbackSearchQuery = searchInput.value;
-      if (this.fallbackSearchTimer !== null) window.clearTimeout(this.fallbackSearchTimer);
-      this.fallbackSearchTimer = window.setTimeout(() => {
-        void this.runFallbackShowSearch(this.fallbackSearchQuery);
-      }, 200);
+    const { root: searchRoot } = createClearableSearchBar({
+      className: 'onair-wizard-fallback-search',
+      placeholder: 'Search your Jellyfin TV shows…',
+      ariaLabel: 'Search your Jellyfin TV shows',
+      value: this.fallbackSearchQuery,
+      onInput: (val) => {
+        this.fallbackSearchQuery = val;
+        if (this.fallbackSearchTimer !== null) window.clearTimeout(this.fallbackSearchTimer);
+        this.fallbackSearchTimer = window.setTimeout(() => {
+          void this.runFallbackShowSearch(this.fallbackSearchQuery);
+        }, 120);
+      },
+      onClear: () => {
+        this.fallbackSearchQuery = '';
+        this.fallbackSearchResults = [];
+        this.render();
+      },
     });
-    box.appendChild(searchInput);
+    box.appendChild(searchRoot);
 
     if (this.fallbackSearchResults.length > 0) {
       const strip = el('div', 'onair-wizard-fallback-results');

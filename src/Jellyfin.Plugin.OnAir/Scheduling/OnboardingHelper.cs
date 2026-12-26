@@ -30,11 +30,8 @@ public static class OnboardingHelper
             ? series.NextUpEpisode
             : playable.FirstOrDefault(e => !e.IsPlayed);
 
-        var isContinuing =
-            string.Equals(series.SeriesStatus, "Continuing", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(tmdb?.Status, "Returning Series", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(tmdb?.Status, "In Production", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(tmdb?.Status, "Pilot", StringComparison.OrdinalIgnoreCase);
+        var isEnded = SeriesStatusHelper.IsEnded(series.SeriesStatus, tmdb?.Status);
+        var isContinuing = SeriesStatusHelper.IsContinuing(series.SeriesStatus, tmdb?.Status);
 
         // Gather known air dates from TMDB and Jellyfin episode premieres.
         var recentCutoff = localToday.AddDays(-RecentAirLookbackDays);
@@ -93,7 +90,7 @@ public static class OnboardingHelper
             }
         }
 
-        var isAiringNow = activeAnchorAirDate.HasValue && (isContinuing || activeAnchorAirDate.Value >= localToday);
+        var isAiringNow = !isEnded && activeAnchorAirDate.HasValue && (isContinuing || activeAnchorAirDate.Value >= localToday);
         int? detectedWeekday = activeAnchorAirDate.HasValue
             ? (int)TimeSlotHelpers.ToIsoWeekday(activeAnchorAirDate.Value)
             : null;
@@ -132,6 +129,7 @@ public static class OnboardingHelper
             NextEpisodeName = nextEp?.Name,
             ResumePercent = resumePercent,
             IsContinuing = isContinuing,
+            IsEnded = isEnded,
             IsAiringNow = isAiringNow,
             DetectedAirWeekday = detectedWeekday,
             NextAirDate = earliestUpcomingAirDate?.ToString("yyyy-MM-dd"),

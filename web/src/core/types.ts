@@ -133,13 +133,31 @@ export interface TrackedShowView {
   defaultRuntimeMinutes: number;
   runtimeOverrideMinutes?: number | null;
   effectiveRuntimeMinutes: number;
+  isEnded?: boolean;
+  seriesStatus?: string | null;
   isHiatus: boolean;
   nextAirDate?: string | null;
   nextEpisodeCode?: string | null;
   hasNewSeasonAvailable: boolean;
   newEpisodeCode?: string | null;
+  waitingReason?: string | null;
   addedAtUtc: string;
   waitingSinceUtc?: string | null;
+}
+
+export interface UnassignedWatchingShow {
+  seriesId: string;
+  title: string;
+  name: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  defaultRuntimeMinutes: number;
+  imageTag?: string | null;
+  seriesStatus?: string | null;
+  isEnded?: boolean;
+  source: 'continueWatching' | 'nextUp';
+  nextEpisodeCode?: string | null;
+  resumePercent?: number | null;
 }
 
 export interface WeekPlanResponse {
@@ -151,6 +169,7 @@ export interface WeekPlanResponse {
   daySummaries?: WeekDaySummary[];
   activeShows: TrackedShowView[];
   waitingShows: TrackedShowView[];
+  unassignedWatchingShows?: UnassignedWatchingShow[];
   hasWaitingNewSeason: boolean;
   preferences: UserPreferences;
   tmdbConfigured: boolean;
@@ -175,6 +194,7 @@ export interface LibraryShowSearchItem {
   defaultRuntimeMinutes: number;
   imageTag?: string | null;
   seriesStatus?: string | null;
+  isEnded?: boolean;
   isTracked: boolean;
   trackedStatus?: ShowStatus | null;
 }
@@ -241,6 +261,7 @@ export interface OnboardingShowCandidate {
   nextEpisodeName?: string | null;
   resumePercent?: number | null;
   isContinuing: boolean;
+  isEnded?: boolean;
   isAiringNow: boolean;
   detectedAirWeekday?: IsoWeekday | null;
   nextAirDate?: string | null;

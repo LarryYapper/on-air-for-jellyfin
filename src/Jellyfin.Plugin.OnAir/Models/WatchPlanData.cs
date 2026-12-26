@@ -98,6 +98,17 @@ public sealed class TrackedShow
     public DateTime? WaitingSinceUtc { get; set; }
 
     /// <summary>
+    /// Optional friendly note explaining why the show is waiting (e.g. "Finished Season 2").
+    /// </summary>
+    public string? WaitingReason { get; set; }
+
+    /// <summary>
+    /// If the user explicitly restored this show from Waiting while caught up, suppresses
+    /// automatic re-parking until they watch at least one additional episode.
+    /// </summary>
+    public int? AutoWaitingSuppressedAtPlayedCount { get; set; }
+
+    /// <summary>
     /// Returns normalized, deduplicated, sorted slots for a given ISO weekday.
     /// </summary>
     public IReadOnlyList<DayPart> GetSlotsForWeekday(IsoWeekday weekday)

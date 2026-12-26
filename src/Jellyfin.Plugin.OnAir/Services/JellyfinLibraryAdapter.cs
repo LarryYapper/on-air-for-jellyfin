@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.OnAir.Models;
+using Jellyfin.Plugin.OnAir.Scheduling;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
@@ -26,11 +28,33 @@ public sealed class JellyfinLibraryAdapter
 {
     private const int FallbackEpisodeRuntimeMinutes = 42;
     private const int FallbackMovieRuntimeMinutes = 110;
+    private static readonly TimeSpan SnapshotCacheTtl = TimeSpan.FromSeconds(30);
 
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly IUserDataManager _userDataManager;
     private readonly ITVSeriesManager _tvSeriesManager;
+    private readonly ConcurrentDictionary<Guid, UserSnapshotCache> _userCaches = new();
+
+    private sealed class UserSnapshotCache
+    {
+        public ConcurrentDictionary<Guid, (SeriesSnapshot Snapshot, DateTime FetchedAtUtc)> Series { get; } = new();
+        public ConcurrentDictionary<Guid, (MovieSnapshot Snapshot, DateTime FetchedAtUtc)> Movies { get; } = new();
+        public (List<UnassignedWatchingRaw> Items, DateTime FetchedAtUtc)? UnassignedWatching { get; set; }
+    }
+
+    private sealed record UnassignedWatchingRaw(
+        Guid SeriesId,
+        string Name,
+        string? OriginalTitle,
+        int? ProductionYear,
+        int DefaultRuntimeMinutes,
+        string? ImageTag,
+        string? SeriesStatus,
+        bool IsEnded,
+        string Source,
+        string? NextEpisodeCode,
+        int? ResumePercent);
 
     public JellyfinLibraryAdapter(
         ILibraryManager libraryManager,
@@ -46,9 +70,43 @@ public sealed class JellyfinLibraryAdapter
 
     public JellyfinUser? GetUser(Guid userId) => _userManager.GetUserById(userId);
 
+    public void InvalidateUserCache(Guid userId)
+    {
+        _userCaches.TryRemove(userId, out _);
+    }
+
+    public void InvalidateAllCaches()
+    {
+        _userCaches.Clear();
+    }
+
+    public bool IsSeriesEnded(JellyfinUser user, Guid seriesId)
+    {
+        if (seriesId == Guid.Empty)
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        var cache = _userCaches.GetOrAdd(user.Id, _ => new UserSnapshotCache());
+        if (cache.Series.TryGetValue(seriesId, out var cached) && now - cached.FetchedAtUtc < SnapshotCacheTtl)
+        {
+            return SeriesStatusHelper.IsEnded(cached.Snapshot.SeriesStatus);
+        }
+
+        var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            ItemIds = [seriesId],
+            IncludeItemTypes = [BaseItemKind.Series],
+            Recursive = true
+        });
+        var series = items.OfType<Series>().FirstOrDefault();
+        return series is not null && SeriesStatusHelper.IsEnded(series.Status?.ToString());
+    }
+
     /// <summary>
     /// Builds full SeriesSnapshots (including regular episodes and NextUp) for a set of tracked series IDs
-    /// using batched episode &amp; NextUp queries to avoid N+1 database loops.
+    /// using short-TTL per-user caching and batched episode &amp; NextUp queries to avoid N+1 database loops.
     /// </summary>
     public Dictionary<Guid, SeriesSnapshot> GetSeriesSnapshots(JellyfinUser user, IEnumerable<Guid> seriesIds)
     {
@@ -59,9 +117,30 @@ public sealed class JellyfinLibraryAdapter
             return result;
         }
 
+        var now = DateTime.UtcNow;
+        var cache = _userCaches.GetOrAdd(user.Id, _ => new UserSnapshotCache());
+        var missingIds = new List<Guid>(ids.Length);
+
+        foreach (var id in ids)
+        {
+            if (cache.Series.TryGetValue(id, out var cached) && now - cached.FetchedAtUtc < SnapshotCacheTtl)
+            {
+                result[id] = cached.Snapshot;
+            }
+            else
+            {
+                missingIds.Add(id);
+            }
+        }
+
+        if (missingIds.Count == 0)
+        {
+            return result;
+        }
+
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
-            ItemIds = ids,
+            ItemIds = missingIds.ToArray(),
             IncludeItemTypes = [BaseItemKind.Series],
             Recursive = true
         });
@@ -89,7 +168,7 @@ public sealed class JellyfinLibraryAdapter
 
             var defaultRuntime = ComputeDefaultEpisodeRuntime(item, episodes);
 
-            result[item.Id] = new SeriesSnapshot(
+            var snapshot = new SeriesSnapshot(
                 SeriesId: item.Id,
                 Name: item.Name ?? "Unknown Series",
                 OriginalTitle: item.OriginalTitle,
@@ -101,13 +180,16 @@ public sealed class JellyfinLibraryAdapter
                 TmdbId: GetProviderId(item, MetadataProvider.Tmdb),
                 Episodes: episodes,
                 NextUpEpisode: nextUp);
+
+            result[item.Id] = snapshot;
+            cache.Series[item.Id] = (snapshot, now);
         }
 
         return result;
     }
 
     /// <summary>
-    /// Builds MovieSnapshots for a set of movie IDs.
+    /// Builds MovieSnapshots for a set of movie IDs with short-TTL per-user caching.
     /// </summary>
     public Dictionary<Guid, MovieSnapshot> GetMovieSnapshots(JellyfinUser user, IEnumerable<Guid> movieIds)
     {
@@ -118,9 +200,30 @@ public sealed class JellyfinLibraryAdapter
             return result;
         }
 
+        var now = DateTime.UtcNow;
+        var cache = _userCaches.GetOrAdd(user.Id, _ => new UserSnapshotCache());
+        var missingIds = new List<Guid>(ids.Length);
+
+        foreach (var id in ids)
+        {
+            if (cache.Movies.TryGetValue(id, out var cached) && now - cached.FetchedAtUtc < SnapshotCacheTtl)
+            {
+                result[id] = cached.Snapshot;
+            }
+            else
+            {
+                missingIds.Add(id);
+            }
+        }
+
+        if (missingIds.Count == 0)
+        {
+            return result;
+        }
+
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
-            ItemIds = ids,
+            ItemIds = missingIds.ToArray(),
             IncludeItemTypes = [BaseItemKind.Movie],
             Recursive = true
         });
@@ -128,7 +231,7 @@ public sealed class JellyfinLibraryAdapter
         foreach (var movie in items.OfType<Movie>())
         {
             var userData = _userDataManager.GetUserData(user, movie);
-            result[movie.Id] = new MovieSnapshot(
+            var snapshot = new MovieSnapshot(
                 MovieId: movie.Id,
                 Name: movie.Name ?? "Unknown Movie",
                 OriginalTitle: movie.OriginalTitle,
@@ -137,9 +240,189 @@ public sealed class JellyfinLibraryAdapter
                 PrimaryImageTag: GetImageTag(movie, ImageType.Primary),
                 IsPlayed: userData?.Played == true,
                 LastPlayedDateUtc: userData?.LastPlayedDate);
+
+            result[movie.Id] = snapshot;
+            cache.Movies[movie.Id] = (snapshot, now);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Returns Continue Watching and Next Up TV shows not yet tracked in the user's watch plan
+    /// so they can be dragged directly from the Week Planner's Unassigned column onto the 7x3 grid.
+    /// </summary>
+    public List<UnassignedWatchingShowDto> GetUnassignedWatchingShows(JellyfinUser user, WatchPlanData plan)
+    {
+        var now = DateTime.UtcNow;
+        var cache = _userCaches.GetOrAdd(user.Id, _ => new UserSnapshotCache());
+        var cachedRaw = cache.UnassignedWatching;
+
+        List<UnassignedWatchingRaw> rawItems;
+        if (cachedRaw.HasValue && now - cachedRaw.Value.FetchedAtUtc < SnapshotCacheTtl)
+        {
+            rawItems = cachedRaw.Value.Items;
+        }
+        else
+        {
+            rawItems = LoadWatchingShowsRaw(user);
+            cache.UnassignedWatching = (rawItems, now);
+        }
+
+        var trackedIds = plan.Shows.Select(s => s.SeriesId).ToHashSet();
+        var titleMode = plan.Preferences?.TitleDisplay ?? TitleDisplayMode.Localized;
+        var results = new List<UnassignedWatchingShowDto>();
+
+        foreach (var item in rawItems)
+        {
+            if (trackedIds.Contains(item.SeriesId))
+            {
+                continue;
+            }
+
+            var displayTitle = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(item.OriginalTitle)
+                ? item.OriginalTitle!
+                : item.Name;
+
+            results.Add(new UnassignedWatchingShowDto
+            {
+                SeriesId = item.SeriesId,
+                Title = displayTitle,
+                Name = item.Name,
+                OriginalTitle = item.OriginalTitle,
+                ProductionYear = item.ProductionYear,
+                DefaultRuntimeMinutes = item.DefaultRuntimeMinutes,
+                ImageTag = item.ImageTag,
+                SeriesStatus = item.SeriesStatus,
+                IsEnded = item.IsEnded,
+                Source = item.Source,
+                NextEpisodeCode = item.NextEpisodeCode,
+                ResumePercent = item.ResumePercent
+            });
+        }
+
+        return results;
+    }
+
+    private List<UnassignedWatchingRaw> LoadWatchingShowsRaw(JellyfinUser user)
+    {
+        var ordered = new List<(Guid SeriesId, string Source, string? NextCode, int? ResumePct, int? EpRuntime)>();
+        var seen = new HashSet<Guid>();
+
+        try
+        {
+            var resumable = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Episode],
+                IsResumable = true,
+                Recursive = true,
+                Limit = 25,
+                OrderBy = [(ItemSortBy.DatePlayed, JellyfinSortOrder.Descending)]
+            });
+
+            foreach (var ep in resumable.OfType<Episode>())
+            {
+                if (ep.SeriesId == Guid.Empty || !seen.Add(ep.SeriesId))
+                {
+                    continue;
+                }
+
+                int? pct = null;
+                var ud = _userDataManager.GetUserData(user, ep);
+                if (ud is not null && ud.PlaybackPositionTicks > 0 && ep.RunTimeTicks is > 0)
+                {
+                    pct = Math.Clamp((int)Math.Round(ud.PlaybackPositionTicks * 100.0 / ep.RunTimeTicks.Value), 1, 99);
+                }
+
+                var code = (ep.ParentIndexNumber ?? 0) > 0 && (ep.IndexNumber ?? 0) > 0
+                    ? TimeSlotHelpers.FormatEpisodeCode(ep.ParentIndexNumber!.Value, ep.IndexNumber!.Value)
+                    : null;
+
+                ordered.Add((ep.SeriesId, "continueWatching", code, pct, TicksToMinutes(ep.RunTimeTicks)));
+            }
+        }
+        catch
+        {
+            // Continue to Next Up gracefully.
+        }
+
+        try
+        {
+            var nextUp = _tvSeriesManager.GetNextUp(
+                new NextUpQuery
+                {
+                    User = user,
+                    Limit = 35,
+                    EnableRewatching = false
+                },
+                new DtoOptions(false));
+
+            if (nextUp.Items is not null)
+            {
+                foreach (var ep in nextUp.Items.OfType<Episode>())
+                {
+                    if (ep.SeriesId == Guid.Empty || !seen.Add(ep.SeriesId))
+                    {
+                        continue;
+                    }
+
+                    var code = (ep.ParentIndexNumber ?? 0) > 0 && (ep.IndexNumber ?? 0) > 0
+                        ? TimeSlotHelpers.FormatEpisodeCode(ep.ParentIndexNumber!.Value, ep.IndexNumber!.Value)
+                        : null;
+
+                    ordered.Add((ep.SeriesId, "nextUp", code, null, TicksToMinutes(ep.RunTimeTicks)));
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal.
+        }
+
+        if (ordered.Count == 0)
+        {
+            return new List<UnassignedWatchingRaw>();
+        }
+
+        var seriesIds = ordered.Select(x => x.SeriesId).ToArray();
+        var seriesEntities = new Dictionary<Guid, Series>(seriesIds.Length);
+        var rawSeries = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            ItemIds = seriesIds,
+            IncludeItemTypes = [BaseItemKind.Series],
+            Recursive = true
+        });
+        foreach (var s in rawSeries.OfType<Series>())
+        {
+            seriesEntities[s.Id] = s;
+        }
+
+        var results = new List<UnassignedWatchingRaw>(ordered.Count);
+        foreach (var entry in ordered)
+        {
+            if (!seriesEntities.TryGetValue(entry.SeriesId, out var s))
+            {
+                continue;
+            }
+
+            var statusStr = s.Status?.ToString();
+            results.Add(new UnassignedWatchingRaw(
+                SeriesId: s.Id,
+                Name: s.Name ?? "Unknown Series",
+                OriginalTitle: s.OriginalTitle,
+                ProductionYear: s.ProductionYear,
+                DefaultRuntimeMinutes: entry.EpRuntime is > 0
+                    ? entry.EpRuntime.Value
+                    : (TicksToMinutes(s.RunTimeTicks) ?? FallbackEpisodeRuntimeMinutes),
+                ImageTag: GetImageTag(s, ImageType.Primary),
+                SeriesStatus: statusStr,
+                IsEnded: SeriesStatusHelper.IsEnded(statusStr),
+                Source: entry.Source,
+                NextEpisodeCode: entry.NextCode,
+                ResumePercent: entry.ResumePct));
+        }
+
+        return results;
     }
 
     /// <summary>
@@ -174,6 +457,7 @@ public sealed class JellyfinLibraryAdapter
                 ? series.OriginalTitle!
                 : (series.Name ?? "Unknown Series");
 
+            var statusStr = series.Status?.ToString();
             results.Add(new LibraryShowSearchItemDto
             {
                 SeriesId = series.Id,
@@ -183,7 +467,8 @@ public sealed class JellyfinLibraryAdapter
                 ProductionYear = series.ProductionYear,
                 DefaultRuntimeMinutes = TicksToMinutes(series.RunTimeTicks) ?? FallbackEpisodeRuntimeMinutes,
                 ImageTag = GetImageTag(series, ImageType.Primary),
-                SeriesStatus = series.Status?.ToString(),
+                SeriesStatus = statusStr,
+                IsEnded = SeriesStatusHelper.IsEnded(statusStr),
                 IsTracked = tracked is not null,
                 TrackedStatus = tracked?.Status
             });

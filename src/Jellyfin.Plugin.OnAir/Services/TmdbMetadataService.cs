@@ -17,6 +17,7 @@ public sealed class TmdbMetadataService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<TmdbMetadataService> _logger;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task<TmdbShowInfo?>> _inflight = new(StringComparer.Ordinal);
 
     public TmdbMetadataService(
         IHttpClientFactory httpClientFactory,
@@ -105,6 +106,94 @@ public sealed class TmdbMetadataService
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Stale-while-revalidate TMDB fetch:
+    /// - Returns immediately (0ms) when all requested IDs are fresh in memory cache.
+    /// - Kicks off deduplicated background fetches (decoupled from caller timeout so the cache always warms up!)
+    ///   for any missing/stale IDs.
+    /// - Waits at most <paramref name="maxWait"/> (can be TimeSpan.Zero for instant non-blocking mutations)
+    ///   and returns all currently available cached entries without ever hanging UI clicks.
+    /// </summary>
+    public async Task<Dictionary<string, TmdbShowInfo>> GetShowsFastAsync(
+        IEnumerable<string?> tmdbIds,
+        TimeSpan maxWait,
+        bool includeSeasonEpisodes = true,
+        CancellationToken cancellationToken = default)
+    {
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        }
+
+        var distinctIds = tmdbIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (distinctIds.Count == 0)
+        {
+            return new Dictionary<string, TmdbShowInfo>(StringComparer.Ordinal);
+        }
+
+        var ttl = TimeSpan.FromHours(Math.Clamp(Plugin.Instance?.Configuration.TmdbCacheHours ?? 6, 1, 72));
+        var now = DateTime.UtcNow;
+        var staleIds = new List<string>();
+
+        foreach (var id in distinctIds)
+        {
+            if (!_cache.TryGetValue(id, out var cached) ||
+                now - cached.FetchedAtUtc >= ttl ||
+                (includeSeasonEpisodes && !cached.HasSeasonEpisodes))
+            {
+                staleIds.Add(id);
+            }
+        }
+
+        if (staleIds.Count > 0)
+        {
+            // Trigger deduplicated background fetches that finish warming the cache even if caller moves on.
+            var refreshTasks = new List<Task<TmdbShowInfo?>>(staleIds.Count);
+            foreach (var id in staleIds)
+            {
+                var key = $"{id}:{(includeSeasonEpisodes ? '1' : '0')}";
+                var task = _inflight.GetOrAdd(key, _k => Task.Run(async () =>
+                {
+                    try
+                    {
+                        return await GetShowAsync(id, apiKey, includeSeasonEpisodes, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _inflight.TryRemove(key, out _);
+                    }
+                }));
+                refreshTasks.Add(task);
+            }
+
+            if (maxWait > TimeSpan.Zero)
+            {
+                var allDone = Task.WhenAll(refreshTasks);
+                try
+                {
+                    await allDone.WaitAsync(maxWait, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // Soft-timeout reached; background tasks continue warming cache for next call.
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Soft-timeout reached.
+                }
+            }
+        }
+
+        return GetCachedShows(distinctIds);
     }
 
     public async Task<Dictionary<string, TmdbShowInfo>> GetShowsAsync(

@@ -12,13 +12,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function svgIcon(pathD: string, size = 16, viewBox = '0 0 24 24'): SVGSVGElement {
+export function svgIcon(pathD: string, size = 16, viewBox = '0 0 24 24', fill = 'none'): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', viewBox);
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
+  svg.setAttribute('fill', fill);
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-width', '2');
   svg.setAttribute('stroke-linecap', 'round');
@@ -34,8 +34,8 @@ export function svgIcon(pathD: string, size = 16, viewBox = '0 0 24 24'): SVGSVG
 export const ICONS = {
   calendarGrid: () =>
     svgIcon('M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm0 4h18M9 4v17M15 4v17', 16),
-  film: () =>
-    svgIcon('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm4 0v16m8-16v16M3 9h5m8 0h5M3 15h5m8 0h5', 16),
+  film: (size = 16) =>
+    svgIcon('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm4 0v16m8-16v16M3 9h5m8 0h5M3 15h5m8 0h5', size),
   settings: () =>
     svgIcon('M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-1.6a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V20a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H4a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V4a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H20a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z', 16),
   playFilled: () => {
@@ -52,8 +52,9 @@ export const ICONS = {
     return svg;
   },
   check: () => svgIcon('M20 6L9 17l-5-5', 13),
-  close: () => svgIcon('M18 6L6 18M6 6l12 12', 14),
-  plus: () => svgIcon('M12 5v14M5 12h14', 12),
+  close: (size = 14) => svgIcon('M18 6L6 18M6 6l12 12', size),
+  plus: (size = 12) => svgIcon('M12 5v14M5 12h14', size),
+  minus: (size = 12) => svgIcon('M5 12h14', size),
   search: () => svgIcon('M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zm10 2-4.35-4.35', 15),
   pause: () => svgIcon('M9 6v12M15 6v12', 11),
   tv: () => svgIcon('M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm5-4 3 4 3-4', 17),
@@ -66,6 +67,15 @@ export const ICONS = {
     svgIcon('M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41', size),
   evening: (size = 14) =>
     svgIcon('M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z', size),
+  bookmark: (filled = false, size = 14) =>
+    svgIcon('M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z', size, '0 0 24 24', filled ? 'currentColor' : 'none'),
+  chevronLeft: (size = 14) => svgIcon('M15 18l-6-6 6-6', size),
+  chevronRight: (size = 14) => svgIcon('M9 18l6-6-6-6', size),
+  inbox: (size = 13) =>
+    svgIcon('M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5l2-10zm-2 10h6l2 3h4l2-3h6', size),
+  reset: (size = 11) =>
+    svgIcon('M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5', size),
+  arrowLeft: (size = 13) => svgIcon('M19 12H5m6-6-6 6 6 6', size),
 };
 
 export function dayPartIcon(part: DayPart, size = 14): SVGSVGElement {
@@ -80,6 +90,7 @@ export function createPosterElement(
   title: string,
   className: string,
   fillWidth = 240,
+  priority: 'high' | 'low' | 'auto' = 'auto',
 ): HTMLElement {
   const url = buildPosterUrl(itemId, imageTag, fillWidth);
   if (url) {
@@ -87,7 +98,11 @@ export function createPosterElement(
     img.className = className;
     img.src = url;
     img.alt = title;
-    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.loading = priority === 'high' ? 'eager' : 'lazy';
+    if (priority !== 'auto') {
+      img.setAttribute('fetchpriority', priority);
+    }
     img.draggable = false;
     img.addEventListener('error', () => {
       const fallback = createPosterFallback(title, className);
@@ -108,4 +123,230 @@ export function createPosterFallback(title: string, className: string): HTMLElem
     .join('');
   box.textContent = initials || '?';
   return box;
+}
+
+export interface ClearableSearchOptions {
+  className?: string;
+  placeholder: string;
+  ariaLabel: string;
+  value: string;
+  onInput: (value: string) => void;
+  onClear?: () => void;
+  onFocus?: () => void;
+}
+
+/**
+ * Semantic <search> pill input with a clean one-click clear button (x) that appears whenever non-empty.
+ */
+export function createClearableSearchBar(opts: ClearableSearchOptions): {
+  root: HTMLElement;
+  input: HTMLInputElement;
+  clearBtn: HTMLButtonElement;
+} {
+  const root = document.createElement('search');
+  root.className = `onair-header-search${opts.className ? ` ${opts.className}` : ''}`;
+  root.appendChild(ICONS.search());
+
+  const input = document.createElement('input');
+  input.type = 'search';
+  input.className = 'onair-search-input';
+  input.setAttribute('aria-label', opts.ariaLabel);
+  input.setAttribute('autocorrect', 'off');
+  input.setAttribute('autocapitalize', 'none');
+  input.setAttribute('spellcheck', 'false');
+  input.setAttribute('enterkeyhint', 'search');
+  input.placeholder = opts.placeholder;
+  input.value = opts.value;
+
+  const clearBtn = el('button', 'onair-search-clear-btn');
+  clearBtn.type = 'button';
+  clearBtn.title = 'Clear search';
+  clearBtn.setAttribute('aria-label', 'Clear search');
+  clearBtn.appendChild(ICONS.close(11));
+
+  const syncClearVis = () => {
+    const hasVal = input.value.length > 0;
+    clearBtn.hidden = !hasVal;
+    root.classList.toggle('has-value', hasVal);
+  };
+  syncClearVis();
+
+  if (opts.onFocus) {
+    input.addEventListener('focus', () => opts.onFocus?.());
+  }
+
+  input.addEventListener('input', () => {
+    syncClearVis();
+    opts.onInput(input.value);
+  });
+
+  clearBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    input.value = '';
+    syncClearVis();
+    if (opts.onClear) {
+      opts.onClear();
+    } else {
+      opts.onInput('');
+    }
+    input.focus();
+  });
+
+  root.append(input, clearBtn);
+  return { root, input, clearBtn };
+}
+
+export interface NumberStepperOptions {
+  id: string;
+  ariaLabel: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number | null;
+  /**
+   * Inherited or default baseline value shown as placeholder when value is null.
+   * Clicking minus/ArrowDown on an empty field steps DOWN from this baseline (e.g. 120 -> 115) instead of jumping to min!
+   */
+  getBaseline: () => number;
+  allowEmpty?: boolean;
+  allowZero?: boolean;
+  compact?: boolean;
+  className?: string;
+  onCommit: (next: number | null) => void;
+}
+
+/**
+ * Custom accessible numeric stepper (- [ value ] +) that respects inherited baseline values
+ * when stepping up/down from an empty override field, avoiding browser native spinbox bugs.
+ */
+export function createNumberStepper(opts: NumberStepperOptions): {
+  root: HTMLElement;
+  input: HTMLInputElement;
+  syncPlaceholder: () => void;
+} {
+  const root = el(
+    'div',
+    `onair-stepper${opts.compact ? ' is-compact' : ''}${opts.className ? ` ${opts.className}` : ''}`,
+  );
+
+  const decBtn = el('button', 'onair-stepper-btn');
+  decBtn.type = 'button';
+  decBtn.tabIndex = -1;
+  decBtn.title = `Decrease by ${opts.step}`;
+  decBtn.setAttribute('aria-label', `Decrease ${opts.ariaLabel}`);
+  decBtn.appendChild(ICONS.minus(11));
+
+  const input = document.createElement('input');
+  input.id = opts.id;
+  input.type = 'text';
+  input.inputMode = 'numeric';
+  input.autocomplete = 'off';
+  input.className = 'onair-stepper-input';
+  input.setAttribute('aria-label', opts.ariaLabel);
+  input.value = opts.value !== null && opts.value !== undefined ? String(opts.value) : '';
+
+  const incBtn = el('button', 'onair-stepper-btn');
+  incBtn.type = 'button';
+  incBtn.tabIndex = -1;
+  incBtn.title = `Increase by ${opts.step}`;
+  incBtn.setAttribute('aria-label', `Increase ${opts.ariaLabel}`);
+  incBtn.appendChild(ICONS.plus(11));
+
+  const clampVal = (v: number): number => {
+    if (opts.allowZero && v <= 0) return 0;
+    return Math.max(opts.min, Math.min(opts.max, Math.round(v)));
+  };
+
+  const syncPlaceholder = () => {
+    const base = opts.getBaseline();
+    input.placeholder = base > 0 ? String(base) : '∞';
+    root.classList.toggle('is-inherited', opts.allowEmpty === true && input.value.trim() === '');
+  };
+  syncPlaceholder();
+
+  const applyStep = (dir: -1 | 1, shift: boolean) => {
+    const delta = opts.step * (shift ? 3 : 1) * dir;
+    const trimmed = input.value.trim();
+    const parsed = trimmed === '' ? Number.NaN : parseInt(trimmed, 10);
+    const startVal = Number.isNaN(parsed)
+      ? Math.max(opts.min, opts.getBaseline() || opts.min)
+      : parsed;
+
+    let next: number;
+    if (opts.allowZero && dir === -1 && startVal <= opts.min && startVal > 0) {
+      next = 0;
+    } else if (opts.allowZero && dir === 1 && startVal === 0) {
+      next = opts.min;
+    } else {
+      next = clampVal(startVal + delta);
+    }
+
+    input.value = String(next);
+    syncPlaceholder();
+    opts.onCommit(next);
+  };
+
+  const commitTyped = () => {
+    const trimmed = input.value.trim();
+    if (trimmed === '') {
+      if (opts.allowEmpty) {
+        syncPlaceholder();
+        opts.onCommit(null);
+        return;
+      }
+      const fallback = clampVal(opts.getBaseline());
+      input.value = String(fallback);
+      syncPlaceholder();
+      opts.onCommit(fallback);
+      return;
+    }
+
+    const parsed = parseInt(trimmed, 10);
+    if (Number.isNaN(parsed)) {
+      if (opts.allowEmpty) {
+        input.value = '';
+        syncPlaceholder();
+        opts.onCommit(null);
+      } else {
+        const fallback = clampVal(opts.getBaseline());
+        input.value = String(fallback);
+        syncPlaceholder();
+        opts.onCommit(fallback);
+      }
+      return;
+    }
+
+    if (opts.allowEmpty && parsed <= 0) {
+      input.value = '';
+      syncPlaceholder();
+      opts.onCommit(null);
+      return;
+    }
+
+    const clamped = clampVal(parsed);
+    input.value = String(clamped);
+    syncPlaceholder();
+    opts.onCommit(clamped);
+  };
+
+  decBtn.addEventListener('click', (e) => applyStep(-1, e.shiftKey));
+  incBtn.addEventListener('click', (e) => applyStep(1, e.shiftKey));
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      applyStep(-1, e.shiftKey);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      applyStep(1, e.shiftKey);
+    } else if (e.key === 'Enter') {
+      commitTyped();
+    }
+  });
+  input.addEventListener('change', commitTyped);
+  input.addEventListener('blur', commitTyped);
+
+  root.append(decBtn, input, incBtn);
+  return { root, input, syncPlaceholder };
 }

@@ -41,6 +41,8 @@ if (openMode === 'setup') {
   window.setTimeout(tryOpenWizard, 220);
 } else if (
   openMode === 'planner' ||
+  openMode === 'planner-unassigned' ||
+  openMode === 'planner-airing' ||
   openMode === 'settings' ||
   openMode === 'movies' ||
   openMode === 'movies-plan' ||
@@ -53,10 +55,8 @@ if (openMode === 'setup') {
         movieBtn.click();
         window.setTimeout(() => {
           if (openMode === 'movies-plan') {
-            const planBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.onair-movie-card-actions button')).find(
-              (b) => b.textContent?.includes('Plan'),
-            );
-            planBtn?.click();
+            const firstCard = document.querySelector<HTMLElement>('.onair-mcard');
+            firstCard?.click();
           }
           window.setTimeout(() => {
             document.documentElement.dataset.previewReady = '1';
@@ -79,8 +79,13 @@ if (openMode === 'setup') {
           const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.onair-tab-btn'));
           const waitingTab = tabs.find((b) => b.textContent?.includes('Waiting'));
           waitingTab?.click();
+        } else if (openMode === 'planner-unassigned') {
+          // Leave Unassigned right column open!
+        } else if (openMode === 'planner-airing') {
+          const airTile = document.querySelector<HTMLElement>('.onair-poster-tile.is-airing');
+          airTile?.click();
         } else {
-          const firstTile = document.querySelector<HTMLElement>('.onair-poster-tile');
+          const firstTile = document.querySelector<HTMLElement>('.onair-poster-tile.is-library');
           firstTile?.click();
         }
       }, 280);

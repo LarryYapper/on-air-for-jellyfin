@@ -1,12 +1,20 @@
 import { onAirApi } from '../api/client';
 import {
+  addDaysIso,
   collectOccupiedMovieDates,
   formatShortDateWithYear,
   formatWeekdayAndDate,
+  getIsoWeekdayFromIsoDate,
   getTvEveningLoadForDate,
   resolveClosestFreeWeekday,
   resolveNextWeekday,
 } from '../core/movieSchedule';
+import {
+  applyOptimisticScheduleMovie,
+  applyOptimisticUnscheduleMovie,
+  applyOptimisticWatchlistToggle,
+  findNextFreeEvenings,
+} from '../core/optimistic';
 import { ALL_WEEKDAYS, formatDuration, formatShortDate, WEEKDAY_SHORT } from '../core/time';
 import type {
   IsoWeekday,
@@ -15,7 +23,7 @@ import type {
   ScheduledMovieView,
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
-import { createPosterElement, el, ICONS } from './dom';
+import { createClearableSearchBar, createPosterElement, el, ICONS } from './dom';
 
 export interface MovieModalCallbacks {
   onMoviesMutated: () => void;
@@ -23,17 +31,31 @@ export interface MovieModalCallbacks {
 }
 
 type WeekdayAssignMode = 'closestFree' | 'next';
+type ShelfMode = 'watchlist' | 'browse';
+
+const MOVIE_DRAG_MIME = 'application/x-onair-movie';
 
 export class MovieModalController {
   private managedDialog: ManagedDialog | null = null;
   private data: MoviesPlanResponse | null = null;
   private searchQuery = '';
   private searchResults: LibraryMovieItem[] = [];
-  private searchTimer: number | null = null;
-  private schedulingMovie: LibraryMovieItem | null = null;
+  private browseMovies: LibraryMovieItem[] = [];
+  private browseLoaded = false;
+  private browseLoading = false;
+  private shelfMode: ShelfMode = 'watchlist';
+  private weekOffset = 0;
+  private selectedMovie: LibraryMovieItem | null = null;
+  private selectedTargetDate: string | null = null;
   private weekdayMode: WeekdayAssignMode = 'closestFree';
   private customDateValue = '';
   private draftPauseEveningTv: boolean | null = null;
+  private searchTimer: number | null = null;
+  private searchAbort: AbortController | null = null;
+  private mutationSeq = 0;
+  private mutationChain: Promise<void> = Promise.resolve();
+  private transientNotice: string | null = null;
+  private noticeTimer: number | null = null;
   private readonly callbacks: MovieModalCallbacks;
 
   constructor(callbacks: MovieModalCallbacks) {
@@ -41,16 +63,37 @@ export class MovieModalController {
   }
 
   public async open(): Promise<void> {
-    this.schedulingMovie = null;
+    this.selectedMovie = null;
+    this.selectedTargetDate = null;
     this.draftPauseEveningTv = null;
+    this.weekOffset = 0;
     this.mountDialog();
-    this.renderLoading();
+
+    // Stale-while-revalidate: open in 0ms from cached MoviesPlan if available!
+    const cached = onAirApi.peekMoviesPlan();
+    const openSeq = this.mutationSeq;
+    if (cached) {
+      this.data = cached;
+      this.render();
+    } else {
+      this.renderLoading();
+    }
 
     try {
-      this.data = await onAirApi.getMoviesPlan();
-      this.render();
+      const fresh = await onAirApi.getMoviesPlan();
+      if (this.managedDialog && this.mutationSeq === openSeq) {
+        this.data = fresh;
+        // If user has an empty watchlist, auto-load library browse quietly so the modal is never barren.
+        if (fresh.watchlist.length === 0 && !this.browseLoaded && !this.searchQuery.trim()) {
+          this.shelfMode = 'browse';
+          void this.ensureBrowseLoaded();
+        }
+        this.render();
+      }
     } catch {
-      this.renderError('Could not load your Movie Watchlist.');
+      if (!this.data) {
+        this.renderError('Could not load your Movie Watchlist.');
+      }
     }
   }
 
@@ -59,9 +102,16 @@ export class MovieModalController {
       window.clearTimeout(this.searchTimer);
       this.searchTimer = null;
     }
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    if (this.noticeTimer !== null) {
+      window.clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
     const dlg = this.managedDialog;
     this.managedDialog = null;
-    this.schedulingMovie = null;
+    this.selectedMovie = null;
+    this.selectedTargetDate = null;
     void dlg?.close();
   }
 
@@ -75,8 +125,13 @@ export class MovieModalController {
       className: 'onair-modal onair-movie-modal',
       labelledById: 'onair-movie-title',
       onCancelIntercept: () => {
-        if (this.schedulingMovie) {
-          this.schedulingMovie = null;
+        if (this.selectedMovie) {
+          this.selectedMovie = null;
+          this.render();
+          return true;
+        }
+        if (this.selectedTargetDate) {
+          this.selectedTargetDate = null;
           this.render();
           return true;
         }
@@ -86,7 +141,8 @@ export class MovieModalController {
         if (this.managedDialog === managed) {
           this.managedDialog = null;
         }
-        this.schedulingMovie = null;
+        this.selectedMovie = null;
+        this.selectedTargetDate = null;
       },
     });
 
@@ -97,21 +153,83 @@ export class MovieModalController {
   private renderLoading(): void {
     const dialog = this.managedDialog?.element;
     if (!dialog) return;
-    const title = el('h1', 'onair-visually-hidden', 'Evening Movie Picker');
+    const title = el('h1', 'onair-visually-hidden', 'On Air Evening Movies');
     title.id = 'onair-movie-title';
-    dialog.replaceChildren(title, el('div', 'onair-modal-loading', 'Loading Movie Picker...'));
+    dialog.replaceChildren(title, el('div', 'onair-modal-loading', 'Loading Evening Movies...'));
   }
 
   private renderError(msg: string): void {
     const dialog = this.managedDialog?.element;
     if (!dialog) return;
-    const title = el('h1', 'onair-visually-hidden', 'Evening Movie Picker');
+    const title = el('h1', 'onair-visually-hidden', 'On Air Evening Movies');
     title.id = 'onair-movie-title';
-    dialog.replaceChildren(title, el('div', 'onair-modal-loading', msg));
+    const box = el('div', 'onair-modal-loading', msg);
+    const btn = el('button', 'onair-btn-quiet', 'Close');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this.close());
+    box.appendChild(btn);
+    dialog.replaceChildren(title, box);
+  }
+
+  private showNotice(msg: string): void {
+    this.transientNotice = msg;
+    if (this.noticeTimer !== null) window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => {
+      this.transientNotice = null;
+      this.managedDialog?.element.querySelector('.onair-inline-toast')?.remove();
+    }, 3200);
+    this.render();
   }
 
   private defaultPauseSetting(data: MoviesPlanResponse): boolean {
     return (data.defaultMovieEveningBehavior ?? 'pauseEveningTv') === 'pauseEveningTv';
+  }
+
+  private allScheduled(data: MoviesPlanResponse): ScheduledMovieView[] {
+    return [...data.tonight, ...data.tomorrow, ...data.upcoming];
+  }
+
+  private findMovieMeta(movieId: string, data: MoviesPlanResponse): LibraryMovieItem | null {
+    const fromWatchlist = data.watchlist.find((m) => m.movieId === movieId);
+    if (fromWatchlist) return fromWatchlist;
+    const fromSearch = this.searchResults.find((m) => m.movieId === movieId);
+    if (fromSearch) return fromSearch;
+    const fromBrowse = this.browseMovies.find((m) => m.movieId === movieId);
+    if (fromBrowse) return fromBrowse;
+    if (this.selectedMovie?.movieId === movieId) return this.selectedMovie;
+    const fromSched = this.allScheduled(data).find((m) => m.movieId === movieId);
+    if (fromSched) {
+      return {
+        movieId: fromSched.movieId,
+        title: fromSched.title,
+        name: fromSched.title,
+        productionYear: fromSched.productionYear,
+        runtimeMinutes: fromSched.runtimeMinutes,
+        imageTag: fromSched.imageTag,
+        isPlayed: fromSched.isPlayed,
+        inWatchlist: false,
+        scheduledDates: this.allScheduled(data)
+          .filter((x) => x.movieId === movieId)
+          .map((x) => x.date),
+      };
+    }
+    return null;
+  }
+
+  private async ensureBrowseLoaded(): Promise<void> {
+    if (this.browseLoaded || this.browseLoading) return;
+    this.browseLoading = true;
+    try {
+      this.browseMovies = await onAirApi.searchMovies('', 36);
+      this.browseLoaded = true;
+      if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
+        this.renderShelfOnly();
+      }
+    } catch {
+      // Non-fatal.
+    } finally {
+      this.browseLoading = false;
+    }
   }
 
   private render(): void {
@@ -119,8 +237,18 @@ export class MovieModalController {
     if (!dialog || !this.data) return;
     const data = this.data;
 
-    // Unified single-row broadcast header with inline movie search
+    const prevShelfScroll = dialog.querySelector<HTMLElement>('.onair-movie-shelf-scroll')?.scrollTop ?? 0;
+    const prevRailScroll = dialog.querySelector<HTMLElement>('.onair-inspector-body')?.scrollTop ?? 0;
+
+    // Refresh selectedMovie metadata from latest plan if active
+    if (this.selectedMovie) {
+      const updated = this.findMovieMeta(this.selectedMovie.movieId, data);
+      if (updated) this.selectedMovie = updated;
+    }
+
+    // 1. Unified single-row header (matches Weekly TV Planner exactly)
     const header = el('header', 'onair-modal-header');
+
     const brand = el('div', 'onair-modal-brand');
     const lamp = el('span', 'onair-lamp');
     lamp.setAttribute('aria-hidden', 'true');
@@ -129,22 +257,26 @@ export class MovieModalController {
     const subTag = el('span', 'onair-wizard-head-tag', 'Evening Movies');
     brand.append(lamp, title, subTag);
 
-    const searchWrap = el('div', 'onair-header-search onair-movie-search');
-    searchWrap.appendChild(ICONS.search());
-    const input = document.createElement('input');
-    input.type = 'search';
-    input.className = 'onair-search-input';
-    input.setAttribute('aria-label', 'Search Jellyfin movie library');
-    input.placeholder = 'Search movies to pin Tonight, plan ahead, or save…';
-    input.value = this.searchQuery;
-    input.addEventListener('input', () => {
-      this.searchQuery = input.value;
-      if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
-      this.searchTimer = window.setTimeout(() => {
-        void this.runMovieSearch(this.searchQuery);
-      }, 180);
+    const { root: searchRoot } = createClearableSearchBar({
+      className: 'onair-movie-search',
+      placeholder: 'Search movie library…',
+      ariaLabel: 'Search Jellyfin movie library',
+      value: this.searchQuery,
+      onInput: (val) => {
+        this.searchQuery = val;
+        if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+        this.searchTimer = window.setTimeout(() => {
+          void this.runMovieSearch(this.searchQuery);
+        }, 100);
+      },
+      onClear: () => {
+        this.searchQuery = '';
+        this.searchResults = [];
+        if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+        this.searchAbort?.abort();
+        this.renderShelfOnly();
+      },
     });
-    searchWrap.appendChild(input);
 
     const actions = el('div', 'onair-modal-header-actions');
     const tvBtn = el('button', 'onair-header-icon-btn');
@@ -160,379 +292,722 @@ export class MovieModalController {
     const closeBtn = el('button', 'onair-header-icon-btn');
     closeBtn.type = 'button';
     closeBtn.title = 'Close';
-    closeBtn.setAttribute('aria-label', 'Close Evening Movie Picker');
+    closeBtn.setAttribute('aria-label', 'Close Evening Movies');
     closeBtn.appendChild(ICONS.close());
     closeBtn.addEventListener('click', () => this.close());
 
     actions.append(tvBtn, closeBtn);
-    header.append(brand, searchWrap, actions);
+    header.append(brand, searchRoot, actions);
 
-    const body = el('div', 'onair-movie-modal-body');
+    // 2. Clean 2-Pane Workspace: Left (Upcoming 7-Day Strip + Unified Movie Shelf) | Right (Docked Scheduler Rail)
+    const workspace = el('div', 'onair-planner-workspace onair-movie-workspace');
 
-    // 1. Pinned Tonight / Tomorrow summary strip
-    const pinnedSec = el('section', 'onair-movie-section');
-    pinnedSec.appendChild(el('h2', 'onair-movie-sec-title', 'Scheduled on Home'));
+    const mainPane = el('div', 'onair-movie-main');
+    mainPane.appendChild(this.renderCalendarStrip(data));
 
-    const pinnedGrid = el('div', 'onair-movie-pinned-grid');
-    pinnedGrid.append(
-      this.renderScheduledBucket('Tonight', data.todayDate, data.tonight, data),
-      this.renderScheduledBucket('Tomorrow', data.tomorrowDate, data.tomorrow, data),
-    );
-    pinnedSec.appendChild(pinnedGrid);
-    body.appendChild(pinnedSec);
+    const shelfContainer = el('div', 'onair-movie-shelf');
+    shelfContainer.id = 'onair-movie-shelf';
+    this.populateShelf(shelfContainer, data);
+    mainPane.appendChild(shelfContainer);
 
-    // 2. Indefinite Upcoming Movie Schedule (all dates > tomorrow)
-    if (data.upcoming.length > 0) {
-      const upSec = el('section', 'onair-movie-section');
-      upSec.appendChild(el('h2', 'onair-movie-sec-title', `Upcoming Schedule (${data.upcoming.length})`));
-      const upList = el('div', 'onair-upcoming-list');
-      for (const m of data.upcoming) {
-        upList.appendChild(this.renderUpcomingRow(m, data));
-      }
-      upSec.appendChild(upList);
-      body.appendChild(upSec);
+    workspace.append(mainPane, this.renderRightRail(data));
+
+    const nodes: HTMLElement[] = [header, workspace];
+    if (this.transientNotice) {
+      const toast = el('div', 'onair-inline-toast', this.transientNotice);
+      toast.setAttribute('role', 'status');
+      nodes.push(toast);
     }
 
-    // 3. Inline Smart Date Scheduler Drawer (when user clicked "Plan…" on a movie)
-    if (this.schedulingMovie) {
-      body.appendChild(this.renderSmartSchedulerDrawer(this.schedulingMovie, data));
-    }
+    dialog.replaceChildren(...nodes);
 
-    // 4. Search results (when query is non-empty)
-    const resultsContainer = el('section', 'onair-movie-section');
-    resultsContainer.id = 'onair-movie-search-results';
-    this.populateSearchResults(resultsContainer, data);
-    body.appendChild(resultsContainer);
-
-    // 5. Personal Watchlist
-    const wlSec = el('section', 'onair-movie-section');
-    wlSec.appendChild(el('h2', 'onair-movie-sec-title', `Watchlist (${data.watchlist.length})`));
-
-    if (data.watchlist.length === 0) {
-      wlSec.appendChild(
-        el(
-          'div',
-          'onair-movie-empty',
-          'Your movie watchlist is empty. Search above to save movies for future evenings.',
-        ),
-      );
-    } else {
-      const wlGrid = el('div', 'onair-movie-cards-grid');
-      for (const movie of data.watchlist) {
-        wlGrid.appendChild(this.renderMovieCard(movie, data));
-      }
-      wlSec.appendChild(wlGrid);
-    }
-    body.appendChild(wlSec);
-
-    dialog.replaceChildren(header, body);
+    const nextShelf = dialog.querySelector<HTMLElement>('.onair-movie-shelf-scroll');
+    if (nextShelf && prevShelfScroll > 0) nextShelf.scrollTop = prevShelfScroll;
+    const nextRail = dialog.querySelector<HTMLElement>('.onair-inspector-body');
+    if (nextRail && prevRailScroll > 0) nextRail.scrollTop = prevRailScroll;
   }
 
-  private renderScheduledBucket(
-    label: string,
-    date: string,
-    movies: readonly ScheduledMovieView[],
-    data: MoviesPlanResponse,
-  ): HTMLElement {
-    const box = el('div', 'onair-movie-bucket');
-    const head = el('div', 'onair-movie-bucket-head');
-    head.append(
-      el('span', 'onair-movie-bucket-label', label),
-      el('span', 'onair-movie-bucket-date', formatShortDate(date)),
-    );
-    box.appendChild(head);
-
-    if (movies.length === 0) {
-      const load = getTvEveningLoadForDate(date, data.weekdayTvEveningLoads);
-      const count = load ? load.libraryShowCount + load.airingShowCount : 0;
-      const emptyCopy =
-        count > 0
-          ? `No movie pinned · ${count} TV show${count === 1 ? '' : 's'} (${formatDuration(load!.totalRuntimeMinutes)})`
-          : `No movie pinned for ${label.toLowerCase()} · clear evening`;
-      box.appendChild(el('div', 'onair-movie-bucket-empty', emptyCopy));
-      return box;
+  private renderShelfOnly(): void {
+    const shelf = this.managedDialog?.element.querySelector<HTMLElement>('#onair-movie-shelf');
+    if (shelf && this.data) {
+      this.populateShelf(shelf, this.data);
     }
-
-    const list = el('div', 'onair-movie-bucket-list');
-    for (const m of movies) {
-      list.appendChild(this.renderScheduledMovieChip(m, label, data));
-    }
-    box.appendChild(list);
-    return box;
   }
 
-  private renderScheduledMovieChip(
-    m: ScheduledMovieView,
-    bucketLabel: string,
-    data: MoviesPlanResponse,
-  ): HTMLElement {
-    const pill = el('div', 'onair-scheduled-movie-chip');
-    if (m.isPlayed) pill.classList.add('is-played');
-    pill.appendChild(
-      createPosterElement(m.movieId, m.imageTag, m.title, 'onair-chip-poster', 72),
-    );
-    const text = el('div', 'onair-chip-meta');
-    text.appendChild(el('div', 'onair-chip-title', m.title));
-    const parts: string[] = [];
-    if (m.productionYear) parts.push(String(m.productionYear));
-    if (m.runtimeMinutes) parts.push(formatDuration(m.runtimeMinutes));
-    text.appendChild(el('div', 'onair-chip-sub', parts.join(' · ')));
+  // ---------- Left Top: 7-Day Visual Movie Calendar Strip (Navigable Indefinitely!) ----------
+  private renderCalendarStrip(data: MoviesPlanResponse): HTMLElement {
+    const sec = el('section', 'onair-movie-cal-section');
+    const startIso = addDaysIso(data.todayDate, this.weekOffset * 7);
+    const endIso = addDaysIso(startIso, 6);
 
-    const right = el('div', 'onair-chip-actions');
-    right.appendChild(this.renderTvClashToggle(m, data));
+    const bar = el('div', 'onair-movie-cal-bar');
+    const rangeLabel = this.weekOffset === 0
+      ? 'Next 7 Evenings'
+      : `${formatShortDateWithYear(startIso, data.todayDate)} – ${formatShortDateWithYear(endIso, data.todayDate)}`;
+    bar.appendChild(el('span', 'onair-movie-cal-heading', rangeLabel));
 
-    const rmBtn = el('button', 'onair-chip-remove');
-    rmBtn.type = 'button';
-    rmBtn.title = `Remove from ${bucketLabel}`;
-    rmBtn.setAttribute('aria-label', `Remove ${m.title} from ${bucketLabel}`);
-    rmBtn.appendChild(ICONS.close());
-    rmBtn.addEventListener('click', () => {
-      void this.handleUnschedule(m.movieId, m.date);
-    });
-    right.appendChild(rmBtn);
-
-    pill.append(text, right);
-    return pill;
-  }
-
-  private renderUpcomingRow(m: ScheduledMovieView, data: MoviesPlanResponse): HTMLElement {
-    const row = el('div', 'onair-upcoming-row');
-    if (m.isPlayed) row.classList.add('is-played');
-
-    const dateTag = el('span', 'onair-upcoming-date', formatWeekdayAndDate(m.date, data.todayDate));
-    dateTag.title = m.date;
-
-    const poster = createPosterElement(m.movieId, m.imageTag, m.title, 'onair-upcoming-poster', 72);
-
-    const meta = el('div', 'onair-chip-meta');
-    meta.appendChild(el('div', 'onair-chip-title', m.title));
-    const subParts: string[] = [];
-    if (m.productionYear) subParts.push(String(m.productionYear));
-    if (m.runtimeMinutes) subParts.push(formatDuration(m.runtimeMinutes));
-    meta.appendChild(el('div', 'onair-chip-sub', subParts.join(' · ')));
-
-    const right = el('div', 'onair-chip-actions');
-    right.appendChild(this.renderTvClashToggle(m, data));
-
-    const rmBtn = el('button', 'onair-chip-remove');
-    rmBtn.type = 'button';
-    rmBtn.title = `Remove from ${m.date}`;
-    rmBtn.setAttribute('aria-label', `Remove ${m.title} from ${m.date}`);
-    rmBtn.appendChild(ICONS.close());
-    rmBtn.addEventListener('click', () => {
-      void this.handleUnschedule(m.movieId, m.date);
-    });
-    right.appendChild(rmBtn);
-
-    row.append(dateTag, poster, meta, right);
-    return row;
-  }
-
-  private renderTvClashToggle(m: ScheduledMovieView, data: MoviesPlanResponse): HTMLElement {
-    const tvCount = m.eveningTvShowCount ?? 0;
-    const effectivePause = m.effectivePauseEveningTv ?? this.defaultPauseSetting(data);
-
-    if (tvCount === 0) {
-      const clear = el('span', 'onair-clash-clear', 'Clear');
-      clear.title = 'No recurring evening TV shows scheduled on this weekday';
-      return clear;
-    }
-
-    const titles = (m.eveningTvShowTitles ?? []).join(', ');
-    const rt = m.eveningTvRuntimeMinutes ? ` (${formatDuration(m.eveningTvRuntimeMinutes)})` : '';
-    const btn = el(
-      'button',
-      `onair-clash-toggle ${effectivePause ? 'is-paused' : 'is-coexist'}`,
-      effectivePause ? `Pauses ${tvCount} TV` : `With ${tvCount} TV`,
-    );
-    btn.type = 'button';
-    btn.setAttribute('aria-pressed', String(effectivePause));
-    btn.title = effectivePause
-      ? `Movie Night pauses evening Library TV: ${titles}${rt}. Click to keep both on Home.`
-      : `Coexists alongside evening TV: ${titles}${rt}. Click to pause evening Library TV on Home.`;
-
-    btn.addEventListener('click', () => {
-      const nextPause = !effectivePause;
-      const defaultPause = this.defaultPauseSetting(data);
-      // Store explicit override (or null when matching global default cleanly)
-      const override = nextPause === defaultPause ? null : nextPause;
-      void this.handleSchedule(m.movieId, m.date, override);
-    });
-
-    return btn;
-  }
-
-  private renderSmartSchedulerDrawer(movie: LibraryMovieItem, data: MoviesPlanResponse): HTMLElement {
-    const occupied = collectOccupiedMovieDates(data);
-    const defaultPause = this.defaultPauseSetting(data);
-    const pauseValue = this.draftPauseEveningTv ?? defaultPause;
-
-    const drawer = el('section', 'onair-movie-scheduler');
-    drawer.setAttribute('aria-label', `Schedule ${movie.title}`);
-
-    // Top row: movie identity + Closest free / Next toggle + close button
-    const top = el('div', 'onair-sched-head');
-
-    const identity = el('div', 'onair-sched-movie');
-    identity.appendChild(
-      createPosterElement(movie.movieId, movie.imageTag, movie.title, 'onair-sched-poster', 64),
-    );
-    const idText = el('div', 'onair-sched-movie-text');
-    idText.append(
-      el('span', 'onair-sched-kicker', 'Plan date for'),
-      el('span', 'onair-sched-title', movie.title),
-    );
-    identity.appendChild(idText);
-
-    const modeSeg = el('div', 'onair-sched-mode-seg');
-    modeSeg.setAttribute('role', 'group');
-    modeSeg.setAttribute('aria-label', 'Weekday assignment mode');
-
-    const freeBtn = el('button', 'onair-sched-mode-btn', 'Closest free');
-    freeBtn.type = 'button';
-    freeBtn.setAttribute('aria-pressed', String(this.weekdayMode === 'closestFree'));
-    freeBtn.classList.toggle('is-active', this.weekdayMode === 'closestFree');
-    freeBtn.title = 'Pick the nearest occurrence of a weekday that has no movie scheduled yet';
-    freeBtn.addEventListener('click', () => {
-      if (this.weekdayMode !== 'closestFree') {
-        this.weekdayMode = 'closestFree';
+    const nav = el('div', 'onair-movie-cal-nav');
+    const prevBtn = el('button', 'onair-cal-nav-btn');
+    prevBtn.type = 'button';
+    prevBtn.disabled = this.weekOffset <= 0;
+    prevBtn.title = 'Previous 7 evenings';
+    prevBtn.setAttribute('aria-label', 'Previous 7 evenings');
+    prevBtn.appendChild(ICONS.chevronLeft(13));
+    prevBtn.addEventListener('click', () => {
+      if (this.weekOffset > 0) {
+        this.weekOffset--;
         this.render();
       }
     });
 
-    const nextBtn = el('button', 'onair-sched-mode-btn', 'Next');
-    nextBtn.type = 'button';
-    nextBtn.setAttribute('aria-pressed', String(this.weekdayMode === 'next'));
-    nextBtn.classList.toggle('is-active', this.weekdayMode === 'next');
-    nextBtn.title = 'Pick the next upcoming occurrence of a weekday (+1 to +7 days)';
-    nextBtn.addEventListener('click', () => {
-      if (this.weekdayMode !== 'next') {
-        this.weekdayMode = 'next';
-        this.render();
-      }
-    });
-
-    modeSeg.append(freeBtn, nextBtn);
-
-    const closeBtn = el('button', 'onair-chip-remove');
-    closeBtn.type = 'button';
-    closeBtn.title = 'Close scheduler';
-    closeBtn.setAttribute('aria-label', 'Close date scheduler');
-    closeBtn.appendChild(ICONS.close());
-    closeBtn.addEventListener('click', () => {
-      this.schedulingMovie = null;
+    const todayBtn = el('button', 'onair-cal-nav-today', 'This week');
+    todayBtn.type = 'button';
+    todayBtn.disabled = this.weekOffset === 0;
+    todayBtn.addEventListener('click', () => {
+      this.weekOffset = 0;
       this.render();
     });
 
-    top.append(identity, modeSeg, closeBtn);
-    drawer.appendChild(top);
+    const nextBtn = el('button', 'onair-cal-nav-btn');
+    nextBtn.type = 'button';
+    nextBtn.title = 'Next 7 evenings';
+    nextBtn.setAttribute('aria-label', 'Next 7 evenings');
+    nextBtn.appendChild(ICONS.chevronRight(13));
+    nextBtn.addEventListener('click', () => {
+      this.weekOffset++;
+      this.render();
+    });
 
-    // Middle row: 7 weekday smart buttons (Mon..Sun) showing exact resolved date + evening TV load
-    const weekGrid = el('div', 'onair-sched-weekdays');
+    nav.append(prevBtn, todayBtn, nextBtn);
+    bar.appendChild(nav);
+    sec.appendChild(bar);
+
+    const allSched = this.allScheduled(data);
+    const schedByDate = new Map<string, ScheduledMovieView[]>();
+    for (const sm of allSched) {
+      const list = schedByDate.get(sm.date) ?? [];
+      list.push(sm);
+      schedByDate.set(sm.date, list);
+    }
+
+    const grid = el('div', 'onair-movie-cal-grid');
+    const visibleDates = new Set<string>();
+
+    for (let i = 0; i < 7; i++) {
+      const iso = addDaysIso(startIso, i);
+      visibleDates.add(iso);
+      const weekday = getIsoWeekdayFromIsoDate(iso);
+      const movies = schedByDate.get(iso) ?? [];
+      const load = getTvEveningLoadForDate(iso, data.weekdayTvEveningLoads);
+      const tvCount = load ? load.libraryShowCount + load.airingShowCount : 0;
+
+      const dayCol = el('div', 'onair-movie-cal-day');
+      if (iso === data.todayDate) dayCol.classList.add('is-today');
+      if (this.selectedTargetDate === iso) dayCol.classList.add('is-target');
+      if (movies.length > 0) dayCol.classList.add('has-movie');
+
+      // Day header
+      const dayHead = el('div', 'onair-movie-cal-day-head');
+      const dayTitle = iso === data.todayDate
+        ? 'Tonight'
+        : iso === data.tomorrowDate
+          ? 'Tomorrow'
+          : WEEKDAY_SHORT[weekday];
+      dayHead.append(
+        el('span', 'onair-movie-cal-day-name', dayTitle),
+        el('span', 'onair-movie-cal-day-date', formatShortDate(iso)),
+      );
+      dayCol.appendChild(dayHead);
+
+      // Subtle TV evening load pill
+      const tvBadge = el(
+        'div',
+        `onair-movie-cal-tv ${tvCount === 0 ? 'is-free' : 'has-tv'}`,
+        tvCount === 0 ? 'Free' : `${tvCount} TV`,
+      );
+      if (tvCount > 0 && load) {
+        tvBadge.title = `Evening TV: ${load.showTitles.join(', ')} (${formatDuration(load.totalRuntimeMinutes)})`;
+      } else {
+        tvBadge.title = 'No evening TV shows scheduled';
+      }
+      dayCol.appendChild(tvBadge);
+
+      // Scheduled movie tile(s) OR clean clickable/droppable empty slot
+      const slotBody = el('div', 'onair-movie-cal-slot');
+      if (movies.length > 0) {
+        for (const m of movies) {
+          const item = el('div', 'onair-movie-cal-item');
+          if (m.isPlayed) item.classList.add('is-played');
+          if (this.selectedMovie?.movieId === m.movieId) item.classList.add('is-selected');
+          item.title = `${m.title} (${formatDuration(m.runtimeMinutes)}) — click to adjust`;
+
+          item.appendChild(
+            createPosterElement(m.movieId, m.imageTag, m.title, 'onair-movie-cal-poster', 120),
+          );
+
+          const rmBtn = el('button', 'onair-movie-cal-rm');
+          rmBtn.type = 'button';
+          rmBtn.title = `Remove ${m.title}`;
+          rmBtn.setAttribute('aria-label', `Remove ${m.title} from ${dayTitle}`);
+          rmBtn.appendChild(ICONS.close(10));
+          rmBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void this.handleUnschedule(m.movieId, m.date);
+          });
+          item.appendChild(rmBtn);
+
+          if ((m.eveningTvShowCount ?? 0) > 0) {
+            const effectivePause = m.effectivePauseEveningTv ?? this.defaultPauseSetting(data);
+            const clashDot = el(
+              'button',
+              `onair-movie-cal-clash ${effectivePause ? 'is-paused' : 'is-coexist'}`,
+              effectivePause ? 'TV paused' : '+ TV',
+            );
+            clashDot.type = 'button';
+            clashDot.title = effectivePause
+              ? 'Pauses evening Library TV on Home. Click to show both.'
+              : 'Shows alongside evening TV on Home. Click to pause Library TV.';
+            clashDot.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const nextPause = !effectivePause;
+              const override = nextPause === this.defaultPauseSetting(data) ? null : nextPause;
+              void this.handleSchedule(m.movieId, m.date, override);
+            });
+            item.appendChild(clashDot);
+          }
+
+          item.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const found = this.findMovieMeta(m.movieId, data);
+            if (found) {
+              this.selectedMovie = found;
+              this.selectedTargetDate = m.date;
+              this.render();
+            }
+          });
+
+          slotBody.appendChild(item);
+        }
+      } else {
+        const emptyBtn = el('button', 'onair-movie-cal-empty');
+        emptyBtn.type = 'button';
+        emptyBtn.title = `Plan a movie for ${formatWeekdayAndDate(iso, data.todayDate)}`;
+        emptyBtn.append(
+          ICONS.plus(12),
+          el('span', '', this.selectedTargetDate === iso ? 'Selected' : 'Plan'),
+        );
+        emptyBtn.addEventListener('click', () => {
+          if (this.selectedMovie) {
+            void this.handleSchedule(this.selectedMovie.movieId, iso);
+          } else {
+            this.selectedTargetDate = this.selectedTargetDate === iso ? null : iso;
+            this.render();
+          }
+        });
+        slotBody.appendChild(emptyBtn);
+      }
+      dayCol.appendChild(slotBody);
+
+      // Drag-and-drop dropzone onto any evening column
+      let dragDepth = 0;
+      dayCol.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        dragDepth++;
+        dayCol.classList.add('is-drop-target');
+      });
+      dayCol.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+      dayCol.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) dayCol.classList.remove('is-drop-target');
+      });
+      dayCol.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        dayCol.classList.remove('is-drop-target');
+        const movieId = e.dataTransfer?.getData(MOVIE_DRAG_MIME) || e.dataTransfer?.getData('text/plain');
+        if (movieId) {
+          void this.handleSchedule(movieId, iso);
+        }
+      });
+
+      grid.appendChild(dayCol);
+    }
+    sec.appendChild(grid);
+
+    // Compact single-line strip for scheduled movies outside the currently visible 7-day window
+    const outsideMovies = allSched.filter((m) => !visibleDates.has(m.date));
+    if (outsideMovies.length > 0) {
+      const laterBar = el('div', 'onair-movie-later-bar');
+      laterBar.appendChild(el('span', 'onair-movie-later-label', 'Also planned:'));
+      for (const m of outsideMovies.slice(0, 6)) {
+        const chip = el('div', 'onair-movie-later-chip');
+        const jumpBtn = el('button', 'onair-movie-later-jump');
+        jumpBtn.type = 'button';
+        jumpBtn.textContent = `${formatWeekdayAndDate(m.date, data.todayDate)} · ${m.title}`;
+        jumpBtn.addEventListener('click', () => {
+          const found = this.findMovieMeta(m.movieId, data);
+          if (found) this.selectedMovie = found;
+          this.selectedTargetDate = m.date;
+          this.render();
+        });
+        const rmBtn = el('button', 'onair-movie-later-rm');
+        rmBtn.type = 'button';
+        rmBtn.setAttribute('aria-label', `Remove ${m.title} from ${m.date}`);
+        rmBtn.appendChild(ICONS.close(10));
+        rmBtn.addEventListener('click', () => void this.handleUnschedule(m.movieId, m.date));
+        chip.append(jumpBtn, rmBtn);
+        laterBar.appendChild(chip);
+      }
+      if (outsideMovies.length > 6) {
+        laterBar.appendChild(el('span', 'onair-movie-later-more', `+${outsideMovies.length - 6} more`));
+      }
+      sec.appendChild(laterBar);
+    }
+
+    return sec;
+  }
+
+  // ---------- Left Bottom: Unified Watchlist / Browse / Search Shelf (Zero Duplicate Lists!) ----------
+  private populateShelf(container: HTMLElement, data: MoviesPlanResponse): void {
+    container.replaceChildren();
+    const isSearching = this.searchQuery.trim().length > 0;
+
+    const head = el('div', 'onair-movie-shelf-head');
+
+    if (isSearching) {
+      head.appendChild(
+        el('div', 'onair-movie-shelf-search-title', `Library Matches (${this.searchResults.length})`),
+      );
+      const clearLink = el('button', 'onair-btn-quiet onair-btn-xs', 'Back to Watchlist');
+      clearLink.type = 'button';
+      clearLink.addEventListener('click', () => {
+        this.searchQuery = '';
+        this.searchResults = [];
+        this.render();
+      });
+      head.appendChild(clearLink);
+    } else {
+      const tabs = el('div', 'onair-movie-shelf-tabs');
+      tabs.setAttribute('role', 'tablist');
+
+      const wlTab = el('button', 'onair-tab-btn', `Watchlist (${data.watchlist.length})`);
+      wlTab.type = 'button';
+      wlTab.setAttribute('role', 'tab');
+      wlTab.setAttribute('aria-selected', String(this.shelfMode === 'watchlist'));
+      wlTab.classList.toggle('is-active', this.shelfMode === 'watchlist');
+      wlTab.addEventListener('click', () => {
+        this.shelfMode = 'watchlist';
+        this.populateShelf(container, data);
+      });
+
+      const browseTab = el('button', 'onair-tab-btn', 'Browse Library');
+      browseTab.type = 'button';
+      browseTab.setAttribute('role', 'tab');
+      browseTab.setAttribute('aria-selected', String(this.shelfMode === 'browse'));
+      browseTab.classList.toggle('is-active', this.shelfMode === 'browse');
+      browseTab.addEventListener('click', () => {
+        this.shelfMode = 'browse';
+        void this.ensureBrowseLoaded();
+        this.populateShelf(container, data);
+      });
+
+      tabs.append(wlTab, browseTab);
+      head.appendChild(tabs);
+
+      if (this.selectedTargetDate) {
+        const hint = el(
+          'span',
+          'onair-movie-target-pill',
+          `Assigning to ${this.formatDateFriendly(this.selectedTargetDate, data)}`,
+        );
+        head.appendChild(hint);
+      } else {
+        head.appendChild(el('span', 'onair-movie-shelf-hint', 'Drag onto an evening above or click to plan'));
+      }
+    }
+
+    container.appendChild(head);
+
+    const scroll = el('div', 'onair-movie-shelf-scroll');
+    const items = isSearching
+      ? this.searchResults
+      : this.shelfMode === 'watchlist'
+        ? data.watchlist
+        : this.browseMovies;
+
+    if (!isSearching && this.shelfMode === 'browse' && this.browseLoading && items.length === 0) {
+      scroll.appendChild(el('div', 'onair-movie-empty', 'Loading library movies…'));
+    } else if (items.length === 0) {
+      const msg = isSearching
+        ? 'No matching movies found in your library.'
+        : this.shelfMode === 'watchlist'
+          ? 'Your watchlist is empty. Search above or switch to Browse Library to bookmark movies.'
+          : 'No movies found in your Jellyfin library.';
+      scroll.appendChild(el('div', 'onair-movie-empty', msg));
+    } else {
+      const grid = el('div', 'onair-movie-grid');
+      for (const movie of items) {
+        grid.appendChild(this.renderCleanMovieCard(movie, data));
+      }
+      scroll.appendChild(grid);
+    }
+
+    container.appendChild(scroll);
+  }
+
+  private renderCleanMovieCard(movie: LibraryMovieItem, data: MoviesPlanResponse): HTMLElement {
+    const isSelected = this.selectedMovie?.movieId === movie.movieId;
+    const inWatchlist = data.watchlist.some((w) => w.movieId === movie.movieId);
+    const plannedDates = this.allScheduled(data)
+      .filter((m) => m.movieId === movie.movieId)
+      .map((m) => m.date);
+
+    const card = el('div', 'onair-mcard');
+    card.draggable = true;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    if (movie.isPlayed) card.classList.add('is-played');
+    if (isSelected) card.classList.add('is-selected');
+
+    card.addEventListener('dragstart', (e) => {
+      card.classList.add('is-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.setData(MOVIE_DRAG_MIME, movie.movieId);
+        e.dataTransfer.setData('text/plain', movie.movieId);
+        e.dataTransfer.effectAllowed = 'copy';
+      }
+    });
+    card.addEventListener('dragend', () => card.classList.remove('is-dragging'));
+
+    card.addEventListener('click', () => {
+      this.selectedMovie = movie;
+      this.draftPauseEveningTv = null;
+      this.render();
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.target !== card) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this.selectedMovie = movie;
+        this.draftPauseEveningTv = null;
+        this.render();
+      }
+    });
+
+    card.appendChild(
+      createPosterElement(movie.movieId, movie.imageTag, movie.title, 'onair-mcard-poster', 140),
+    );
+
+    const body = el('div', 'onair-mcard-body');
+
+    const topRow = el('div', 'onair-mcard-top');
+    const titleEl = el('div', 'onair-mcard-title', movie.title);
+    titleEl.title = movie.title;
+
+    const bmBtn = el('button', `onair-mcard-bm ${inWatchlist ? 'is-saved' : ''}`);
+    bmBtn.type = 'button';
+    bmBtn.title = inWatchlist ? 'Remove from Watchlist' : 'Save to Watchlist';
+    bmBtn.setAttribute('aria-label', inWatchlist ? `Remove ${movie.title} from Watchlist` : `Save ${movie.title} to Watchlist`);
+    bmBtn.setAttribute('aria-pressed', String(inWatchlist));
+    bmBtn.appendChild(ICONS.bookmark(inWatchlist, 13));
+    bmBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void (inWatchlist
+        ? this.handleRemoveWatchlist(movie)
+        : this.handleAddWatchlist(movie));
+    });
+    topRow.append(titleEl, bmBtn);
+
+    const metaParts: string[] = [];
+    if (movie.productionYear) metaParts.push(String(movie.productionYear));
+    if (movie.runtimeMinutes) metaParts.push(formatDuration(movie.runtimeMinutes));
+    if (movie.isPlayed) metaParts.push('Watched');
+    const subEl = el('div', 'onair-mcard-sub', metaParts.join(' · '));
+
+    const footRow = el('div', 'onair-mcard-foot');
+    if (plannedDates.length > 0) {
+      const label = this.formatDateFriendly(plannedDates[0], data);
+      footRow.appendChild(
+        el(
+          'span',
+          'onair-movie-date-pill',
+          plannedDates.length > 1 ? `${label} +${plannedDates.length - 1}` : label,
+        ),
+      );
+    }
+
+    const targetIso = this.selectedTargetDate ?? data.todayDate;
+    const alreadyOnTarget = plannedDates.includes(targetIso);
+    const quickLabel = alreadyOnTarget
+      ? `${this.formatDateFriendly(targetIso, data)} ✓`
+      : this.selectedTargetDate
+        ? `Assign ${formatShortDate(targetIso)}`
+        : 'Tonight';
+
+    const quickBtn = el(
+      'button',
+      `onair-mcard-quick ${alreadyOnTarget ? 'is-active' : ''}`,
+      quickLabel,
+    );
+    quickBtn.type = 'button';
+    quickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void (alreadyOnTarget
+        ? this.handleUnschedule(movie.movieId, targetIso)
+        : this.handleSchedule(movie.movieId, targetIso));
+    });
+    footRow.appendChild(quickBtn);
+
+    body.append(topRow, subEl, footRow);
+    card.appendChild(body);
+    return card;
+  }
+
+  // ---------- Right Docked Scheduler Rail (Exact Same Architectural Language as TV Inspector!) ----------
+  private renderRightRail(data: MoviesPlanResponse): HTMLElement {
+    const aside = el('aside', 'onair-inspector onair-movie-rail');
+    const occupied = collectOccupiedMovieDates(data);
+    const freeEvenings = findNextFreeEvenings(data.todayDate, occupied, data.weekdayTvEveningLoads, 3);
+
+    if (!this.selectedMovie) {
+      aside.setAttribute('aria-label', 'Movie evening planner helper');
+      const head = el('div', 'onair-unassigned-head');
+      const titleWrap = el('div', 'onair-unassigned-title-wrap');
+      titleWrap.append(
+        el('h2', 'onair-unassigned-title', 'Plan a Movie Night'),
+        el('p', 'onair-unassigned-sub', 'Click any movie to schedule, or drag a poster onto an evening.'),
+      );
+      head.appendChild(titleWrap);
+      aside.appendChild(head);
+
+      const body = el('div', 'onair-inspector-body');
+
+      if (this.selectedTargetDate) {
+        const targetCard = el('div', 'onair-movie-rail-target');
+        targetCard.append(
+          el('div', 'onair-inspector-label', 'Selected evening'),
+          el('div', 'onair-movie-rail-target-date', this.formatDateFriendly(this.selectedTargetDate, data)),
+          el('div', 'onair-inspector-hint', 'Click the Assign button on any movie card to pin it here.'),
+        );
+        const clearTarget = el('button', 'onair-btn-quiet onair-btn-xs', 'Clear selection');
+        clearTarget.type = 'button';
+        clearTarget.addEventListener('click', () => {
+          this.selectedTargetDate = null;
+          this.render();
+        });
+        targetCard.appendChild(clearTarget);
+        body.appendChild(targetCard);
+      }
+
+      if (freeEvenings.length > 0) {
+        const freeSec = el('div', 'onair-inspector-section');
+        freeSec.appendChild(el('div', 'onair-inspector-label', 'Next open evenings'));
+        const freeList = el('div', 'onair-movie-free-list');
+        for (const ev of freeEvenings) {
+          const btn = el('button', 'onair-movie-free-row');
+          btn.type = 'button';
+          btn.classList.toggle('is-active', this.selectedTargetDate === ev.date);
+          btn.append(
+            el('span', 'onair-movie-free-date', this.formatDateFriendly(ev.date, data)),
+            el(
+              'span',
+              `onair-movie-cal-tv ${ev.tvCount === 0 ? 'is-free' : 'has-tv'}`,
+              ev.tvCount === 0 ? 'Clear' : `${ev.tvCount} TV`,
+            ),
+          );
+          btn.addEventListener('click', () => {
+            this.selectedTargetDate = this.selectedTargetDate === ev.date ? null : ev.date;
+            this.render();
+          });
+          freeList.appendChild(btn);
+        }
+        freeSec.appendChild(freeList);
+        body.appendChild(freeSec);
+      }
+
+      const clashInfo = el('div', 'onair-inspector-section');
+      clashInfo.append(
+        el('div', 'onair-inspector-label', 'Evening TV clash rule'),
+        el(
+          'div',
+          'onair-inspector-hint',
+          this.defaultPauseSetting(data)
+            ? 'Default: Movie Nights pause recurring evening Library TV on Home (overrideable per movie).'
+            : 'Default: Movies appear alongside evening TV on Home (overrideable per movie).',
+        ),
+      );
+      body.appendChild(clashInfo);
+
+      aside.appendChild(body);
+      return aside;
+    }
+
+    // Selected movie detail & smart scheduler rail
+    const movie = this.selectedMovie;
+    aside.setAttribute('aria-label', `Schedule ${movie.title}`);
+    const defaultPause = this.defaultPauseSetting(data);
+    const pauseValue = this.draftPauseEveningTv ?? defaultPause;
+    const inWatchlist = data.watchlist.some((w) => w.movieId === movie.movieId);
+    const movieSchedules = this.allScheduled(data).filter((m) => m.movieId === movie.movieId);
+
+    const head = el('div', 'onair-inspector-head');
+    head.appendChild(
+      createPosterElement(movie.movieId, movie.imageTag, movie.title, 'onair-inspector-poster', 140),
+    );
+    const info = el('div', 'onair-inspector-title-wrap');
+    const titleEl = el('h2', 'onair-inspector-title', movie.title);
+    titleEl.title = movie.title;
+    const metaBits: string[] = [];
+    if (movie.productionYear) metaBits.push(String(movie.productionYear));
+    if (movie.runtimeMinutes) metaBits.push(formatDuration(movie.runtimeMinutes));
+    info.append(titleEl, el('div', 'onair-inspector-sub', metaBits.join(' · ')));
+
+    const closeBtn = el('button', 'onair-inspector-close');
+    closeBtn.type = 'button';
+    closeBtn.title = 'Close movie planner';
+    closeBtn.setAttribute('aria-label', 'Close movie planner');
+    closeBtn.appendChild(ICONS.close());
+    closeBtn.addEventListener('click', () => {
+      this.selectedMovie = null;
+      this.render();
+    });
+
+    head.append(info, closeBtn);
+    aside.appendChild(head);
+
+    const body = el('div', 'onair-inspector-body');
+
+    const scheduleWithPause = (iso: string) => {
+      const override = pauseValue === defaultPause ? null : pauseValue;
+      void this.handleSchedule(movie.movieId, iso, override);
+    };
+
+    // 1. Quick Pick (Tonight / Tomorrow / Next Free)
+    const quickSec = el('div', 'onair-inspector-section');
+    quickSec.appendChild(el('div', 'onair-inspector-label', 'Quick schedule'));
+    const quickRow = el('div', 'onair-movie-quick-grid');
+
+    const isTonight = movieSchedules.some((s) => s.date === data.todayDate);
+    const tonightBtn = el('button', `onair-movie-qbtn ${isTonight ? 'is-active' : ''}`, isTonight ? 'Tonight ✓' : 'Tonight');
+    tonightBtn.type = 'button';
+    tonightBtn.addEventListener('click', () => {
+      if (isTonight) void this.handleUnschedule(movie.movieId, data.todayDate);
+      else scheduleWithPause(data.todayDate);
+    });
+
+    const isTomorrow = movieSchedules.some((s) => s.date === data.tomorrowDate);
+    const tmrBtn = el('button', `onair-movie-qbtn ${isTomorrow ? 'is-active' : ''}`, isTomorrow ? 'Tomorrow ✓' : 'Tomorrow');
+    tmrBtn.type = 'button';
+    tmrBtn.addEventListener('click', () => {
+      if (isTomorrow) void this.handleUnschedule(movie.movieId, data.tomorrowDate);
+      else scheduleWithPause(data.tomorrowDate);
+    });
+
+    quickRow.append(tonightBtn, tmrBtn);
+    quickSec.appendChild(quickRow);
+
+    if (freeEvenings[0]) {
+      const nextFree = freeEvenings[0];
+      const freeBtn = el('button', 'onair-movie-nextfree-btn');
+      freeBtn.type = 'button';
+      freeBtn.append(
+        el('span', 'onair-movie-nextfree-lbl', 'Next free evening'),
+        el('span', 'onair-movie-nextfree-date', this.formatDateFriendly(nextFree.date, data)),
+      );
+      freeBtn.addEventListener('click', () => scheduleWithPause(nextFree.date));
+      quickSec.appendChild(freeBtn);
+    }
+    body.appendChild(quickSec);
+
+    // 2. Smart Weekday Picker (Closest free vs Next)
+    const wdSec = el('div', 'onair-inspector-section');
+    const wdHead = el('div', 'onair-movie-rail-row');
+    wdHead.appendChild(el('div', 'onair-inspector-label', 'Pick weekday'));
+    const modeSeg = el('div', 'onair-sched-mode-seg');
+    const freeModeBtn = el('button', 'onair-sched-mode-btn', 'Closest free');
+    freeModeBtn.type = 'button';
+    freeModeBtn.classList.toggle('is-active', this.weekdayMode === 'closestFree');
+    freeModeBtn.addEventListener('click', () => {
+      this.weekdayMode = 'closestFree';
+      this.render();
+    });
+    const nextModeBtn = el('button', 'onair-sched-mode-btn', 'Next');
+    nextModeBtn.type = 'button';
+    nextModeBtn.classList.toggle('is-active', this.weekdayMode === 'next');
+    nextModeBtn.addEventListener('click', () => {
+      this.weekdayMode = 'next';
+      this.render();
+    });
+    modeSeg.append(freeModeBtn, nextModeBtn);
+    wdHead.appendChild(modeSeg);
+    wdSec.appendChild(wdHead);
+
+    const wdGrid = el('div', 'onair-movie-wd-grid');
     for (const day of ALL_WEEKDAYS) {
-      const targetDate =
-        this.weekdayMode === 'closestFree'
-          ? resolveClosestFreeWeekday(data.todayDate, day, occupied)
-          : resolveNextWeekday(data.todayDate, day);
+      const targetDate = this.weekdayMode === 'closestFree'
+        ? resolveClosestFreeWeekday(data.todayDate, day, occupied)
+        : resolveNextWeekday(data.todayDate, day);
       const isDateOccupied = occupied.has(targetDate);
       const load = getTvEveningLoadForDate(targetDate, data.weekdayTvEveningLoads);
       const tvCount = load ? load.libraryShowCount + load.airingShowCount : 0;
 
-      const btn = el('button', 'onair-sched-day-btn');
+      const btn = el('button', 'onair-movie-wd-btn');
       btn.type = 'button';
-      if (tvCount === 0) btn.classList.add('is-clear');
       if (isDateOccupied) btn.classList.add('is-occupied');
-
-      const dayName = el('span', 'onair-sched-day-name', WEEKDAY_SHORT[day]);
-      const dateStr = el(
-        'span',
-        'onair-sched-day-date',
-        formatShortDateWithYear(targetDate, data.todayDate),
+      btn.title = `${this.weekdayMode === 'closestFree' ? 'Closest free' : 'Next'} ${WEEKDAY_SHORT[day]}: ${targetDate}${tvCount > 0 ? ` · ${tvCount} TV` : ' · Clear evening'}`;
+      btn.append(
+        el('span', 'onair-movie-wd-name', WEEKDAY_SHORT[day]),
+        el('span', 'onair-movie-wd-date', formatShortDate(targetDate)),
+        el('span', `onair-movie-wd-dot ${tvCount === 0 ? 'is-free' : 'has-tv'}`),
       );
-      const tvCue = el(
-        'span',
-        `onair-sched-day-tv ${tvCount > 0 ? 'has-tv' : 'is-free'}`,
-        tvCount > 0 ? `${tvCount} TV` : 'Clear',
-      );
-
-      const tipParts = [
-        `${this.weekdayMode === 'closestFree' ? 'Closest free' : 'Next'} ${WEEKDAY_SHORT[day]}: ${targetDate}`,
-      ];
-      if (isDateOccupied) tipParts.push('Another movie is already scheduled on this date');
-      if (tvCount > 0 && load) {
-        tipParts.push(`Evening TV: ${load.showTitles.join(', ')} (${formatDuration(load.totalRuntimeMinutes)})`);
-      } else {
-        tipParts.push('No recurring evening TV shows');
-      }
-      btn.title = tipParts.join(' · ');
-
-      btn.append(dayName, dateStr, tvCue);
-      btn.addEventListener('click', () => {
-        const override = pauseValue === defaultPause ? null : pauseValue;
-        this.schedulingMovie = null;
-        void this.handleSchedule(movie.movieId, targetDate, override);
-      });
-
-      weekGrid.appendChild(btn);
+      btn.addEventListener('click', () => scheduleWithPause(targetDate));
+      wdGrid.appendChild(btn);
     }
-    drawer.appendChild(weekGrid);
+    wdSec.appendChild(wdGrid);
+    body.appendChild(wdSec);
 
-    // Bottom row: Any future date picker + live TV clash preview + per-movie pause toggle
-    const foot = el('div', 'onair-sched-foot');
-
-    const dateGroup = el('div', 'onair-sched-date-group');
-    const dateLbl = el('label', 'onair-sched-date-lbl', 'Any date');
-    dateLbl.htmlFor = 'onair-movie-custom-date';
-
+    // 3. Any Future Date + TV Clash rule
+    const customSec = el('div', 'onair-inspector-section');
+    customSec.appendChild(el('label', 'onair-inspector-label', 'Any future date'));
+    const dateRow = el('div', 'onair-movie-custom-row');
     const dateInput = document.createElement('input');
-    dateInput.id = 'onair-movie-custom-date';
     dateInput.type = 'date';
     dateInput.className = 'onair-input onair-sched-date-input';
+    dateInput.setAttribute('aria-label', 'Choose any future date for movie');
     dateInput.min = data.todayDate;
     const defaultCustom = this.customDateValue && this.customDateValue >= data.todayDate
       ? this.customDateValue
-      : resolveClosestFreeWeekday(data.todayDate, 5 as IsoWeekday, occupied);
+      : (freeEvenings[0]?.date ?? resolveClosestFreeWeekday(data.todayDate, 5 as IsoWeekday, occupied));
     dateInput.value = defaultCustom;
     this.customDateValue = defaultCustom;
-
-    const dateHint = el('span', 'onair-sched-date-hint');
-    const updateDateHint = (iso: string) => {
-      if (!iso) {
-        dateHint.textContent = '';
-        return;
-      }
-      const load = getTvEveningLoadForDate(iso, data.weekdayTvEveningLoads);
-      const count = load ? load.libraryShowCount + load.airingShowCount : 0;
-      const hasMovie = occupied.has(iso);
-      const bits: string[] = [];
-      if (hasMovie) bits.push('Has movie');
-      if (count > 0 && load) {
-        bits.push(`${count} TV (${formatDuration(load.totalRuntimeMinutes)})`);
-      } else {
-        bits.push('Clear evening');
-      }
-      dateHint.textContent = bits.join(' · ');
-    };
-    updateDateHint(defaultCustom);
-
-    dateInput.addEventListener('change', () => {
-      this.customDateValue = dateInput.value;
-      updateDateHint(dateInput.value);
-    });
 
     const assignBtn = el('button', 'onair-btn-primary onair-btn-xs', 'Assign');
     assignBtn.type = 'button';
     assignBtn.addEventListener('click', () => {
-      const chosen = dateInput.value.trim();
-      if (!chosen) return;
-      const override = pauseValue === defaultPause ? null : pauseValue;
-      this.schedulingMovie = null;
-      void this.handleSchedule(movie.movieId, chosen, override);
+      if (dateInput.value.trim()) scheduleWithPause(dateInput.value.trim());
     });
+    dateRow.append(dateInput, assignBtn);
+    customSec.appendChild(dateRow);
 
-    dateGroup.append(dateLbl, dateInput, assignBtn, dateHint);
+    const dateHint = el('div', 'onair-inspector-hint');
+    const updateDateHint = (iso: string) => {
+      const load = getTvEveningLoadForDate(iso, data.weekdayTvEveningLoads);
+      const count = load ? load.libraryShowCount + load.airingShowCount : 0;
+      const parts: string[] = [];
+      if (occupied.has(iso)) parts.push('Has movie');
+      parts.push(count > 0 && load ? `${count} TV (${formatDuration(load.totalRuntimeMinutes)})` : 'Clear evening');
+      dateHint.textContent = parts.join(' · ');
+    };
+    updateDateHint(defaultCustom);
+    dateInput.addEventListener('change', () => {
+      this.customDateValue = dateInput.value;
+      updateDateHint(dateInput.value);
+    });
+    customSec.appendChild(dateHint);
 
-    // Per-movie evening TV clash checkbox
     const pauseRow = el('label', 'onair-sched-pause-toggle');
     const pauseCheck = document.createElement('input');
     pauseCheck.type = 'checkbox';
@@ -541,191 +1016,151 @@ export class MovieModalController {
       this.draftPauseEveningTv = pauseCheck.checked;
     });
     pauseRow.append(pauseCheck, el('span', '', 'Pause evening Library TV'));
+    customSec.appendChild(pauseRow);
+    body.appendChild(customSec);
 
-    foot.append(dateGroup, pauseRow);
-    drawer.appendChild(foot);
+    // 4. Active Scheduled Dates for this movie
+    if (movieSchedules.length > 0) {
+      const plannedSec = el('div', 'onair-inspector-section');
+      plannedSec.appendChild(el('div', 'onair-inspector-label', 'Scheduled dates'));
+      const list = el('div', 'onair-movie-planned-list');
+      for (const sm of movieSchedules) {
+        const row = el('div', 'onair-movie-planned-row');
+        row.appendChild(el('span', 'onair-movie-planned-date', this.formatDateFriendly(sm.date, data)));
+        const rm = el('button', 'onair-day-row-remove');
+        rm.type = 'button';
+        rm.title = `Unschedule ${sm.date}`;
+        rm.setAttribute('aria-label', `Remove ${movie.title} from ${sm.date}`);
+        rm.appendChild(ICONS.close(12));
+        rm.addEventListener('click', () => void this.handleUnschedule(movie.movieId, sm.date));
+        row.appendChild(rm);
+        list.appendChild(row);
+      }
+      plannedSec.appendChild(list);
+      body.appendChild(plannedSec);
+    }
 
-    return drawer;
+    aside.appendChild(body);
+
+    // Footer: Watchlist toggle
+    const footer = el('div', 'onair-inspector-footer');
+    const wlBtn = el('button', 'onair-btn-quiet');
+    wlBtn.type = 'button';
+    wlBtn.append(
+      ICONS.bookmark(inWatchlist, 13),
+      el('span', '', inWatchlist ? 'In Watchlist' : 'Add to Watchlist'),
+    );
+    wlBtn.addEventListener('click', () => {
+      void (inWatchlist ? this.handleRemoveWatchlist(movie) : this.handleAddWatchlist(movie));
+    });
+    footer.appendChild(wlBtn);
+    aside.appendChild(footer);
+
+    return aside;
+  }
+
+  private formatDateFriendly(iso: string, data: MoviesPlanResponse): string {
+    if (iso === data.todayDate) return 'Tonight';
+    if (iso === data.tomorrowDate) return 'Tomorrow';
+    return formatWeekdayAndDate(iso, data.todayDate);
   }
 
   private async runMovieSearch(query: string): Promise<void> {
     const trimmed = query.trim();
+    this.searchAbort?.abort();
     if (!trimmed) {
       this.searchResults = [];
-      const container = this.managedDialog?.element.querySelector<HTMLElement>('#onair-movie-search-results');
-      if (container && this.data) this.populateSearchResults(container, this.data);
+      this.renderShelfOnly();
       return;
     }
+    const ctrl = new AbortController();
+    this.searchAbort = ctrl;
     try {
-      this.searchResults = await onAirApi.searchMovies(trimmed, 24);
-      const container = this.managedDialog?.element.querySelector<HTMLElement>('#onair-movie-search-results');
-      if (container && this.data) this.populateSearchResults(container, this.data);
+      this.searchResults = await onAirApi.searchMovies(trimmed, 24, ctrl.signal);
+      if (!ctrl.signal.aborted) {
+        this.renderShelfOnly();
+      }
     } catch {
-      // Ignore transient errors.
+      // Ignore aborted / transient errors.
     }
   }
 
-  private populateSearchResults(container: HTMLElement, data: MoviesPlanResponse): void {
-    container.replaceChildren();
-    if (!this.searchQuery.trim()) {
-      container.style.display = 'none';
-      return;
-    }
+  private enqueueMovieMutation(
+    applyOptimistic: (current: MoviesPlanResponse) => MoviesPlanResponse,
+    commitServer: () => Promise<MoviesPlanResponse>,
+    notifyHome: boolean,
+    errorMessage: string,
+  ): Promise<void> {
+    if (!this.data) return Promise.resolve();
+    const rollback = this.data;
+    const seq = ++this.mutationSeq;
 
-    container.style.display = '';
-    container.appendChild(el('h2', 'onair-movie-sec-title', `Library Matches (${this.searchResults.length})`));
+    // 0ms immediate local update
+    this.data = applyOptimistic(this.data);
+    this.render();
 
-    if (this.searchResults.length === 0) {
-      container.appendChild(el('div', 'onair-movie-empty', 'No matching movies found.'));
-      return;
-    }
+    const job = this.mutationChain.then(async () => {
+      try {
+        const fresh = await commitServer();
+        if (notifyHome) this.callbacks.onMoviesMutated();
+        if (this.managedDialog && this.mutationSeq === seq) {
+          this.data = fresh;
+          this.render();
+        }
+      } catch {
+        if (this.managedDialog && this.mutationSeq === seq) {
+          this.data = rollback;
+          this.showNotice(errorMessage);
+        }
+      }
+    });
 
-    const grid = el('div', 'onair-movie-cards-grid');
-    for (const movie of this.searchResults) {
-      grid.appendChild(this.renderMovieCard(movie, data));
-    }
-    container.appendChild(grid);
+    this.mutationChain = job.catch(() => {});
+    return job;
   }
 
-  private renderMovieCard(movie: LibraryMovieItem, data: MoviesPlanResponse): HTMLElement {
-    const card = el('div', 'onair-movie-card');
-    if (movie.isPlayed) card.classList.add('is-played');
-    const isScheduling = this.schedulingMovie?.movieId === movie.movieId;
-    if (isScheduling) card.classList.add('is-scheduling');
-
-    card.appendChild(
-      createPosterElement(movie.movieId, movie.imageTag, movie.title, 'onair-movie-card-poster', 140),
-    );
-
-    const body = el('div', 'onair-movie-card-body');
-    const titleEl = el('div', 'onair-movie-card-title', movie.title);
-    titleEl.title = movie.title;
-    body.appendChild(titleEl);
-
-    const metaParts: string[] = [];
-    if (movie.productionYear) metaParts.push(String(movie.productionYear));
-    if (movie.runtimeMinutes) metaParts.push(formatDuration(movie.runtimeMinutes));
-    if (movie.isPlayed) metaParts.push('Watched');
-    body.appendChild(el('div', 'onair-movie-card-sub', metaParts.join(' · ')));
-
-    // Subtle planned dates indicator when scheduled ahead
-    if (movie.scheduledDates && movie.scheduledDates.length > 0) {
-      const datesRow = el('div', 'onair-movie-planned-dates');
-      for (const iso of movie.scheduledDates.slice(0, 2)) {
-        const badgeText =
-          iso === data.todayDate
-            ? 'Tonight'
-            : iso === data.tomorrowDate
-              ? 'Tomorrow'
-              : formatWeekdayAndDate(iso, data.todayDate);
-        datesRow.appendChild(el('span', 'onair-movie-date-pill', badgeText));
-      }
-      if (movie.scheduledDates.length > 2) {
-        datesRow.appendChild(el('span', 'onair-movie-date-pill', `+${movie.scheduledDates.length - 2}`));
-      }
-      body.appendChild(datesRow);
-    }
-
-    const isTonight = data.tonight.some((m) => m.movieId === movie.movieId);
-    const isTomorrow = data.tomorrow.some((m) => m.movieId === movie.movieId);
-    const inWatchlist = data.watchlist.some((w) => w.movieId === movie.movieId);
-
-    const btnRow = el('div', 'onair-movie-card-actions');
-
-    const tonightBtn = el(
-      'button',
-      `onair-btn-xs ${isTonight ? 'onair-btn-accent-active' : 'onair-btn-primary'}`,
-      isTonight ? 'Tonight ✓' : 'Tonight',
-    );
-    tonightBtn.type = 'button';
-    tonightBtn.setAttribute('aria-pressed', String(isTonight));
-    tonightBtn.addEventListener('click', () => {
-      void (isTonight
-        ? this.handleUnschedule(movie.movieId, data.todayDate)
-        : this.handleSchedule(movie.movieId, data.todayDate));
-    });
-
-    const tmrBtn = el(
-      'button',
-      `onair-btn-xs ${isTomorrow ? 'onair-btn-accent-active' : 'onair-btn-quiet'}`,
-      isTomorrow ? 'Tomorrow ✓' : 'Tomorrow',
-    );
-    tmrBtn.type = 'button';
-    tmrBtn.setAttribute('aria-pressed', String(isTomorrow));
-    tmrBtn.addEventListener('click', () => {
-      void (isTomorrow
-        ? this.handleUnschedule(movie.movieId, data.tomorrowDate)
-        : this.handleSchedule(movie.movieId, data.tomorrowDate));
-    });
-
-    const planBtn = el(
-      'button',
-      `onair-btn-xs ${isScheduling ? 'onair-btn-primary' : 'onair-btn-quiet'}`,
-      isScheduling ? 'Planning…' : 'Plan…',
-    );
-    planBtn.type = 'button';
-    planBtn.setAttribute('aria-expanded', String(isScheduling));
-    planBtn.title = 'Assign Next [Weekday], Closest free [Weekday], or any future date';
-    planBtn.addEventListener('click', () => {
-      if (isScheduling) {
-        this.schedulingMovie = null;
-      } else {
-        this.schedulingMovie = movie;
-        this.draftPauseEveningTv = null;
-      }
-      this.render();
-      if (this.schedulingMovie) {
-        this.managedDialog?.element
-          .querySelector<HTMLElement>('.onair-movie-scheduler')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    });
-
-    const wlBtn = el('button', 'onair-btn-xs onair-btn-quiet', inWatchlist ? '− List' : '+ List');
-    wlBtn.type = 'button';
-    wlBtn.title = inWatchlist ? 'Remove from Watchlist' : 'Add to Watchlist';
-    wlBtn.setAttribute('aria-pressed', String(inWatchlist));
-    wlBtn.addEventListener('click', () => {
-      void (inWatchlist
-        ? this.handleRemoveWatchlist(movie.movieId)
-        : this.handleAddWatchlist(movie.movieId));
-    });
-
-    btnRow.append(tonightBtn, tmrBtn, planBtn, wlBtn);
-    body.appendChild(btnRow);
-    card.appendChild(body);
-    return card;
-  }
-
-  private async handleSchedule(
+  private handleSchedule(
     movieId: string,
     date: string,
     pauseEveningTvOverride?: boolean | null,
   ): Promise<void> {
-    this.data = await onAirApi.scheduleMovie(movieId, date, pauseEveningTvOverride);
-    if (this.searchQuery.trim()) {
-      this.searchResults = await onAirApi.searchMovies(this.searchQuery.trim(), 24);
-    }
-    this.callbacks.onMoviesMutated();
-    this.render();
+    if (!this.data) return Promise.resolve();
+    const meta = this.findMovieMeta(movieId, this.data);
+    return this.enqueueMovieMutation(
+      (cur) =>
+        meta
+          ? applyOptimisticScheduleMovie(cur, meta, date, pauseEveningTvOverride)
+          : cur,
+      () => onAirApi.scheduleMovie(movieId, date, pauseEveningTvOverride),
+      true,
+      'Could not schedule movie. Please try again.',
+    );
   }
 
-  private async handleUnschedule(movieId: string, date: string): Promise<void> {
-    this.data = await onAirApi.unscheduleMovie(movieId, date);
-    if (this.searchQuery.trim()) {
-      this.searchResults = await onAirApi.searchMovies(this.searchQuery.trim(), 24);
-    }
-    this.callbacks.onMoviesMutated();
-    this.render();
+  private handleUnschedule(movieId: string, date: string): Promise<void> {
+    return this.enqueueMovieMutation(
+      (cur) => applyOptimisticUnscheduleMovie(cur, movieId, date),
+      () => onAirApi.unscheduleMovie(movieId, date),
+      true,
+      'Could not unschedule movie.',
+    );
   }
 
-  private async handleAddWatchlist(movieId: string): Promise<void> {
-    this.data = await onAirApi.addToWatchlist(movieId);
-    this.render();
+  private handleAddWatchlist(movie: LibraryMovieItem): Promise<void> {
+    return this.enqueueMovieMutation(
+      (cur) => applyOptimisticWatchlistToggle(cur, movie, true),
+      () => onAirApi.addToWatchlist(movie.movieId),
+      false,
+      'Could not update watchlist.',
+    );
   }
 
-  private async handleRemoveWatchlist(movieId: string): Promise<void> {
-    this.data = await onAirApi.removeFromWatchlist(movieId);
-    this.render();
+  private handleRemoveWatchlist(movie: LibraryMovieItem): Promise<void> {
+    return this.enqueueMovieMutation(
+      (cur) => applyOptimisticWatchlistToggle(cur, movie, false),
+      () => onAirApi.removeFromWatchlist(movie.movieId),
+      false,
+      'Could not update watchlist.',
+    );
   }
 }

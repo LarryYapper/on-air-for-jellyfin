@@ -157,67 +157,133 @@ function localContextParams(): URLSearchParams {
   });
 }
 
+// Lightweight client-side stale-while-revalidate caches so reopening modals & typing search feels instant.
+let cachedWeekPlan: { data: WeekPlanResponse; fetchedAt: number } | null = null;
+let cachedMoviesPlan: { data: MoviesPlanResponse; fetchedAt: number } | null = null;
+const showSearchCache = new Map<string, { items: LibraryShowSearchItem[]; fetchedAt: number }>();
+const movieSearchCache = new Map<string, { items: LibraryMovieItem[]; fetchedAt: number }>();
+const SEARCH_CACHE_TTL_MS = 30_000;
+
+function trimSearchCache<T>(map: Map<string, T>, max = 24): void {
+  if (map.size <= max) return;
+  const firstKey = map.keys().next().value;
+  if (firstKey !== undefined) map.delete(firstKey);
+}
+
 export const onAirApi = {
+  peekWeekPlan(): WeekPlanResponse | null {
+    return cachedWeekPlan?.data ?? null;
+  },
+
+  peekMoviesPlan(): MoviesPlanResponse | null {
+    return cachedMoviesPlan?.data ?? null;
+  },
+
+  invalidateCaches(): void {
+    cachedWeekPlan = null;
+    cachedMoviesPlan = null;
+    showSearchCache.clear();
+    movieSearchCache.clear();
+  },
+
   getDayPlan(): Promise<DayPlanResponse> {
     return requestJson<DayPlanResponse>(`OnAir/Plan/Day?${localContextParams().toString()}`);
   },
 
-  getWeekPlan(): Promise<WeekPlanResponse> {
-    return requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${localContextParams().toString()}`);
+  async getWeekPlan(): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${localContextParams().toString()}`);
+    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    return res;
   },
 
-  upsertShow(seriesId: string, body: UpsertShowRequest): Promise<WeekPlanResponse> {
-    return requestJson<WeekPlanResponse>(
+  async upsertShow(seriesId: string, body: UpsertShowRequest): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(
       `OnAir/Shows/${encodeURIComponent(seriesId)}?${localContextParams().toString()}`,
       { method: 'PUT', body: JSON.stringify(body) },
     );
+    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = null;
+    showSearchCache.clear();
+    return res;
   },
 
-  updateShowStatus(seriesId: string, status: ShowStatus): Promise<WeekPlanResponse> {
-    return requestJson<WeekPlanResponse>(
+  async updateShowStatus(seriesId: string, status: ShowStatus): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(
       `OnAir/Shows/${encodeURIComponent(seriesId)}/Status?${localContextParams().toString()}`,
       { method: 'PATCH', body: JSON.stringify({ status }) },
     );
+    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = null;
+    showSearchCache.clear();
+    return res;
   },
 
-  deleteShow(seriesId: string): Promise<WeekPlanResponse> {
-    return requestJson<WeekPlanResponse>(
+  async deleteShow(seriesId: string): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(
       `OnAir/Shows/${encodeURIComponent(seriesId)}?${localContextParams().toString()}`,
       { method: 'DELETE' },
     );
+    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = null;
+    showSearchCache.clear();
+    return res;
   },
 
-  searchShows(query: string, limit = 25): Promise<LibraryShowSearchItem[]> {
+  async searchShows(query: string, limit = 25, signal?: AbortSignal): Promise<LibraryShowSearchItem[]> {
+    const key = `${query.trim().toLowerCase()}|${limit}`;
+    const hit = showSearchCache.get(key);
+    if (hit && Date.now() - hit.fetchedAt < SEARCH_CACHE_TTL_MS) {
+      return hit.items;
+    }
     const params = new URLSearchParams({ query, limit: String(limit) });
-    return requestJson<LibraryShowSearchItem[]>(`OnAir/Library/Shows?${params.toString()}`);
+    const items = await requestJson<LibraryShowSearchItem[]>(`OnAir/Library/Shows?${params.toString()}`, { signal });
+    showSearchCache.set(key, { items, fetchedAt: Date.now() });
+    trimSearchCache(showSearchCache);
+    return items;
   },
 
-  searchMovies(query: string, limit = 25): Promise<LibraryMovieItem[]> {
+  async searchMovies(query: string, limit = 25, signal?: AbortSignal): Promise<LibraryMovieItem[]> {
+    const key = `${query.trim().toLowerCase()}|${limit}`;
+    const hit = movieSearchCache.get(key);
+    if (hit && Date.now() - hit.fetchedAt < SEARCH_CACHE_TTL_MS) {
+      return hit.items;
+    }
     const params = localContextParams();
     params.set('query', query);
     params.set('limit', String(limit));
-    return requestJson<LibraryMovieItem[]>(`OnAir/Library/Movies?${params.toString()}`);
+    const items = await requestJson<LibraryMovieItem[]>(`OnAir/Library/Movies?${params.toString()}`, { signal });
+    movieSearchCache.set(key, { items, fetchedAt: Date.now() });
+    trimSearchCache(movieSearchCache);
+    return items;
   },
 
-  getMoviesPlan(): Promise<MoviesPlanResponse> {
-    return requestJson<MoviesPlanResponse>(`OnAir/Movies?${localContextParams().toString()}`);
+  async getMoviesPlan(): Promise<MoviesPlanResponse> {
+    const res = await requestJson<MoviesPlanResponse>(`OnAir/Movies?${localContextParams().toString()}`);
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    return res;
   },
 
-  addToWatchlist(movieId: string): Promise<MoviesPlanResponse> {
-    return requestJson<MoviesPlanResponse>(
+  async addToWatchlist(movieId: string): Promise<MoviesPlanResponse> {
+    const res = await requestJson<MoviesPlanResponse>(
       `OnAir/Movies/Watchlist/${encodeURIComponent(movieId)}?${localContextParams().toString()}`,
       { method: 'PUT' },
     );
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    movieSearchCache.clear();
+    return res;
   },
 
-  removeFromWatchlist(movieId: string): Promise<MoviesPlanResponse> {
-    return requestJson<MoviesPlanResponse>(
+  async removeFromWatchlist(movieId: string): Promise<MoviesPlanResponse> {
+    const res = await requestJson<MoviesPlanResponse>(
       `OnAir/Movies/Watchlist/${encodeURIComponent(movieId)}?${localContextParams().toString()}`,
       { method: 'DELETE' },
     );
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    movieSearchCache.clear();
+    return res;
   },
 
-  scheduleMovie(
+  async scheduleMovie(
     movieId: string,
     date: string,
     pauseEveningTvOverride?: boolean | null,
@@ -229,26 +295,37 @@ export const onAirApi = {
     if (pauseEveningTvOverride !== undefined) {
       payload.pauseEveningTvOverride = pauseEveningTvOverride;
     }
-    return requestJson<MoviesPlanResponse>(
+    const res = await requestJson<MoviesPlanResponse>(
       `OnAir/Movies/Schedule?${localContextParams().toString()}`,
       { method: 'PUT', body: JSON.stringify(payload) },
     );
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    cachedWeekPlan = null;
+    movieSearchCache.clear();
+    return res;
   },
 
-  unscheduleMovie(movieId: string, date: string): Promise<MoviesPlanResponse> {
+  async unscheduleMovie(movieId: string, date: string): Promise<MoviesPlanResponse> {
     const params = localContextParams();
     params.set('date', date);
-    return requestJson<MoviesPlanResponse>(
+    const res = await requestJson<MoviesPlanResponse>(
       `OnAir/Movies/Schedule/${encodeURIComponent(movieId)}?${params.toString()}`,
       { method: 'DELETE' },
     );
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    cachedWeekPlan = null;
+    movieSearchCache.clear();
+    return res;
   },
 
-  updatePreferences(preferences: UserPreferences): Promise<UserPreferences> {
-    return requestJson<UserPreferences>('OnAir/Preferences', {
+  async updatePreferences(preferences: UserPreferences): Promise<UserPreferences> {
+    const res = await requestJson<UserPreferences>('OnAir/Preferences', {
       method: 'PUT',
       body: JSON.stringify(preferences),
     });
+    cachedWeekPlan = null;
+    cachedMoviesPlan = null;
+    return res;
   },
 
   getOnboardingCandidates(): Promise<OnboardingDiscoveryResponse> {
@@ -257,11 +334,13 @@ export const onAirApi = {
     );
   },
 
-  completeOnboarding(body: OnboardingApplyRequest): Promise<DayPlanResponse> {
-    return requestJson<DayPlanResponse>(
+  async completeOnboarding(body: OnboardingApplyRequest): Promise<DayPlanResponse> {
+    const res = await requestJson<DayPlanResponse>(
       `OnAir/Onboarding/Complete?${localContextParams().toString()}`,
       { method: 'POST', body: JSON.stringify(body) },
     );
+    this.invalidateCaches();
+    return res;
   },
 
   dismissOnboarding(): Promise<{ dismissed: boolean }> {
@@ -270,11 +349,13 @@ export const onAirApi = {
     });
   },
 
-  resetPlan(): Promise<DayPlanResponse> {
-    return requestJson<DayPlanResponse>(
+  async resetPlan(): Promise<DayPlanResponse> {
+    const res = await requestJson<DayPlanResponse>(
       `OnAir/Plan/Reset?${localContextParams().toString()}`,
       { method: 'POST' },
     );
+    this.invalidateCaches();
+    return res;
   },
 
   testAndSaveTmdbKey(apiKey: string): Promise<AdminTmdbResponse> {

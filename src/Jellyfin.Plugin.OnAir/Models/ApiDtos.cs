@@ -188,6 +188,10 @@ public sealed class TrackedShowViewDto
 
     public int EffectiveRuntimeMinutes { get; set; }
 
+    public bool IsEnded { get; set; }
+
+    public string? SeriesStatus { get; set; }
+
     public bool IsHiatus { get; set; }
 
     public string? NextAirDate { get; set; }
@@ -197,6 +201,8 @@ public sealed class TrackedShowViewDto
     public bool HasNewSeasonAvailable { get; set; }
 
     public string? NewEpisodeCode { get; set; }
+
+    public string? WaitingReason { get; set; }
 
     public DateTime AddedAtUtc { get; set; }
 
@@ -220,6 +226,12 @@ public sealed class WeekPlanResponseDto
     public List<TrackedShowViewDto> ActiveShows { get; set; } = new();
 
     public List<TrackedShowViewDto> WaitingShows { get; set; } = new();
+
+    /// <summary>
+    /// Continue Watching &amp; Next Up shows in Jellyfin not yet added to the user's planner,
+    /// surfaced in the Week Planner's right-hand Unassigned column for direct drag-and-drop.
+    /// </summary>
+    public List<UnassignedWatchingShowDto> UnassignedWatchingShows { get; set; } = new();
 
     public bool HasWaitingNewSeason { get; set; }
 
@@ -268,9 +280,41 @@ public sealed class LibraryShowSearchItemDto
 
     public string? SeriesStatus { get; set; }
 
+    public bool IsEnded { get; set; }
+
     public bool IsTracked { get; set; }
 
     public ShowStatus? TrackedStatus { get; set; }
+}
+
+public sealed class UnassignedWatchingShowDto
+{
+    public Guid SeriesId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public string? OriginalTitle { get; set; }
+
+    public int? ProductionYear { get; set; }
+
+    public int DefaultRuntimeMinutes { get; set; }
+
+    public string? ImageTag { get; set; }
+
+    public string? SeriesStatus { get; set; }
+
+    public bool IsEnded { get; set; }
+
+    /// <summary>
+    /// "continueWatching" or "nextUp".
+    /// </summary>
+    public string Source { get; set; } = "nextUp";
+
+    public string? NextEpisodeCode { get; set; }
+
+    public int? ResumePercent { get; set; }
 }
 
 public sealed class LibraryMovieItemDto
@@ -407,6 +451,8 @@ public sealed class OnboardingShowCandidateDto
     public int? ResumePercent { get; set; }
 
     public bool IsContinuing { get; set; }
+
+    public bool IsEnded { get; set; }
 
     public bool IsAiringNow { get; set; }
 
