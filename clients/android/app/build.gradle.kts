@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,7 +22,7 @@ android {
     }
 
     val releaseKeystorePath = System.getenv("ONAIR_KEYSTORE_PATH")?.trim().orEmpty()
-    val releaseKeystoreFile = if (releaseKeystorePath.isNotEmpty()) java.io.File(releaseKeystorePath) else null
+    val releaseKeystoreFile = if (releaseKeystorePath.isNotEmpty()) File(releaseKeystorePath) else null
     val hasReleaseKeystore = releaseKeystoreFile != null && releaseKeystoreFile.isFile
 
     signingConfigs {
