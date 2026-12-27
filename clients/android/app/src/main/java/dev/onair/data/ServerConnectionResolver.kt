@@ -189,7 +189,7 @@ object ServerConnectionResolver {
     suspend fun resolveBestEndpoint(
         localUrlRaw: String,
         tailscaleUrlRaw: String,
-        localTimeoutMs: Long = 1600L,
+        localTimeoutMs: Long = 2500L,
         tailscaleTimeoutMs: Long = 4500L,
         preferRemoteFirst: Boolean = false,
     ): Result<ResolvedEndpoint> {

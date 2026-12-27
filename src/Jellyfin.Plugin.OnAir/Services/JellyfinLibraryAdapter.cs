@@ -510,24 +510,27 @@ public sealed class JellyfinLibraryAdapter
             return false;
         }
 
-        var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        var movie = _libraryManager.GetItemById(movieId) as Movie;
+        if (movie is null)
         {
-            ItemIds = [movieId],
-            IncludeItemTypes = [BaseItemKind.Movie],
-            Recursive = true
-        });
+            var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                ItemIds = [movieId],
+                IncludeItemTypes = [BaseItemKind.Movie],
+                Recursive = true
+            });
+            movie = items.OfType<Movie>().FirstOrDefault();
+        }
 
-        var movie = items.OfType<Movie>().FirstOrDefault();
         if (movie is null)
         {
             return false;
         }
 
-        var userData = _userDataManager.GetUserData(user, movie);
-        if (userData is null)
+        var userData = _userDataManager.GetUserData(user, movie) ?? new UserItemData
         {
-            return false;
-        }
+            Key = movie.GetUserDataKeys().FirstOrDefault() ?? movie.Id.ToString("N")
+        };
 
         ApplyMoviePlayedState(userData, played, DateTime.UtcNow);
         _userDataManager.SaveUserData(user, movie, userData, UserDataSaveReason.TogglePlayed, cancellationToken);

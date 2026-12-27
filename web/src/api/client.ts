@@ -478,14 +478,22 @@ export const onAirApi = {
   },
 
   async setMoviePlayed(movieId: string, played: boolean): Promise<MoviesPlanResponse> {
-    const res = await requestJson<MoviesPlanResponse>(
-      `OnAir/Movies/${encodeURIComponent(movieId)}/Played?${localContextParams().toString()}`,
-      { method: 'POST', body: JSON.stringify({ played }) },
-    );
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
-    markWeekPlanStale();
-    movieSearchCache.clear();
-    return res;
+    try {
+      const res = await requestJson<MoviesPlanResponse>(
+        `OnAir/Movies/${encodeURIComponent(movieId)}/Played?${localContextParams().toString()}`,
+        { method: 'POST', body: JSON.stringify({ played }) },
+      );
+      cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
+      markWeekPlanStale();
+      movieSearchCache.clear();
+      return res;
+    } catch {
+      // Fallback to Jellyfin's native PlayedItems API so marking watched works even on older plugin builds.
+      await setJellyfinItemPlayed(movieId, played);
+      markWeekPlanStale();
+      movieSearchCache.clear();
+      return await this.getMoviesPlan();
+    }
   },
 
   async updatePreferences(preferences: UserPreferences): Promise<UserPreferences> {

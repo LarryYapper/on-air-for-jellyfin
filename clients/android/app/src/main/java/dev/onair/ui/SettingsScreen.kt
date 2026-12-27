@@ -58,11 +58,13 @@ fun SettingsScreen(
     isTv: Boolean,
     state: OnAirUiState,
     onUpdatePlayback: (mode: PlaybackMode, preferredClientId: String, externalPackage: String) -> Unit,
+    onRefreshPlayers: () -> Unit = {},
     onOpenPlayerWizard: () -> Unit,
     onSwitchUserProfile: (profileKey: String) -> Unit,
     onAddUser: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (localUrl: String, remoteUrl: String) -> Unit,
+    onForceHomeConnection: () -> Unit = {},
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -106,13 +108,49 @@ fun SettingsScreen(
             .padding(horizontal = if (isTv) 48.dp else 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // --- 1. Updates Banner ---
+        // --- 1. App Updates (Top of Settings for quick access) ---
+        SectionHeader("App Updates")
+
         if (state.availableUpdate != null) {
             AppUpdateBanner(
                 update = state.availableUpdate,
                 downloadProgress = state.updateDownloadProgress,
                 isTv = isTv,
                 onDownloadAndInstall = onDownloadUpdate,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
+                .border(1.dp, OnAirColors.Border, RoundedCornerShape(12.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "On Air for Android v${BuildConfig.VERSION_NAME}",
+                    color = OnAirColors.Cream,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (state.availableUpdate != null) {
+                        "v${state.availableUpdate.versionName} is ready to install"
+                    } else {
+                        "Checks GitHub releases for direct APK updates"
+                    },
+                    color = OnAirColors.Muted,
+                    fontSize = 12.sp,
+                )
+            }
+            OnAirFocusableButton(
+                label = if (state.isCheckingUpdate) "Checking…" else "Check for Updates",
+                enabled = !state.isCheckingUpdate,
+                isTv = isTv,
+                onClick = onCheckUpdates,
             )
         }
 
@@ -235,12 +273,22 @@ fun SettingsScreen(
                             fontSize = 11.sp,
                         )
                     }
-                    if (isBuiltInSelected) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         ExternalPlayersToggleChip(
-                            label = "Hide",
+                            label = "Re-scan",
                             isTv = isTv,
-                            onClick = { showExternalList = false },
+                            onClick = onRefreshPlayers,
                         )
+                        if (isBuiltInSelected) {
+                            ExternalPlayersToggleChip(
+                                label = "Hide",
+                                isTv = isTv,
+                                onClick = { showExternalList = false },
+                            )
+                        }
                     }
                 }
 
@@ -494,6 +542,17 @@ fun SettingsScreen(
                 )
             }
 
+            if (state.session.localUrl.isNotBlank() && state.session.connectionKind != ConnectionKind.LOCAL) {
+                OnAirFocusableButton(
+                    label = "Force Home Server (Local LAN)",
+                    primary = true,
+                    accentColor = OnAirColors.SageGreen,
+                    isTv = isTv,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onForceHomeConnection,
+                )
+            }
+
             if (!hasSecondServer) {
                 OnAirFocusableButton(
                     label = "+ Add Second Jellyfin Server",
@@ -502,43 +561,6 @@ fun SettingsScreen(
                     onClick = { onSwitchServerProfile(ServerProfileSlot.REMOTE) },
                 )
             }
-        }
-
-        // --- 4. App Version & Manual Update Check ---
-        SectionHeader("About On Air")
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
-                .border(1.dp, OnAirColors.Border, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "On Air for Android v${BuildConfig.VERSION_NAME}",
-                    color = OnAirColors.Cream,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = if (state.availableUpdate != null) {
-                        "v${state.availableUpdate.versionName} is ready to install"
-                    } else {
-                        "Checks GitHub releases for direct APK updates"
-                    },
-                    color = OnAirColors.Muted,
-                    fontSize = 12.sp,
-                )
-            }
-            OnAirFocusableButton(
-                label = if (state.isCheckingUpdate) "Checking…" else "Check for Updates",
-                enabled = !state.isCheckingUpdate,
-                isTv = isTv,
-                onClick = onCheckUpdates,
-            )
         }
 
         Spacer(Modifier.height(28.dp))

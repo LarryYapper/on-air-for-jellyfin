@@ -643,7 +643,8 @@ export class DesktopSettingsModal {
       }
     });
 
-    body.append(playerSection, serversSection, updatesSection);
+    // Updates at the top for quick visibility, followed by Playback and Servers (rarely changed after setup).
+    body.append(updatesSection, playerSection, serversSection);
 
     const footer = el('div', 'onair-desk-settings-footer');
     const signOutBtn = el('button', 'onair-btn-quiet onair-btn-muted-danger', `Sign Out (${session.username})`);

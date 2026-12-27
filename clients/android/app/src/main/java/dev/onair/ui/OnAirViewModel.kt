@@ -252,6 +252,50 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Forces On Air to probe and switch directly to the configured Home (Local LAN) URL
+     * without falling back to Tailscale / Remote.
+     */
+    fun forceConnectHomeServer() {
+        val current = _uiState.value.session
+        val localUrl = current.localUrl.trim().ifBlank { current.homeProfile.localUrl.trim() }
+        if (localUrl.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "No Home (Local LAN) URL configured in Settings.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Connecting to Home Server (Local LAN)…", errorMessage = null) }
+            val probe = ServerConnectionResolver.probeServer(localUrl, timeoutMs = 3500L)
+            probe.onSuccess { (resolvedUrl, info) ->
+                val cur = _uiState.value.session
+                val updatedProfile = cur.activeProfile().copy(
+                    localUrl = resolvedUrl,
+                    activeUrl = resolvedUrl,
+                    connectionKind = ConnectionKind.LOCAL,
+                    serverId = info.id.ifBlank { cur.serverId },
+                    serverName = info.serverName.ifBlank { cur.serverName },
+                )
+                val next = cur.withUpdatedProfile(cur.activeProfileSlot, updatedProfile)
+                store.save(next)
+                _uiState.update {
+                    it.copy(
+                        session = next,
+                        statusBanner = "Connected to Home Server (Local LAN)",
+                        errorMessage = null,
+                    )
+                }
+                refreshAll()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        statusBanner = null,
+                        errorMessage = "Home LAN ($localUrl) unreachable: ${err.message ?: "check Wi-Fi"}",
+                    )
+                }
+            }
+        }
+    }
+
     fun selectDay(day: String) {
         _uiState.update { it.copy(selectedDay = day) }
     }

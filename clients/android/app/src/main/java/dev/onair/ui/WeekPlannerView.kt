@@ -390,6 +390,7 @@ private fun PhoneWeekAgenda(
                 val active = selectedWeekday == null
                 Box(
                     modifier = Modifier
+                        .height(52.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (active) OnAirColors.Terracotta.copy(alpha = 0.22f) else OnAirColors.Surface)
                         .border(
@@ -401,13 +402,13 @@ private fun PhoneWeekAgenda(
                             selectedWeekday = null
                             scope.launch { listState.animateScrollToItem(0) }
                         }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "All",
                         color = if (active) OnAirColors.Cream else OnAirColors.Muted,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -423,6 +424,7 @@ private fun PhoneWeekAgenda(
 
                 Column(
                     modifier = Modifier
+                        .height(52.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             when {
@@ -443,9 +445,9 @@ private fun PhoneWeekAgenda(
                         .clickable {
                             selectedWeekday = if (selectedWeekday == weekday) null else weekday
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

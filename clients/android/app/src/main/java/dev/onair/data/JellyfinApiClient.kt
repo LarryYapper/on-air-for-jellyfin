@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.4.0"
+    private const val CLIENT_VERSION = "2.4.1"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -296,7 +296,7 @@ object JellyfinApiClient {
         movieId: String,
         played: Boolean,
     ): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
-        runCatching {
+        val primary = runCatching {
             val query = localContextQuery()
             val payload = buildJsonObject { put("played", played) }.toString().toRequestBody(jsonType)
             val req = authedRequest(session, "OnAir/Movies/${enc(movieId)}/Played?$query")
@@ -307,6 +307,12 @@ object JellyfinApiClient {
                 json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
             }
         }
+        if (primary.isSuccess) return@withContext primary
+
+        // Fallback to Jellyfin's native PlayedItems API so marking watched works even on older plugin builds.
+        val nativeRes = setItemPlayed(session, movieId, played)
+        if (nativeRes.isFailure) return@withContext Result.failure(nativeRes.exceptionOrNull()!!)
+        getMoviesPlan(session)
     }
 
     suspend fun addMovieToWatchlist(session: SessionState, movieId: String): Result<MoviesPlanResponse> =

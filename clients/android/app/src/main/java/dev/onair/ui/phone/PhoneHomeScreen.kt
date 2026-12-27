@@ -142,11 +142,13 @@ fun PhoneHomeScreen(
     onToggleMovieWatchlist: (movieId: String, currentlyInWatchlist: Boolean) -> Unit,
     onToggleMovieWatched: (movieId: String, played: Boolean) -> Unit,
     onUpdatePlayback: (PlaybackMode, String, String) -> Unit,
+    onRefreshPlayers: () -> Unit = {},
     onOpenPlayerWizard: () -> Unit,
     onSwitchUserProfile: (profileKey: String) -> Unit,
     onAddUser: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (String, String) -> Unit,
+    onForceHomeConnection: () -> Unit = {},
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -175,10 +177,20 @@ fun PhoneHomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OnAirBrandTitle(fontSize = 22.sp, dotSize = 9.dp)
-                    ConnectionPill(
-                        kind = state.session.connectionKind,
-                        profileSlot = state.session.activeProfileSlot,
-                    )
+                    val canForceLocal = state.session.localUrl.isNotBlank() &&
+                        state.session.connectionKind != dev.onair.data.ConnectionKind.LOCAL
+                    Box(
+                        modifier = if (canForceLocal) {
+                            Modifier.clickable(onClick = onForceHomeConnection)
+                        } else {
+                            Modifier
+                        }
+                    ) {
+                        ConnectionPill(
+                            kind = state.session.connectionKind,
+                            profileSlot = state.session.activeProfileSlot,
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -330,11 +342,13 @@ fun PhoneHomeScreen(
                     isTv = false,
                     state = state,
                     onUpdatePlayback = onUpdatePlayback,
+                    onRefreshPlayers = onRefreshPlayers,
                     onOpenPlayerWizard = onOpenPlayerWizard,
                     onSwitchUserProfile = onSwitchUserProfile,
                     onAddUser = onAddUser,
                     onSwitchServerProfile = onSwitchServerProfile,
                     onUpdateServerUrls = onUpdateServerUrls,
+                    onForceHomeConnection = onForceHomeConnection,
                     onSignOut = onSignOut,
                     onCheckUpdates = onCheckUpdates,
                     onDownloadUpdate = onDownloadUpdate,
