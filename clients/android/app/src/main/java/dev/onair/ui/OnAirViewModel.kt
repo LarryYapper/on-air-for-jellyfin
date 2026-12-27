@@ -360,6 +360,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             store.save(updated)
             val label = when (mode) {
                 PlaybackMode.INTEGRATED -> "Built-in Seamless Player"
+            PlaybackMode.INTEGRATED_MPV -> "Built-in MPV Player (Direct Play)"
                 PlaybackMode.EXTERNAL -> _uiState.value.installedPlayers.firstOrNull { it.packageName == externalPackage }?.displayName
                     ?: ExternalPlayerLauncher.descriptorById(preferredClientId)?.displayName
                     ?: "External Player"
@@ -1255,6 +1256,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     session = updated,
                     statusBanner = when (mode) {
                         PlaybackMode.INTEGRATED -> "Using Built-in Seamless Player"
+            PlaybackMode.INTEGRATED_MPV -> "Using Built-in MPV Player (Direct Play)"
                         PlaybackMode.WHOLPHIN -> "Using Wholphin for playback"
                         PlaybackMode.JELLYFIN_CLIENT -> "Using ${clientName ?: "Jellyfin client"} for playback"
                         PlaybackMode.EXTERNAL -> "Using ${externalName ?: "External Video Player"}"

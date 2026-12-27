@@ -33,6 +33,7 @@ import dev.onair.data.PlaybackMode
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.UpdateChecker
 import dev.onair.playback.ExternalPlayerLauncher
+import dev.onair.playback.MpvPlayerActivity
 import dev.onair.playback.PlayerActivity
 import dev.onair.playback.TvChannelSync
 import dev.onair.ui.LoginScreen
@@ -277,6 +278,10 @@ class MainActivity : ComponentActivity() {
         when (session.playbackMode) {
             PlaybackMode.INTEGRATED -> {
                 integratedPlayerLauncher.launch(PlayerActivity.createIntent(this, itemId, startPositionTicks))
+            }
+
+            PlaybackMode.INTEGRATED_MPV -> {
+                integratedPlayerLauncher.launch(MpvPlayerActivity.createIntent(this, itemId, startPositionTicks))
             }
 
             PlaybackMode.WHOLPHIN -> {

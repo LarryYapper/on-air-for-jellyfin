@@ -294,6 +294,16 @@ fun SetupWizardScreen(
             )
 
             WizardPlayerOptionCard(
+                title = "Built-in MPV Player (Direct Play)",
+                subtitle = "Embedded libmpv right inside On Air — direct-plays MKV, HDR, DTS/TrueHD & ASS subtitles with zero server transcoding and automatic Jellyfin resume sync.",
+                badge = if (selection.mode == PlaybackMode.INTEGRATED_MPV) "Selected" else "Built-in Direct Play",
+                badgeColor = if (selection.mode == PlaybackMode.INTEGRATED_MPV) OnAirColors.SageGreen else OnAirColors.Terracotta,
+                selected = selection.mode == PlaybackMode.INTEGRATED_MPV,
+                isTv = isTv,
+                onClick = { selection = WizardSelection(PlaybackMode.INTEGRATED_MPV, "", "") },
+            )
+
+            WizardPlayerOptionCard(
                 title = "Built-in Seamless Player (ExoPlayer)",
                 subtitle = "Zero extra apps required. Plays directly inside On Air with customizable subtitle size, color, border & background, and live Jellyfin resume sync.",
                 badge = if (installedExternal.isEmpty()) "Selected" else "Fallback",
@@ -335,6 +345,7 @@ fun SetupWizardScreen(
 
                 val selectedName = when (selection.mode) {
                     PlaybackMode.INTEGRATED -> "Built-in Player"
+                PlaybackMode.INTEGRATED_MPV -> "Built-in MPV Player"
                     else -> ExternalPlayerLauncher.descriptorById(selection.clientId)?.displayName ?: "External Player"
                 }
 

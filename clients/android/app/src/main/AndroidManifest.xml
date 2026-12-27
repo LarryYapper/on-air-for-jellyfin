@@ -83,6 +83,13 @@
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.OnAir.Fullscreen" />
 
+        <activity
+            android:name=".playback.MpvPlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.OnAir.Fullscreen" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

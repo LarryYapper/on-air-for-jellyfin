@@ -127,6 +127,8 @@ class PlayerActivity : ComponentActivity() {
     private var activeSession: SessionState? = null
     private var activePlan: ResolvedAndroidPlayback? = null
     private var reportedStop = false
+    private var hasRetriedH264Fallback = false
+    private var initialStartMs = 0L
 
     private val hudVisibleState = mutableStateOf(true)
     private val isPlayingState = mutableStateOf(false)
@@ -225,6 +227,7 @@ class PlayerActivity : ComponentActivity() {
             res.onSuccess { plan ->
                 activePlan = plan
                 planState.value = plan
+                initialStartMs = (plan.startPositionTicks / 10_000L).coerceAtLeast(0L)
                 statusOverlayTextState.value = "Starting ${plan.playMethod}…"
                 startExoPlayer(session, plan)
                 JellyfinApiClient.reportPlaybackEvent(
@@ -261,6 +264,40 @@ class PlayerActivity : ComponentActivity() {
                         statusOverlayTextState.value = null
                     } else if (buffering && statusOverlayTextState.value == null) {
                         statusOverlayTextState.value = "Buffering…"
+                    }
+
+                    // Audio-only / black-video watchdog: if playback advances >2.5s with 0x0 video frames,
+                    // automatically retry once with strict H.264 8-bit transcoding.
+                    if (!hasRetriedH264Fallback &&
+                        p.isPlaying &&
+                        p.playbackState == Player.STATE_READY &&
+                        p.videoSize.width == 0 &&
+                        p.currentPosition > initialStartMs + 2500L
+                    ) {
+                        hasRetriedH264Fallback = true
+                        val session = activeSession
+                        val curPlan = activePlan
+                        if (session != null && curPlan != null) {
+                            val resumeTicks = (p.currentPosition.coerceAtLeast(0L)) * 10_000L
+                            trackStatusTextState.value = "Switching to H.264 video…"
+                            p.release()
+                            exoPlayer = null
+                            JellyfinApiClient.requestPlaybackPlan(
+                                session = session,
+                                itemId = curPlan.itemId,
+                                startPositionTicks = resumeTicks,
+                                forceH264Transcode = true,
+                            ).onSuccess { h264Plan ->
+                                activePlan = h264Plan
+                                planState.value = h264Plan
+                                initialStartMs = (resumeTicks / 10_000L).coerceAtLeast(0L)
+                                startExoPlayer(session, h264Plan)
+                                delay(1200L)
+                                trackStatusTextState.value = null
+                            }.onFailure {
+                                trackStatusTextState.value = null
+                            }
+                        }
                     }
 
                     tickCount++

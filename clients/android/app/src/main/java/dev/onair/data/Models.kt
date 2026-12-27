@@ -12,6 +12,7 @@ enum class ConnectionKind {
 @Serializable
 enum class PlaybackMode {
     INTEGRATED,
+    INTEGRATED_MPV,
     WHOLPHIN,
     JELLYFIN_CLIENT,
     EXTERNAL,

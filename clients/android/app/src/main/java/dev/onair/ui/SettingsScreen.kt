@@ -91,7 +91,9 @@ fun SettingsScreen(
         deviceCatalog.count { it.isInstalled }
     }
 
-    val isBuiltInSelected = state.session.playbackMode == PlaybackMode.INTEGRATED
+    val isBuiltInMpvSelected = state.session.playbackMode == PlaybackMode.INTEGRATED_MPV
+    val isBuiltInExoSelected = state.session.playbackMode == PlaybackMode.INTEGRATED
+    val isBuiltInSelected = isBuiltInMpvSelected || isBuiltInExoSelected
     // Collapse external player list when Built-in Seamless Player is active so active choice is crystal-clear!
     var showExternalList by remember(isBuiltInSelected) { mutableStateOf(!isBuiltInSelected) }
 
@@ -224,13 +226,27 @@ fun SettingsScreen(
             }
         }
 
-        // Built-in Seamless Player Card
+        // Built-in MPV Player (Direct Play — Recommended for MKV/HDR/DTS/ASS inside On Air)
+        TvFocusableOptionCard(
+            title = "Built-in MPV Player (Direct Play)",
+            subtitle = "Embedded libmpv inside On Air — direct-plays MKV, 4K HDR/Dolby Vision, DTS/TrueHD & ASS subtitles with zero transcoding and live Jellyfin resume sync.",
+            badgeText = if (isBuiltInMpvSelected) "Active" else "Recommended",
+            badgeColor = if (isBuiltInMpvSelected) OnAirColors.SageGreen else OnAirColors.Terracotta,
+            selected = isBuiltInMpvSelected,
+            isTv = isTv,
+            onClick = {
+                onUpdatePlayback(PlaybackMode.INTEGRATED_MPV, "", "")
+                showExternalList = false
+            },
+        )
+
+        // Built-in ExoPlayer (Media3) Card
         TvFocusableOptionCard(
             title = "Built-in Seamless Player (ExoPlayer)",
-            subtitle = "Plays directly inside On Air with customizable subtitle size, color, border & background, plus live Jellyfin resume sync.",
-            badgeText = if (isBuiltInSelected) "Active" else "Built-in",
-            badgeColor = if (isBuiltInSelected) OnAirColors.SageGreen else OnAirColors.Muted,
-            selected = isBuiltInSelected,
+            subtitle = "AndroidX Media3 player with customizable subtitle size, color, border & background, H.264 transcode fallback, and live Jellyfin resume sync.",
+            badgeText = if (isBuiltInExoSelected) "Active" else "Built-in",
+            badgeColor = if (isBuiltInExoSelected) OnAirColors.SageGreen else OnAirColors.Muted,
+            selected = isBuiltInExoSelected,
             isTv = isTv,
             onClick = {
                 onUpdatePlayback(PlaybackMode.INTEGRATED, "", "")
@@ -584,6 +600,13 @@ private fun resolveActivePlayerSummary(
             badge = "Built-in",
             badgeColor = OnAirColors.SageGreen,
             detail = "Playing inside On Air via ExoPlayer with live subtitle styling and resume sync.",
+        )
+
+        PlaybackMode.INTEGRATED_MPV -> ActivePlayerSummary(
+            name = "Built-in MPV Player",
+            badge = "Direct Play",
+            badgeColor = OnAirColors.SageGreen,
+            detail = "Embedded libmpv inside On Air — direct-plays MKV/HDR/DTS/ASS with zero transcoding and automatic Jellyfin resume sync.",
         )
 
         PlaybackMode.WHOLPHIN -> ActivePlayerSummary(

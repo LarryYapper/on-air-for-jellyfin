@@ -362,7 +362,7 @@ fun TvHomeScreen(
                                 val target = externalName ?: "External Player"
                                 if (resumeMs > 10_000L) "Resume in $target (${formatClockMs(resumeMs)})" else "Watch in $target"
                             }
-                            PlaybackMode.INTEGRATED -> if (resumeMs > 10_000L) "Resume (${formatClockMs(resumeMs)})" else "Watch Now"
+                            PlaybackMode.INTEGRATED, PlaybackMode.INTEGRATED_MPV -> if (resumeMs > 10_000L) "Resume (${formatClockMs(resumeMs)})" else "Watch Now"
                         }
 
                         Column(
@@ -643,7 +643,7 @@ fun TvHomeScreen(
                     val target = ExternalPlayerLauncher.descriptorById(state.session.preferredClientId)?.displayName
                     if (!target.isNullOrBlank()) "Watch in $target" else "Watch Now"
                 }
-                PlaybackMode.INTEGRATED -> "Watch Now"
+                PlaybackMode.INTEGRATED, PlaybackMode.INTEGRATED_MPV -> "Watch Now"
             }
 
             TvMovieActionOverlay(

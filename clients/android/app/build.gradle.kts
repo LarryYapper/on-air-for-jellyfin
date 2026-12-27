@@ -15,8 +15,8 @@ android {
         applicationId = "dev.onair.jellyfin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20501
-        versionName = "2.5.1"
+        versionCode = 20600
+        versionName = "2.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -98,11 +98,12 @@ dependencies {
     // Android TV / Projectivy Launcher Home Preview Channel ("On Air — Today")
     implementation("androidx.tvprovider:tvprovider:1.0.0")
 
-    // Integrated Seamless Video Player (AndroidX Media3 / ExoPlayer)
+    // Integrated Seamless Video Player (AndroidX Media3 / ExoPlayer + Embedded libmpv Direct Play)
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
+    implementation("dev.jdtech.mpv:libmpv:1.1.0")
 
     // Networking, JSON, Images, Persistence
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

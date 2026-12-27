@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.5.1"
+    private const val CLIENT_VERSION = "2.6.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -407,6 +407,7 @@ object JellyfinApiClient {
         startPositionTicks: Long? = null,
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
+        forceH264Transcode: Boolean = false,
     ): Result<ResolvedAndroidPlayback> = withContext(Dispatchers.IO) {
         runCatching {
             val base = session.activeUrl.trimEnd('/')
@@ -426,12 +427,14 @@ object JellyfinApiClient {
                 put("StartTimeTicks", startPositionTicks ?: 0L)
                 if (audioStreamIndex != null) put("AudioStreamIndex", audioStreamIndex)
                 if (subtitleStreamIndex != null) put("SubtitleStreamIndex", subtitleStreamIndex)
-                put("EnableDirectPlay", true)
-                put("EnableDirectStream", true)
+                put("EnableDirectPlay", !forceH264Transcode)
+                put("EnableDirectStream", !forceH264Transcode)
                 put("EnableTranscoding", true)
-                put("AllowVideoStreamCopy", true)
+                // Never stream-copy potentially incompatible video (e.g. Dolby Vision / 10-bit HEVC) into MPEG-TS HLS segments,
+                // which causes audio-only black-screen playback in ExoPlayer when audio is transcoded.
+                put("AllowVideoStreamCopy", false)
                 put("AllowAudioStreamCopy", true)
-                put("DeviceProfile", buildAndroidDeviceProfile())
+                put("DeviceProfile", buildAndroidDeviceProfile(forceH264Transcode))
             }.toString().toRequestBody(jsonType)
 
             val pbReq = authedRequest(
@@ -476,7 +479,7 @@ object JellyfinApiClient {
                     )
                 }
 
-            val useDirectPlay = source.supportsDirectPlay && audioStreamIndex == null
+            val useDirectPlay = !forceH264Transcode && source.supportsDirectPlay && audioStreamIndex == null
             val streamUrl: String
             val isHls: Boolean
             val playMethod: String
@@ -564,21 +567,32 @@ object JellyfinApiClient {
             }
         }
 
-    private fun buildAndroidDeviceProfile(): JsonObject = buildJsonObject {
+    private fun buildAndroidDeviceProfile(forceH264Transcode: Boolean = false): JsonObject = buildJsonObject {
         put("Name", "On Air Android Media3")
         put("MaxStreamingBitrate", 120_000_000)
         put("MaxStaticBitrate", 120_000_000)
         put(
             "DirectPlayProfiles",
             buildJsonArray {
-                add(
-                    buildJsonObject {
-                        put("Container", "mkv,mp4,m4v,webm,ts")
-                        put("Type", "Video")
-                        put("VideoCodec", "h264,hevc,vp8,vp9,av1")
-                        put("AudioCodec", "aac,mp3,opus,vorbis,flac,ac3,eac3")
-                    }
-                )
+                if (forceH264Transcode) {
+                    add(
+                        buildJsonObject {
+                            put("Container", "mp4,m4v")
+                            put("Type", "Video")
+                            put("VideoCodec", "h264")
+                            put("AudioCodec", "aac,mp3")
+                        }
+                    )
+                } else {
+                    add(
+                        buildJsonObject {
+                            put("Container", "mkv,mp4,m4v,webm,ts")
+                            put("Type", "Video")
+                            put("VideoCodec", "h264,hevc,vp8,vp9,av1")
+                            put("AudioCodec", "aac,mp3,opus,vorbis,flac,ac3,eac3")
+                        }
+                    )
+                }
             }
         )
         put(
@@ -592,10 +606,34 @@ object JellyfinApiClient {
                         put("AudioCodec", "aac,mp3")
                         put("Context", "Streaming")
                         put("Protocol", "hls")
-                        put("MaxAudioChannels", "6")
+                        put("MaxAudioChannels", "2")
                         put("MinSegments", "1")
                         put("BreakOnNonKeyFrames", true)
                         put("SegmentLength", 6)
+                    }
+                )
+            }
+        )
+        put(
+            "CodecProfiles",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("Type", "Video")
+                        put("Codec", "h264")
+                        put(
+                            "Conditions",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("Condition", "LessThanEqual")
+                                        put("Property", "VideoBitDepth")
+                                        put("Value", "8")
+                                        put("IsRequired", false)
+                                    }
+                                )
+                            }
+                        )
                     }
                 )
             }
