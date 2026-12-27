@@ -4,6 +4,7 @@ import {
   autoSpreadLibraryShows,
   buildApplySelections,
   buildInitialShowDrafts,
+  buildSkippedSeriesIds,
   computeWizardWeekPreview,
   detectMatchingPreset,
   getDraftSlotsForWeekday,
@@ -110,6 +111,9 @@ describe('onboarding core helpers', () => {
     expect(ids).toEqual(['s1', 's4', 's5']);
     expect(selections.find((s) => s.seriesId === 's4')?.airOffsetDays).toBe(1);
     expect(shiftWeekday(7, 1)).toBe(1);
+
+    // Both explicitly skipped and unassigned library shows are collected for DismissedUnassignedSeriesIds
+    expect(buildSkippedSeriesIds(drafts)).toEqual(['s2', 's3']);
   });
 
   it('toggles one exclusive part of day per weekday and computes accurate preview runtimes', () => {

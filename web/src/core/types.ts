@@ -67,12 +67,40 @@ export interface DaySchedule {
   items: DayPlanItem[];
 }
 
+export interface WaitingShowView {
+  seriesId: string;
+  title: string;
+  name?: string;
+  originalTitle?: string | null;
+  productionYear?: number | null;
+  imageTag?: string | null;
+  mode?: ShowMode;
+  status?: ShowStatus;
+  weekdays?: IsoWeekday[];
+  weekdayTimeSlots?: Record<string, DayPart[]>;
+  preferredTimeOfDay?: DayPart;
+  airOffsetDays?: number;
+  defaultRuntimeMinutes?: number;
+  runtimeOverrideMinutes?: number | null;
+  effectiveRuntimeMinutes?: number;
+  isEnded?: boolean;
+  seriesStatus?: string | null;
+  hasNewSeasonAvailable?: boolean;
+  newEpisodeCode?: string | null;
+  nextAirDate?: string | null;
+  nextEpisodeCode?: string | null;
+  waitingReason?: string | null;
+  addedAtUtc?: string;
+  waitingSinceUtc?: string | null;
+}
+
 export interface DayPlanResponse {
   activeDayPart: DayPart;
   today: DaySchedule;
   tomorrow: DaySchedule;
   preferences: UserPreferences;
   waitingNewSeasonCount: number;
+  readyWaitingShows?: WaitingShowView[];
   hasAnyTrackedContent: boolean;
   needsSetup?: boolean;
   isAdmin?: boolean;
@@ -315,6 +343,7 @@ export interface OnboardingShowSelection {
 export interface OnboardingApplyRequest {
   preferences: UserPreferences;
   shows: OnboardingShowSelection[];
+  skippedSeriesIds?: string[];
   watchlistMovieIds: string[];
   markSetupCompleted: boolean;
 }

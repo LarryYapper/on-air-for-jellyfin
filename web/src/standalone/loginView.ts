@@ -1,25 +1,41 @@
-import { el } from '../ui/dom';
+import { el, ICONS } from '../ui/dom';
 import {
   authenticateByName,
   authenticateWithQuickConnect,
   initiateQuickConnect,
-  normalizeServerUrl,
   pollQuickConnect,
   resolveBestServerUrl,
 } from './connection';
-import type { StandaloneSession } from './types';
+import type {
+  SavedServerProfile,
+  ServerProfileRole,
+  StandaloneSession,
+} from './types';
+import { createServerUrlPicker } from './urlPicker';
+
+export interface LoginAuthenticatedPayload {
+  session: StandaloneSession;
+  role: ServerProfileRole;
+  label: string;
+}
 
 export interface LoginViewOptions {
   deviceId: string;
   initialLocalUrl?: string;
   initialTailscaleUrl?: string;
-  onAuthenticated: (session: StandaloneSession) => void;
+  initialRole?: ServerProfileRole;
+  savedServers?: SavedServerProfile[];
+  allowCancel?: boolean;
+  onCancel?: () => void;
+  onSelectSavedServer?: (profileId: string) => void;
+  onAuthenticated: (payload: LoginAuthenticatedPayload) => void;
 }
 
 export function renderLoginView(container: HTMLElement, options: LoginViewOptions): () => void {
   container.replaceChildren();
 
   let authMode: 'password' | 'quickConnect' = 'password';
+  let selectedRole: ServerProfileRole = options.initialRole ?? 'home';
   let pollTimer: number | null = null;
   let activeSecret: string | null = null;
   let activeQcBaseUrl: string | null = null;
@@ -36,50 +52,134 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   const main = el('main', 'onair-login-page');
   const card = el('section', 'onair-login-card');
 
+  if (options.allowCancel && options.onCancel) {
+    const topActionRow = el('div', 'onair-login-back-row');
+    const backBtn = el('button', 'onair-link-btn onair-login-back-btn');
+    backBtn.type = 'button';
+    backBtn.append(ICONS.arrowLeft(14), el('span', '', 'Back to On Air'));
+    backBtn.addEventListener('click', () => {
+      stopPolling();
+      options.onCancel?.();
+    });
+    topActionRow.appendChild(backBtn);
+    card.appendChild(topActionRow);
+  }
+
   const brand = el('div', 'onair-login-brand');
   const lamp = el('span', 'onair-lamp');
   lamp.setAttribute('aria-hidden', 'true');
   const heading = el('h1', 'onair-login-title');
   heading.append(lamp, el('span', 'onair-home-title-text', 'On Air'));
-  brand.append(heading, el('p', 'onair-login-sub', 'Connect to your Jellyfin server over Local LAN or Tailscale.'));
+  brand.append(
+    heading,
+    el(
+      'p',
+      'onair-login-sub',
+      options.allowCancel
+        ? 'Add a Home (Local LAN) or Remote (Tailscale / Public) Jellyfin server profile.'
+        : 'Connect to your Jellyfin server over Local LAN, Tailscale, or public HTTPS.',
+    ),
+  );
+
+  // Quick-switch existing saved servers if any exist
+  if (options.savedServers && options.savedServers.length > 0 && options.onSelectSavedServer) {
+    const savedBox = el('div', 'onair-login-saved-box');
+    savedBox.appendChild(el('span', 'onair-field-hint', 'Saved servers:'));
+    const chips = el('div', 'onair-login-saved-chips');
+    for (const srv of options.savedServers) {
+      const chip = el('button', 'onair-login-saved-chip');
+      chip.type = 'button';
+      const dot = el('span', `onair-server-dot is-${srv.role}`);
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(
+        dot,
+        el('span', '', `${srv.label} (${srv.session.username})`),
+      );
+      chip.addEventListener('click', () => {
+        stopPolling();
+        options.onSelectSavedServer?.(srv.id);
+      });
+      chips.appendChild(chip);
+    }
+    savedBox.appendChild(chips);
+    card.appendChild(savedBox);
+  }
 
   const form = document.createElement('form');
   form.className = 'onair-login-form';
   form.noValidate = false;
 
-  // Server URLs (Local + optional Tailscale fallback)
-  const localGroup = el('div', 'onair-field');
-  const localLabel = document.createElement('label');
-  localLabel.htmlFor = 'onair-local-url';
-  localLabel.textContent = 'Local Jellyfin URL';
-  const localInput = document.createElement('input');
-  localInput.id = 'onair-local-url';
-  localInput.name = 'localUrl';
-  localInput.type = 'url';
-  localInput.inputMode = 'url';
-  localInput.spellcheck = false;
-  localInput.placeholder = 'http://192.168.1.50:8096';
-  localInput.value = options.initialLocalUrl ?? '';
-  localInput.setAttribute('enterkeyhint', 'next');
-  localGroup.append(localLabel, localInput);
+  // Server profile preset (Home Server vs Remote Server) + optional label
+  const profileRow = el('div', 'onair-profile-header-row');
+  const roleGroup = el('div', 'onair-role-toggle');
+  roleGroup.setAttribute('role', 'group');
+  roleGroup.setAttribute('aria-label', 'Server profile type');
 
-  const tsGroup = el('div', 'onair-field');
-  const tsLabel = document.createElement('label');
-  tsLabel.htmlFor = 'onair-tailscale-url';
-  tsLabel.textContent = 'Tailscale URL (optional remote fallback)';
-  const tsHint = el('span', 'onair-field-hint', 'Used automatically when Local LAN is unreachable.');
-  tsHint.id = 'onair-ts-hint';
-  const tsInput = document.createElement('input');
-  tsInput.id = 'onair-tailscale-url';
-  tsInput.name = 'tailscaleUrl';
-  tsInput.type = 'url';
-  tsInput.inputMode = 'url';
-  tsInput.spellcheck = false;
-  tsInput.placeholder = 'http://100.x.y.z:8096';
-  tsInput.value = options.initialTailscaleUrl ?? '';
-  tsInput.setAttribute('aria-describedby', 'onair-ts-hint');
-  tsInput.setAttribute('enterkeyhint', 'next');
-  tsGroup.append(tsLabel, tsHint, tsInput);
+  const homeRoleBtn = el('button', 'onair-role-btn', 'Home Server');
+  homeRoleBtn.type = 'button';
+  const remoteRoleBtn = el('button', 'onair-role-btn', 'Remote Server');
+  remoteRoleBtn.type = 'button';
+  roleGroup.append(homeRoleBtn, remoteRoleBtn);
+
+  const labelWrap = el('div', 'onair-profile-label-wrap');
+  const labelTitle = document.createElement('label');
+  labelTitle.htmlFor = 'onair-server-label';
+  labelTitle.className = 'onair-sr-only';
+  labelTitle.textContent = 'Server profile name';
+  const labelInput = document.createElement('input');
+  labelInput.id = 'onair-server-label';
+  labelInput.name = 'serverLabel';
+  labelInput.type = 'text';
+  labelInput.autocomplete = 'off';
+  labelInput.placeholder = 'Profile name (optional)';
+  labelWrap.append(labelTitle, labelInput);
+
+  profileRow.append(roleGroup, labelWrap);
+
+  // Structured URL pickers: Home (Local LAN) + Remote (Tailscale / Public)
+  const localPicker = createServerUrlPicker({
+    idPrefix: 'onair-local',
+    label: 'Home Server (Local LAN)',
+    hint: 'Fast direct connection on your home network (default port 8096).',
+    initialUrl: options.initialLocalUrl,
+    hostPlaceholder: '192.168.1.50',
+    defaultProtocol: 'http',
+  });
+
+  const remotePicker = createServerUrlPicker({
+    idPrefix: 'onair-remote',
+    label: 'Remote Server (Tailscale / Public)',
+    hint: 'Auto-failover when away from home, or leave Home blank for a dedicated Remote profile.',
+    initialUrl: options.initialTailscaleUrl,
+    hostPlaceholder: '100.x.y.z or jf.example.com',
+    defaultProtocol: 'http',
+  });
+
+  const syncRoleUi = (focusRelevant = false) => {
+    homeRoleBtn.classList.toggle('is-active', selectedRole === 'home');
+    homeRoleBtn.setAttribute('aria-pressed', String(selectedRole === 'home'));
+    remoteRoleBtn.classList.toggle('is-active', selectedRole === 'remote');
+    remoteRoleBtn.setAttribute('aria-pressed', String(selectedRole === 'remote'));
+    labelInput.placeholder =
+      selectedRole === 'home' ? 'Label (e.g. Home Server)' : 'Label (e.g. Remote Server)';
+    if (focusRelevant) {
+      if (selectedRole === 'remote') {
+        remotePicker.focusHost();
+      } else {
+        localPicker.focusHost();
+      }
+    }
+  };
+
+  homeRoleBtn.addEventListener('click', () => {
+    selectedRole = 'home';
+    syncRoleUi(true);
+  });
+  remoteRoleBtn.addEventListener('click', () => {
+    selectedRole = 'remote';
+    syncRoleUi(true);
+  });
+  syncRoleUi(false);
 
   // Mode switcher: Password vs Quick Connect
   const modeTabs = el('div', 'onair-login-tabs');
@@ -188,17 +288,26 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   pwdTab.addEventListener('click', () => setMode('password'));
   qcTab.addEventListener('click', () => setMode('quickConnect'));
 
+  const resolveLabel = (serverName: string, localUrl: string, tailscaleUrl: string): string => {
+    const typed = labelInput.value.trim();
+    if (typed) return typed;
+    if (serverName && serverName !== 'Jellyfin Server') return serverName;
+    if (selectedRole === 'remote' || (!localUrl && tailscaleUrl)) return 'Remote Server';
+    return 'Home Server';
+  };
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (authMode !== 'password') return;
     setError(null);
-    const localUrl = normalizeServerUrl(localInput.value);
-    const tailscaleUrl = normalizeServerUrl(tsInput.value);
+    const localUrl = localPicker.getUrl();
+    const tailscaleUrl = remotePicker.getUrl();
     const username = userInput.value.trim();
 
     if (!localUrl && !tailscaleUrl) {
-      setError('Enter your Local LAN or Tailscale Jellyfin server URL.');
-      localInput.focus();
+      setError('Enter your Home (Local LAN) or Remote Jellyfin host.');
+      if (selectedRole === 'remote') remotePicker.focusHost();
+      else localPicker.focusHost();
       return;
     }
     if (!username) {
@@ -212,17 +321,23 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     try {
       const resolved = await resolveBestServerUrl(localUrl, tailscaleUrl);
       const auth = await authenticateByName(resolved.activeUrl, username, passInput.value, options.deviceId);
+      const effectiveRole: ServerProfileRole =
+        !localUrl && tailscaleUrl ? 'remote' : selectedRole;
       options.onAuthenticated({
-        localUrl,
-        tailscaleUrl,
-        activeUrl: resolved.activeUrl,
-        connectionKind: resolved.kind,
-        serverId: auth.serverId || resolved.info.id,
-        serverName: resolved.info.serverName,
-        userId: auth.userId,
-        username: auth.username,
-        accessToken: auth.accessToken,
-        deviceId: options.deviceId,
+        role: effectiveRole,
+        label: resolveLabel(resolved.info.serverName, localUrl, tailscaleUrl),
+        session: {
+          localUrl,
+          tailscaleUrl,
+          activeUrl: resolved.activeUrl,
+          connectionKind: resolved.kind,
+          serverId: auth.serverId || resolved.info.id,
+          serverName: resolved.info.serverName,
+          userId: auth.userId,
+          username: auth.username,
+          accessToken: auth.accessToken,
+          deviceId: options.deviceId,
+        },
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
@@ -234,11 +349,12 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   qcStartBtn.addEventListener('click', async () => {
     stopPolling();
     setError(null);
-    const localUrl = normalizeServerUrl(localInput.value);
-    const tailscaleUrl = normalizeServerUrl(tsInput.value);
+    const localUrl = localPicker.getUrl();
+    const tailscaleUrl = remotePicker.getUrl();
     if (!localUrl && !tailscaleUrl) {
-      setError('Enter your Local LAN or Tailscale Jellyfin server URL first.');
-      localInput.focus();
+      setError('Enter your Home (Local LAN) or Remote Jellyfin host first.');
+      if (selectedRole === 'remote') remotePicker.focusHost();
+      else localPicker.focusHost();
       return;
     }
 
@@ -250,7 +366,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
       activeSecret = init.secret;
       activeQcBaseUrl = resolved.activeUrl;
       qcCodeValue.textContent = init.code;
-      qcStatus.textContent = `Connected via ${resolved.kind === 'local' ? 'Local LAN' : 'Tailscale'} (${resolved.info.serverName}) · Waiting for approval…`;
+      qcStatus.textContent = `Connected via ${resolved.kind === 'local' ? 'Local LAN' : 'Remote'} (${resolved.info.serverName}) · Waiting for approval…`;
       qcCodeBox.classList.remove('is-hidden');
       qcStartBtn.textContent = 'Generate New Code';
       qcStartBtn.disabled = false;
@@ -264,18 +380,28 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
             const baseToExchange = activeQcBaseUrl;
             stopPolling();
             qcStatus.textContent = 'Authorized! Signing in…';
-            const auth = await authenticateWithQuickConnect(baseToExchange, secretToExchange, options.deviceId);
+            const auth = await authenticateWithQuickConnect(
+              baseToExchange,
+              secretToExchange,
+              options.deviceId,
+            );
+            const effectiveRole: ServerProfileRole =
+              !localUrl && tailscaleUrl ? 'remote' : selectedRole;
             options.onAuthenticated({
-              localUrl,
-              tailscaleUrl,
-              activeUrl: baseToExchange,
-              connectionKind: resolved.kind,
-              serverId: auth.serverId || resolved.info.id,
-              serverName: resolved.info.serverName,
-              userId: auth.userId,
-              username: auth.username,
-              accessToken: auth.accessToken,
-              deviceId: options.deviceId,
+              role: effectiveRole,
+              label: resolveLabel(resolved.info.serverName, localUrl, tailscaleUrl),
+              session: {
+                localUrl,
+                tailscaleUrl,
+                activeUrl: baseToExchange,
+                connectionKind: resolved.kind,
+                serverId: auth.serverId || resolved.info.id,
+                serverName: resolved.info.serverName,
+                userId: auth.userId,
+                username: auth.username,
+                accessToken: auth.accessToken,
+                deviceId: options.deviceId,
+              },
             });
           }
         } catch {
@@ -289,7 +415,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     }
   });
 
-  form.append(localGroup, tsGroup, modeTabs, pwdSection, qcSection, errorBanner);
+  form.append(profileRow, localPicker.root, remotePicker.root, modeTabs, pwdSection, qcSection, errorBanner);
   card.append(brand, form);
   main.appendChild(card);
   container.appendChild(main);

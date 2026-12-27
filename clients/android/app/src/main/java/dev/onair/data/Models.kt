@@ -3,15 +3,89 @@ package dev.onair.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+@Serializable
 enum class ConnectionKind {
     LOCAL,
     TAILSCALE,
 }
 
+@Serializable
 enum class PlaybackMode {
     INTEGRATED,
     WHOLPHIN,
+    JELLYFIN_CLIENT,
     EXTERNAL,
+}
+
+@Serializable
+enum class ServerProfileSlot {
+    HOME,
+    REMOTE,
+}
+
+@Serializable
+enum class SubtitleSizePreset(val label: String, val sizeSp: Float) {
+    SMALL("Small", 16f),
+    MEDIUM("Medium", 21f),
+    LARGE("Large", 26f),
+    XL("XL", 32f),
+}
+
+@Serializable
+enum class SubtitleColorPreset(val label: String, val colorArgb: Int) {
+    WHITE("White", 0xFFFFFFFF.toInt()),
+    YELLOW("Yellow", 0xFFFFE066.toInt()),
+    CREAM("Cream", 0xFFF4F0E6.toInt()),
+}
+
+@Serializable
+enum class SubtitleBackgroundPreset(val label: String) {
+    DROP_SHADOW("Drop Shadow"),
+    TRANSLUCENT_BOX("Translucent Box"),
+    SOLID_BOX("Solid Box"),
+}
+
+@Serializable
+data class SubtitleStylePrefs(
+    val size: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
+    val color: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+    val background: SubtitleBackgroundPreset = SubtitleBackgroundPreset.DROP_SHADOW,
+)
+
+@Serializable
+data class ServerProfile(
+    val slot: ServerProfileSlot = ServerProfileSlot.HOME,
+    val label: String = "Home Server",
+    val localUrl: String = "",
+    val remoteUrl: String = "",
+    val activeUrl: String = "",
+    val connectionKind: ConnectionKind = ConnectionKind.LOCAL,
+    val serverId: String = "",
+    val serverName: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val accessToken: String = "",
+) {
+    val isConfigured: Boolean
+        get() = localUrl.isNotBlank() || remoteUrl.isNotBlank() || activeUrl.isNotBlank()
+
+    val isAuthenticated: Boolean
+        get() = accessToken.isNotBlank() && userId.isNotBlank() && isConfigured
+
+    fun displayTitle(): String = serverName.ifBlank {
+        when (slot) {
+            ServerProfileSlot.HOME -> "Home Server (LAN)"
+            ServerProfileSlot.REMOTE -> "Remote Server"
+        }
+    }
+
+    fun primaryUrlForDisplay(): String = activeUrl.ifBlank {
+        if (slot == ServerProfileSlot.HOME) {
+            localUrl.ifBlank { remoteUrl }
+        } else {
+            remoteUrl.ifBlank { localUrl }
+        }
+    }
 }
 
 data class SessionState(
@@ -26,10 +100,92 @@ data class SessionState(
     val accessToken: String = "",
     val deviceId: String = "",
     val playbackMode: PlaybackMode = PlaybackMode.INTEGRATED,
+    val playbackModeConfigured: Boolean = false,
+    val preferredClientId: String = "",
     val externalPlayerPackage: String = "",
+    val activeProfileSlot: ServerProfileSlot = ServerProfileSlot.HOME,
+    val homeProfile: ServerProfile = ServerProfile(slot = ServerProfileSlot.HOME, label = "Home Server"),
+    val remoteProfile: ServerProfile = ServerProfile(slot = ServerProfileSlot.REMOTE, label = "Remote Server"),
+    val subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs(),
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && userId.isNotBlank() && (localUrl.isNotBlank() || tailscaleUrl.isNotBlank() || activeUrl.isNotBlank())
+
+    fun profileFor(slot: ServerProfileSlot): ServerProfile = when (slot) {
+        ServerProfileSlot.HOME -> homeProfile
+        ServerProfileSlot.REMOTE -> remoteProfile
+    }
+
+    fun activeProfile(): ServerProfile = profileFor(activeProfileSlot)
+
+    fun otherSlot(): ServerProfileSlot = if (activeProfileSlot == ServerProfileSlot.HOME) {
+        ServerProfileSlot.REMOTE
+    } else {
+        ServerProfileSlot.HOME
+    }
+
+    /**
+     * Updates one profile slot and, if that slot is active, mirrors its fields onto the top-level SessionState.
+     */
+    fun withUpdatedProfile(slot: ServerProfileSlot, profile: ServerProfile): SessionState {
+        val normalized = profile.copy(
+            slot = slot,
+            label = if (slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
+        )
+        val withProfiles = when (slot) {
+            ServerProfileSlot.HOME -> copy(homeProfile = normalized)
+            ServerProfileSlot.REMOTE -> copy(remoteProfile = normalized)
+        }
+        return if (activeProfileSlot == slot) {
+            withProfiles.mirrorProfile(normalized)
+        } else {
+            withProfiles
+        }
+    }
+
+    /**
+     * Switches the active server profile slot (Home <-> Remote) without losing the other profile's URLs or credentials.
+     */
+    fun switchToProfile(slot: ServerProfileSlot): SessionState {
+        // First capture any active top-level edits back into the current slot so nothing is lost.
+        val syncedCurrent = syncActiveIntoProfile()
+        val target = syncedCurrent.profileFor(slot)
+        return syncedCurrent
+            .copy(activeProfileSlot = slot)
+            .mirrorProfile(target)
+    }
+
+    fun syncActiveIntoProfile(): SessionState {
+        val currentProfile = ServerProfile(
+            slot = activeProfileSlot,
+            label = if (activeProfileSlot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
+            localUrl = localUrl,
+            remoteUrl = tailscaleUrl,
+            activeUrl = activeUrl,
+            connectionKind = connectionKind,
+            serverId = serverId,
+            serverName = serverName,
+            userId = userId,
+            username = username,
+            accessToken = accessToken,
+        )
+        return when (activeProfileSlot) {
+            ServerProfileSlot.HOME -> copy(homeProfile = currentProfile)
+            ServerProfileSlot.REMOTE -> copy(remoteProfile = currentProfile)
+        }
+    }
+
+    private fun mirrorProfile(profile: ServerProfile): SessionState = copy(
+        localUrl = profile.localUrl,
+        tailscaleUrl = profile.remoteUrl,
+        activeUrl = profile.activeUrl,
+        connectionKind = profile.connectionKind,
+        serverId = profile.serverId,
+        serverName = profile.serverName,
+        userId = profile.userId,
+        username = profile.username,
+        accessToken = profile.accessToken,
+    )
 }
 
 @Serializable
@@ -38,6 +194,7 @@ data class DayPlanResponse(
     val today: DaySchedule = DaySchedule(),
     val tomorrow: DaySchedule = DaySchedule(),
     val waitingNewSeasonCount: Int = 0,
+    val readyWaitingShows: List<WaitingShowItem> = emptyList(),
     val hasAnyTrackedContent: Boolean = false,
     val needsSetup: Boolean = false,
 )
@@ -84,16 +241,56 @@ data class WaitingShowItem(
     val title: String = "",
     val imageTag: String? = null,
     val hasNewSeasonAvailable: Boolean = false,
+    val newEpisodeCode: String? = null,
     val newSeasonEpisodeCode: String? = null,
+    val nextEpisodeCode: String? = null,
     val nextAirDate: String? = null,
+    val waitingReason: String? = null,
     val statusText: String? = null,
-)
+) {
+    val displayEpisodeCode: String?
+        get() = newEpisodeCode?.takeIf { it.isNotBlank() }
+            ?: newSeasonEpisodeCode?.takeIf { it.isNotBlank() }
+            ?: nextEpisodeCode?.takeIf { it.isNotBlank() }
+
+    val displayStatusText: String?
+        get() = waitingReason?.takeIf { it.isNotBlank() }
+            ?: statusText?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class LibraryMovieItem(
+    val movieId: String = "",
+    val title: String = "",
+    val name: String = "",
+    val originalTitle: String? = null,
+    val productionYear: Int? = null,
+    val runtimeMinutes: Int = 0,
+    val imageTag: String? = null,
+    val isPlayed: Boolean = false,
+    val dateCreatedUtc: String? = null,
+    val inWatchlist: Boolean = false,
+    val scheduledDates: List<String> = emptyList(),
+) {
+    val displayTitle: String
+        get() = title.ifBlank { name }
+}
 
 @Serializable
 data class MoviesPlanResponse(
+    val todayDate: String = "",
+    val tomorrowDate: String = "",
+    val tonight: List<ScheduledMovieItem> = emptyList(),
+    val tomorrow: List<ScheduledMovieItem> = emptyList(),
+    val upcoming: List<ScheduledMovieItem> = emptyList(),
     val scheduledMovies: List<ScheduledMovieItem> = emptyList(),
-    val watchlist: List<WatchlistMovieItem> = emptyList(),
-)
+    val watchlist: List<LibraryMovieItem> = emptyList(),
+) {
+    val allScheduledMovies: List<ScheduledMovieItem>
+        get() = (tonight + tomorrow + upcoming + scheduledMovies)
+            .distinctBy { "${it.movieId}|${it.date}" }
+            .sortedBy { it.date }
+}
 
 @Serializable
 data class ScheduledMovieItem(
@@ -104,6 +301,9 @@ data class ScheduledMovieItem(
     val runtimeMinutes: Int = 0,
     val imageTag: String? = null,
     val isPlayed: Boolean = false,
+    val effectivePauseEveningTv: Boolean = true,
+    val eveningTvShowCount: Int = 0,
+    val eveningTvShowTitles: List<String> = emptyList(),
 )
 
 @Serializable

@@ -80,6 +80,8 @@ public sealed class DayPlanResponseDto
 
     public int WaitingNewSeasonCount { get; set; }
 
+    public List<WaitingShowViewDto> ReadyWaitingShows { get; set; } = new();
+
     public bool HasAnyTrackedContent { get; set; }
 
     public bool NeedsSetup { get; set; }
@@ -217,6 +219,88 @@ public sealed class TrackedShowViewDto
     public DateTime AddedAtUtc { get; set; }
 
     public DateTime? WaitingSinceUtc { get; set; }
+}
+
+/// <summary>
+/// Summary of a waiting show surfaced in Home screen new-season notifications.
+/// </summary>
+public sealed class WaitingShowViewDto
+{
+    public Guid SeriesId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public string? OriginalTitle { get; set; }
+
+    public int? ProductionYear { get; set; }
+
+    public string? ImageTag { get; set; }
+
+    public ShowMode Mode { get; set; }
+
+    public ShowStatus Status { get; set; } = ShowStatus.Waiting;
+
+    public List<int> Weekdays { get; set; } = new();
+
+    public Dictionary<int, List<DayPart>> WeekdayTimeSlots { get; set; } = new();
+
+    public DayPart PreferredTimeOfDay { get; set; } = DayPart.Evening;
+
+    public int AirOffsetDays { get; set; }
+
+    public int DefaultRuntimeMinutes { get; set; }
+
+    public int? RuntimeOverrideMinutes { get; set; }
+
+    public int EffectiveRuntimeMinutes { get; set; }
+
+    public bool IsEnded { get; set; }
+
+    public string? SeriesStatus { get; set; }
+
+    public bool HasNewSeasonAvailable { get; set; }
+
+    public string? NewEpisodeCode { get; set; }
+
+    public string? NextAirDate { get; set; }
+
+    public string? NextEpisodeCode { get; set; }
+
+    public string? WaitingReason { get; set; }
+
+    public DateTime AddedAtUtc { get; set; }
+
+    public DateTime? WaitingSinceUtc { get; set; }
+
+    public static WaitingShowViewDto FromTrackedShow(TrackedShowViewDto show) => new()
+    {
+        SeriesId = show.SeriesId,
+        Title = show.Title,
+        Name = show.Name,
+        OriginalTitle = show.OriginalTitle,
+        ProductionYear = show.ProductionYear,
+        ImageTag = show.ImageTag,
+        Mode = show.Mode,
+        Status = show.Status,
+        Weekdays = show.Weekdays.ToList(),
+        WeekdayTimeSlots = show.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value.ToList()),
+        PreferredTimeOfDay = show.PreferredTimeOfDay,
+        AirOffsetDays = show.AirOffsetDays,
+        DefaultRuntimeMinutes = show.DefaultRuntimeMinutes,
+        RuntimeOverrideMinutes = show.RuntimeOverrideMinutes,
+        EffectiveRuntimeMinutes = show.EffectiveRuntimeMinutes,
+        IsEnded = show.IsEnded,
+        SeriesStatus = show.SeriesStatus,
+        HasNewSeasonAvailable = show.HasNewSeasonAvailable,
+        NewEpisodeCode = show.NewEpisodeCode,
+        NextAirDate = show.NextAirDate,
+        NextEpisodeCode = show.NextEpisodeCode,
+        WaitingReason = show.WaitingReason,
+        AddedAtUtc = show.AddedAtUtc,
+        WaitingSinceUtc = show.WaitingSinceUtc
+    };
 }
 
 public sealed class WeekPlanResponseDto
@@ -552,6 +636,8 @@ public sealed class OnboardingApplyRequestDto
     public UserPreferences? Preferences { get; set; }
 
     public List<OnboardingShowSelectionDto> Shows { get; set; } = new();
+
+    public List<Guid>? SkippedSeriesIds { get; set; }
 
     public List<Guid> WatchlistMovieIds { get; set; } = new();
 

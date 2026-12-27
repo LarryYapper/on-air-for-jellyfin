@@ -10,7 +10,11 @@ public sealed record DetectedExternalPlayerDto(
     [property: JsonPropertyName("preset")] string Preset,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("executablePath")] string ExecutablePath,
-    [property: JsonPropertyName("supportsIpcSync")] bool SupportsIpcSync);
+    [property: JsonPropertyName("supportsIpcSync")] bool SupportsIpcSync,
+    [property: JsonPropertyName("installed")] bool Installed,
+    [property: JsonPropertyName("downloadUrl")] string DownloadUrl,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("category")] string Category);
 
 public sealed record ExternalSubtitleDto(
     [property: JsonPropertyName("label")] string Label,
@@ -39,54 +43,171 @@ public sealed record ExternalLaunchResultDto(
     [property: JsonPropertyName("error")] string? Error = null,
     [property: JsonPropertyName("ipcTracked")] bool IpcTracked = false);
 
+public sealed record PlayerSearchRoots(
+    string ProgramFiles,
+    string ProgramFilesX86,
+    string LocalAppData,
+    string UserProfile);
+
 public sealed class ExternalPlayerService
 {
     public event Action<ExternalPlaybackStoppedDto>? PlaybackStopped;
 
     public IReadOnlyList<DetectedExternalPlayerDto> DetectInstalledPlayers()
     {
-        var results = new List<DetectedExternalPlayerDto>();
-        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roots = new PlayerSearchRoots(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
-        TryAdd("mpv", "mpv", supportsIpc: true, new[]
-        {
-            FindOnPath("mpv.exe"),
-            Path.Combine(pf, "mpv", "mpv.exe"),
-            Path.Combine(localApp, "Programs", "mpv", "mpv.exe"),
-            Path.Combine(userProfile, "scoop", "shims", "mpv.exe"),
-            @"C:\ProgramData\chocolatey\bin\mpv.exe",
-        }, results);
+        return DetectCatalogPlayers(File.Exists, FindOnPath, roots);
+    }
 
-        TryAdd("vlc", "VLC Media Player", supportsIpc: false, new[]
-        {
-            FindOnPath("vlc.exe"),
-            Path.Combine(pf, "VideoLAN", "VLC", "vlc.exe"),
-            Path.Combine(pf86, "VideoLAN", "VLC", "vlc.exe"),
-        }, results);
+    /// <summary>
+    /// Detects both installed and recommended-not-installed Windows playback clients &amp; players.
+    /// Accepts injectable filesystem/PATH lookups for deterministic unit testing.
+    /// </summary>
+    public static IReadOnlyList<DetectedExternalPlayerDto> DetectCatalogPlayers(
+        Func<string, bool> fileExists,
+        Func<string, string?> findOnPath,
+        PlayerSearchRoots roots)
+    {
+        var pf = roots.ProgramFiles ?? string.Empty;
+        var pf86 = roots.ProgramFilesX86 ?? string.Empty;
+        var localApp = roots.LocalAppData ?? string.Empty;
+        var userProfile = roots.UserProfile ?? string.Empty;
 
-        TryAdd("potplayer", "PotPlayer", supportsIpc: false, new[]
+        var results = new List<DetectedExternalPlayerDto>
         {
-            Path.Combine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
-            Path.Combine(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
-        }, results);
+            ResolveCatalogEntry(
+                preset: "mpv",
+                name: "mpv",
+                supportsIpc: true,
+                category: "player",
+                downloadUrl: "https://mpv.io/installation/",
+                description: "Recommended direct-play player with automatic Jellyfin watch-progress & resume sync via IPC.",
+                candidates: new[]
+                {
+                    findOnPath("mpv.exe"),
+                    SafeCombine(pf, "mpv", "mpv.exe"),
+                    SafeCombine(pf86, "mpv", "mpv.exe"),
+                    SafeCombine(localApp, "Programs", "mpv", "mpv.exe"),
+                    SafeCombine(localApp, "mpv", "mpv.exe"),
+                    SafeCombine(userProfile, "scoop", "shims", "mpv.exe"),
+                    SafeCombine(userProfile, "scoop", "apps", "mpv", "current", "mpv.exe"),
+                    @"C:\ProgramData\chocolatey\bin\mpv.exe",
+                },
+                fileExists),
 
-        TryAdd("mpchc", "MPC-HC", supportsIpc: false, new[]
-        {
-            Path.Combine(pf, "MPC-HC", "mpc-hc64.exe"),
-            Path.Combine(pf86, "MPC-HC", "mpc-hc.exe"),
-            Path.Combine(pf, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"),
-        }, results);
+            ResolveCatalogEntry(
+                preset: "jmp",
+                name: "Jellyfin Media Player",
+                supportsIpc: false,
+                category: "client",
+                downloadUrl: "https://github.com/jellyfin/jellyfin-media-player/releases",
+                description: "Official Jellyfin desktop client with built-in mpv playback and native Jellyfin sync. Opens directly into the Jellyfin app (for 1-click direct stream + IPC sync from On Air, use mpv).",
+                candidates: new[]
+                {
+                    findOnPath("JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf86, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf, "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "JellyfinMediaPlayer", "JellyfinMediaPlayer.exe"),
+                },
+                fileExists),
+
+            ResolveCatalogEntry(
+                preset: "vlc",
+                name: "VLC Media Player",
+                supportsIpc: false,
+                category: "player",
+                downloadUrl: "https://www.videolan.org/vlc/",
+                description: "Popular cross-platform media player supporting nearly every video, audio, and subtitle format.",
+                candidates: new[]
+                {
+                    findOnPath("vlc.exe"),
+                    SafeCombine(pf, "VideoLAN", "VLC", "vlc.exe"),
+                    SafeCombine(pf86, "VideoLAN", "VLC", "vlc.exe"),
+                    SafeCombine(localApp, "Programs", "VideoLAN", "VLC", "vlc.exe"),
+                },
+                fileExists),
+
+            ResolveCatalogEntry(
+                preset: "potplayer",
+                name: "PotPlayer",
+                supportsIpc: false,
+                category: "player",
+                downloadUrl: "https://potplayer.daum.net/",
+                description: "Hardware-accelerated Windows video player with rich subtitle, audio, and HDR playback controls.",
+                candidates: new[]
+                {
+                    findOnPath("PotPlayerMini64.exe"),
+                    findOnPath("PotPlayerMini.exe"),
+                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+                    SafeCombine(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+                    SafeCombine(localApp, "Programs", "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+                },
+                fileExists),
+
+            ResolveCatalogEntry(
+                preset: "mpchc",
+                name: "MPC-HC",
+                supportsIpc: false,
+                category: "player",
+                downloadUrl: "https://github.com/clsid2/mpc-hc/releases",
+                description: "Fast, lightweight classic Windows media player (actively maintained clsid2 fork).",
+                candidates: new[]
+                {
+                    findOnPath("mpc-hc64.exe"),
+                    findOnPath("mpc-hc.exe"),
+                    SafeCombine(pf, "MPC-HC", "mpc-hc64.exe"),
+                    SafeCombine(pf86, "MPC-HC", "mpc-hc.exe"),
+                    SafeCombine(pf, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"),
+                    SafeCombine(pf86, "K-Lite Codec Pack", "MPC-HC", "mpc-hc.exe"),
+                    SafeCombine(localApp, "Programs", "MPC-HC", "mpc-hc64.exe"),
+                },
+                fileExists),
+        };
 
         return results;
+    }
+
+    public static bool IsJellyfinMediaPlayer(string? preset, string? executablePath)
+    {
+        var normalizedPreset = (preset ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalizedPreset is "jmp" or "jellyfin" or "jellyfin-media-player")
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(executablePath))
+        {
+            var fileName = Path.GetFileName(executablePath);
+            if (fileName.Contains("JellyfinMediaPlayer", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static IReadOnlyList<string> BuildLaunchArguments(
         ExternalLaunchRequestDto request,
         string? mpvPipeName = null)
     {
+        if (IsJellyfinMediaPlayer(request.Preset, request.ExecutablePath))
+        {
+            // Jellyfin Media Player is a full desktop client (QtWebEngine + libmpv)
+            // and does not accept raw HTTP stream URLs as positional CLI arguments.
+            // Open the client cleanly so the user can play natively with full Jellyfin sync.
+            return Array.Empty<string>();
+        }
+
         var args = new List<string>();
         var preset = (request.Preset ?? "custom").Trim().ToLowerInvariant();
         var startSec = Math.Max(0, (int)Math.Floor(request.StartPositionSeconds));
@@ -215,8 +336,10 @@ public sealed class ExternalPlayerService
             return new ExternalLaunchResultDto(false, $"Player executable not found: {request.ExecutablePath}");
         }
 
-        var isMpv = string.Equals(request.Preset, "mpv", StringComparison.OrdinalIgnoreCase)
-                    || Path.GetFileName(request.ExecutablePath).Contains("mpv", StringComparison.OrdinalIgnoreCase);
+        var isJmp = IsJellyfinMediaPlayer(request.Preset, request.ExecutablePath);
+        var isMpv = !isJmp && (
+            string.Equals(request.Preset, "mpv", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(request.ExecutablePath).Contains("mpv", StringComparison.OrdinalIgnoreCase));
 
         var pipeName = isMpv ? $"onair-mpv-{Guid.NewGuid():N}" : null;
         var args = BuildLaunchArguments(request, pipeName);
@@ -377,21 +500,54 @@ public sealed class ExternalPlayerService
         return null;
     }
 
-    private static void TryAdd(
+    private static DetectedExternalPlayerDto ResolveCatalogEntry(
         string preset,
         string name,
         bool supportsIpc,
+        string category,
+        string downloadUrl,
+        string description,
         IEnumerable<string?> candidates,
-        List<DetectedExternalPlayerDto> output)
+        Func<string, bool> fileExists)
     {
         foreach (var path in candidates)
         {
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            if (!string.IsNullOrWhiteSpace(path) && fileExists(path))
             {
-                output.Add(new DetectedExternalPlayerDto(preset, name, path, supportsIpc));
-                return;
+                return new DetectedExternalPlayerDto(
+                    Preset: preset,
+                    Name: name,
+                    ExecutablePath: path,
+                    SupportsIpcSync: supportsIpc,
+                    Installed: true,
+                    DownloadUrl: downloadUrl,
+                    Description: description,
+                    Category: category);
             }
         }
+
+        return new DetectedExternalPlayerDto(
+            Preset: preset,
+            Name: name,
+            ExecutablePath: string.Empty,
+            SupportsIpcSync: supportsIpc,
+            Installed: false,
+            DownloadUrl: downloadUrl,
+            Description: description,
+            Category: category);
+    }
+
+    private static string? SafeCombine(string root, params string[] parts)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return null;
+        }
+
+        var segments = new string[parts.Length + 1];
+        segments[0] = root;
+        Array.Copy(parts, 0, segments, 1, parts.Length);
+        return Path.Combine(segments);
     }
 
     private static string? FindOnPath(string exeName)

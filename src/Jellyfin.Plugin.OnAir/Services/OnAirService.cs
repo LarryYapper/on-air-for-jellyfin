@@ -198,91 +198,7 @@ public sealed class OnAirService
 
         await _store.UpdateAsync(user.Id, plan =>
         {
-            if (request.Preferences is not null)
-            {
-                request.Preferences.Normalize();
-                plan.Preferences = request.Preferences;
-            }
-            else
-            {
-                plan.Preferences ??= new UserPreferences();
-                plan.Preferences.Normalize();
-            }
-
-            if (request.MarkSetupCompleted)
-            {
-                plan.Preferences.SetupCompleted = true;
-                plan.Preferences.SetupDismissed = false;
-            }
-
-            foreach (var sel in request.Shows ?? new List<OnboardingShowSelectionDto>())
-            {
-                if (sel.SeriesId == Guid.Empty)
-                {
-                    continue;
-                }
-
-                var action = (sel.Action ?? "skip").Trim().ToLowerInvariant();
-                if (action == "skip")
-                {
-                    continue;
-                }
-
-                var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == sel.SeriesId);
-                if (existing is null)
-                {
-                    existing = new TrackedShow
-                    {
-                        SeriesId = sel.SeriesId,
-                        AddedAtUtc = DateTime.UtcNow
-                    };
-                    plan.Shows.Add(existing);
-                }
-
-                if (action == "waiting")
-                {
-                    existing.Status = ShowStatus.Waiting;
-                    existing.WaitingSinceUtc ??= DateTime.UtcNow;
-                    existing.WaitingReason = null;
-                    existing.AutoWaitingSuppressedAtPlayedCount = null;
-                    existing.Mode = endedSeriesIds.Contains(sel.SeriesId) ? ShowMode.Library : ShowMode.Airing;
-                    existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
-                    existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
-                    continue;
-                }
-
-                var effectiveMode = action == "airing" && !endedSeriesIds.Contains(sel.SeriesId)
-                    ? ShowMode.Airing
-                    : ShowMode.Library;
-
-                existing.Status = ShowStatus.Active;
-                existing.WaitingSinceUtc = null;
-                existing.WaitingReason = null;
-                existing.Mode = effectiveMode;
-                existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
-                existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
-                existing.Weekdays = sel.Weekdays?.ToList() ?? new List<int>();
-                existing.WeekdayTimeSlots = sel.WeekdayTimeSlots is not null
-                    ? sel.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
-                    : new Dictionary<int, List<DayPart>>();
-            }
-
-            foreach (var movieId in request.WatchlistMovieIds ?? new List<Guid>())
-            {
-                if (movieId == Guid.Empty)
-                {
-                    continue;
-                }
-
-                if (plan.MovieWatchlist.All(m => m.MovieId != movieId))
-                {
-                    plan.MovieWatchlist.Add(new WatchlistMovie
-                    {
-                        MovieId = movieId,
-                        AddedAtUtc = DateTime.UtcNow
-                    });
-                }
-            }
+            ApplyOnboardingToPlan(plan, request, endedSeriesIds);
         }, cancellationToken).ConfigureAwait(false);
 
         // Return immediately using cached TMDB data (0ms wait + background warmup) so "Finish & Show on Home" is instant!
@@ -447,15 +363,7 @@ public sealed class OnAirService
         int tzOffsetMinutes,
         CancellationToken cancellationToken = default)
     {
-        await _store.UpdateAsync(user.Id, plan =>
-        {
-            plan.Shows.Clear();
-            plan.MovieWatchlist.Clear();
-            plan.ScheduledMovies.Clear();
-            plan.Preferences ??= new UserPreferences();
-            plan.Preferences.SetupCompleted = false;
-            plan.Preferences.SetupDismissed = false;
-        }, cancellationToken).ConfigureAwait(false);
+        await _store.UpdateAsync(user.Id, ApplyResetToPlan, cancellationToken).ConfigureAwait(false);
 
         return await GetDayPlanAsync(user, localToday, localHour, tzOffsetMinutes, isAdmin, cancellationToken)
             .ConfigureAwait(false);
@@ -582,50 +490,227 @@ public sealed class OnAirService
             ? _library.GetSeriesSnapshots(user, [seriesId])
             : null;
 
+        var restoredSnapshot = snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr)
+            ? sr
+            : null;
+
         await _store.UpdateAsync(user.Id, plan =>
         {
-            var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
-            if (existing is null)
-            {
-                existing = new TrackedShow
-                {
-                    SeriesId = seriesId,
-                    AddedAtUtc = DateTime.UtcNow
-                };
-                plan.Shows.Add(existing);
-            }
-
-            var wasWaiting = existing.Status == ShowStatus.Waiting;
-            existing.Mode = effectiveMode;
-            existing.Status = request.Status;
-            existing.Weekdays = request.Weekdays?.ToList() ?? new List<int>();
-            existing.WeekdayTimeSlots = request.WeekdayTimeSlots is not null
-                ? request.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
-                : new Dictionary<int, List<DayPart>>();
-            existing.PreferredTimeOfDay = request.PreferredTimeOfDay;
-            existing.AirOffsetDays = Math.Clamp(request.AirOffsetDays, 0, 3);
-            existing.RuntimeOverrideMinutes = request.RuntimeOverrideMinutes is > 0 ? request.RuntimeOverrideMinutes : null;
-
-            if (existing.Status == ShowStatus.Waiting && !wasWaiting)
-            {
-                existing.WaitingSinceUtc = DateTime.UtcNow;
-                existing.WaitingReason = null;
-                existing.AutoWaitingSuppressedAtPlayedCount = null;
-            }
-            else if (existing.Status == ShowStatus.Active)
-            {
-                existing.WaitingSinceUtc = null;
-                existing.WaitingReason = null;
-                if (wasWaiting && snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr))
-                {
-                    existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(sr);
-                }
-            }
+            ApplyUpsertShowToPlan(plan, seriesId, request, effectiveMode, restoredSnapshot);
         }, cancellationToken).ConfigureAwait(false);
 
         // Mutations return immediately from cache (0ms TMDB wait) for snappy responsiveness!
         return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    public async Task<WeekPlanResponseDto> DismissUnassignedShowAsync(
+        JellyfinUser user,
+        Guid seriesId,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            plan.DismissUnassignedSeries(seriesId);
+        }, cancellationToken).ConfigureAwait(false);
+
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<WeekPlanResponseDto> RestoreUnassignedShowAsync(
+        JellyfinUser user,
+        Guid seriesId,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            plan.RestoreUnassignedSeries(seriesId);
+        }, cancellationToken).ConfigureAwait(false);
+
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Pure mutation helper applied by CompleteOnboardingAsync (exposed for unit testing).
+    /// </summary>
+    public static void ApplyOnboardingToPlan(
+        WatchPlanData plan,
+        OnboardingApplyRequestDto request,
+        IReadOnlySet<Guid>? endedSeriesIds = null)
+    {
+        if (request.Preferences is not null)
+        {
+            request.Preferences.Normalize();
+            plan.Preferences = request.Preferences;
+        }
+        else
+        {
+            plan.Preferences ??= new UserPreferences();
+            plan.Preferences.Normalize();
+        }
+
+        if (request.MarkSetupCompleted)
+        {
+            plan.Preferences.SetupCompleted = true;
+            plan.Preferences.SetupDismissed = false;
+        }
+
+        foreach (var sel in request.Shows ?? new List<OnboardingShowSelectionDto>())
+        {
+            if (sel.SeriesId == Guid.Empty)
+            {
+                continue;
+            }
+
+            var action = (sel.Action ?? "skip").Trim().ToLowerInvariant();
+            if (action == "skip")
+            {
+                if (plan.Shows.All(s => s.SeriesId != sel.SeriesId))
+                {
+                    plan.DismissUnassignedSeries(sel.SeriesId);
+                }
+
+                continue;
+            }
+
+            plan.RestoreUnassignedSeries(sel.SeriesId);
+
+            var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == sel.SeriesId);
+            if (existing is null)
+            {
+                existing = new TrackedShow
+                {
+                    SeriesId = sel.SeriesId,
+                    AddedAtUtc = DateTime.UtcNow
+                };
+                plan.Shows.Add(existing);
+            }
+
+            var isEnded = endedSeriesIds?.Contains(sel.SeriesId) == true;
+            if (action == "waiting")
+            {
+                existing.Status = ShowStatus.Waiting;
+                existing.WaitingSinceUtc ??= DateTime.UtcNow;
+                existing.WaitingReason = null;
+                existing.AutoWaitingSuppressedAtPlayedCount = null;
+                existing.Mode = isEnded ? ShowMode.Library : ShowMode.Airing;
+                existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
+                existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
+                continue;
+            }
+
+            var effectiveMode = action == "airing" && !isEnded
+                ? ShowMode.Airing
+                : ShowMode.Library;
+
+            existing.Status = ShowStatus.Active;
+            existing.WaitingSinceUtc = null;
+            existing.WaitingReason = null;
+            existing.Mode = effectiveMode;
+            existing.PreferredTimeOfDay = sel.PreferredTimeOfDay;
+            existing.AirOffsetDays = Math.Clamp(sel.AirOffsetDays, 0, 3);
+            existing.Weekdays = sel.Weekdays?.ToList() ?? new List<int>();
+            existing.WeekdayTimeSlots = sel.WeekdayTimeSlots is not null
+                ? sel.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
+                : new Dictionary<int, List<DayPart>>();
+        }
+
+        if (request.SkippedSeriesIds is not null)
+        {
+            foreach (var skippedId in request.SkippedSeriesIds)
+            {
+                if (skippedId != Guid.Empty && plan.Shows.All(s => s.SeriesId != skippedId))
+                {
+                    plan.DismissUnassignedSeries(skippedId);
+                }
+            }
+        }
+
+        foreach (var movieId in request.WatchlistMovieIds ?? new List<Guid>())
+        {
+            if (movieId == Guid.Empty)
+            {
+                continue;
+            }
+
+            if (plan.MovieWatchlist.All(m => m.MovieId != movieId))
+            {
+                plan.MovieWatchlist.Add(new WatchlistMovie
+                {
+                    MovieId = movieId,
+                    AddedAtUtc = DateTime.UtcNow
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pure mutation helper applied by UpsertShowAsync (exposed for unit testing).
+    /// </summary>
+    public static void ApplyUpsertShowToPlan(
+        WatchPlanData plan,
+        Guid seriesId,
+        UpsertShowRequestDto request,
+        ShowMode effectiveMode,
+        SeriesSnapshot? restoredSnapshot = null)
+    {
+        var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
+        if (existing is null)
+        {
+            existing = new TrackedShow
+            {
+                SeriesId = seriesId,
+                AddedAtUtc = DateTime.UtcNow
+            };
+            plan.Shows.Add(existing);
+        }
+
+        plan.RestoreUnassignedSeries(seriesId);
+
+        var wasWaiting = existing.Status == ShowStatus.Waiting;
+        existing.Mode = effectiveMode;
+        existing.Status = request.Status;
+        existing.Weekdays = request.Weekdays?.ToList() ?? new List<int>();
+        existing.WeekdayTimeSlots = request.WeekdayTimeSlots is not null
+            ? request.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
+            : new Dictionary<int, List<DayPart>>();
+        existing.PreferredTimeOfDay = request.PreferredTimeOfDay;
+        existing.AirOffsetDays = Math.Clamp(request.AirOffsetDays, 0, 3);
+        existing.RuntimeOverrideMinutes = request.RuntimeOverrideMinutes is > 0 ? request.RuntimeOverrideMinutes : null;
+
+        if (existing.Status == ShowStatus.Waiting && !wasWaiting)
+        {
+            existing.WaitingSinceUtc = DateTime.UtcNow;
+            existing.WaitingReason = null;
+            existing.AutoWaitingSuppressedAtPlayedCount = null;
+        }
+        else if (existing.Status == ShowStatus.Active)
+        {
+            existing.WaitingSinceUtc = null;
+            existing.WaitingReason = null;
+            if (wasWaiting && restoredSnapshot is not null)
+            {
+                existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(restoredSnapshot);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pure mutation helper applied by ResetUserPlanAsync (exposed for unit testing).
+    /// </summary>
+    public static void ApplyResetToPlan(WatchPlanData plan)
+    {
+        plan.Shows.Clear();
+        plan.ClearDismissedUnassignedSeries();
+        plan.MovieWatchlist.Clear();
+        plan.ScheduledMovies.Clear();
+        plan.Preferences ??= new UserPreferences();
+        plan.Preferences.SetupCompleted = false;
+        plan.Preferences.SetupDismissed = false;
     }
 
     public async Task<WeekPlanResponseDto> UpdateShowStatusAsync(
@@ -728,7 +813,7 @@ public sealed class OnAirService
     {
         var plan = await _store.UpdateAsync(user.Id, data =>
         {
-            if (data.MovieWatchlist.All(m => m.MovieId != movieId))
+            if (movieId != Guid.Empty && data.MovieWatchlist.All(m => m.MovieId != movieId))
             {
                 data.MovieWatchlist.Add(new WatchlistMovie
                 {

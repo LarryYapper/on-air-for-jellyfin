@@ -5,6 +5,7 @@ import {
   buildApplySelections,
   buildDraftForShow,
   buildInitialShowDrafts,
+  buildSkippedSeriesIds,
   computeWizardWeekPreview,
   detectMatchingPreset,
   getDraftSlotsForWeekday,
@@ -1349,6 +1350,7 @@ export class SetupWizardModalController {
           setupDismissed: false,
         },
         shows: buildApplySelections(this.drafts),
+        skippedSeriesIds: buildSkippedSeriesIds(this.drafts),
         watchlistMovieIds: Array.from(this.selectedMovieIds),
         markSetupCompleted: true,
       });

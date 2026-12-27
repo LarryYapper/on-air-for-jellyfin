@@ -94,6 +94,10 @@ public static class DayPlanResolver
         SortDayItems(tomorrowItems);
 
         var waitingShows = WaitingShelfResolver.Resolve(plan, seriesById, tmdbById, localToday);
+        var readyWaitingShows = waitingShows
+            .Where(w => w.HasNewSeasonAvailable)
+            .Select(WaitingShowViewDto.FromTrackedShow)
+            .ToList();
         var activeDayPart = TimeSlotHelpers.GetActiveDayPart(
             localHour,
             prefs.TimeWindows.MorningStartHour,
@@ -116,7 +120,8 @@ public static class DayPlanResolver
                 Items = tomorrowItems
             },
             Preferences = prefs,
-            WaitingNewSeasonCount = waitingShows.Count(w => w.HasNewSeasonAvailable),
+            WaitingNewSeasonCount = readyWaitingShows.Count,
+            ReadyWaitingShows = readyWaitingShows,
             HasAnyTrackedContent = plan.Shows.Count > 0 || plan.MovieWatchlist.Count > 0 || plan.ScheduledMovies.Any(m => m.Date >= localToday)
         };
     }

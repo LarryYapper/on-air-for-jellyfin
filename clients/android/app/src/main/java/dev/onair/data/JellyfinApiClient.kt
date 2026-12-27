@@ -3,10 +3,9 @@ package dev.onair.data
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -24,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.0.0"
+    private const val CLIENT_VERSION = "2.1.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -173,12 +172,141 @@ object JellyfinApiClient {
         }
     }
 
+    /**
+     * Restores a waiting show back to active status on the weekly schedule.
+     * Uses PATCH OnAir/Shows/{seriesId}/Status (matching Jellyfin.Plugin.OnAir's [HttpPatch] route),
+     * falling back to POST only if a server replies HTTP 405.
+     */
+    suspend fun setShowStatus(
+        session: SessionState,
+        seriesId: String,
+        status: String = "active",
+    ): Result<WeekPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val path = "OnAir/Shows/${enc(seriesId)}/Status?$query"
+            val payload = buildJsonObject { put("status", status) }.toString()
+
+            val patchReq = authedRequest(session, path)
+                .patch(payload.toRequestBody(jsonType))
+                .build()
+
+            httpClient.newCall(patchReq).execute().use { res ->
+                if (res.isSuccessful) {
+                    return@runCatching json.decodeFromString(WeekPlanResponse.serializer(), res.body?.string().orEmpty())
+                }
+                if (res.code != 405) {
+                    error("Could not update show status (HTTP ${res.code})")
+                }
+            }
+
+            val postReq = authedRequest(session, path)
+                .post(payload.toRequestBody(jsonType))
+                .build()
+            httpClient.newCall(postReq).execute().use { res ->
+                if (!res.isSuccessful) error("Could not update show status (HTTP ${res.code})")
+                json.decodeFromString(WeekPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
     suspend fun getMoviesPlan(session: SessionState): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val query = localContextQuery()
             val req = authedRequest(session, "OnAir/Movies?$query").get().build()
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) error("HTTP ${res.code}")
+                json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getMoviesLibrary(
+        session: SessionState,
+        query: String = "",
+        unwatchedOnly: Boolean = true,
+        sortBy: String = "dateAdded",
+        limit: Int = 40,
+    ): Result<List<LibraryMovieItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val params = buildString {
+                append(localContextQuery())
+                append("&query=").append(enc(query.trim()))
+                append("&limit=").append(limit.coerceIn(1, 100))
+                append("&unwatchedOnly=").append(if (unwatchedOnly) "true" else "false")
+                if (sortBy.isNotBlank()) {
+                    append("&sortBy=").append(enc(sortBy))
+                }
+            }
+            val req = authedRequest(session, "OnAir/Library/Movies?$params").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Movie library error (HTTP ${res.code})")
+                json.decodeFromString(ListSerializer(LibraryMovieItem.serializer()), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun addMovieToWatchlist(session: SessionState, movieId: String): Result<MoviesPlanResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val query = localContextQuery()
+                val req = authedRequest(session, "OnAir/Movies/Watchlist/${enc(movieId)}?$query")
+                    .put("{}".toRequestBody(jsonType))
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) error("Could not add to watchlist (HTTP ${res.code})")
+                    json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+                }
+            }
+        }
+
+    suspend fun removeMovieFromWatchlist(session: SessionState, movieId: String): Result<MoviesPlanResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val query = localContextQuery()
+                val req = authedRequest(session, "OnAir/Movies/Watchlist/${enc(movieId)}?$query")
+                    .delete()
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) error("Could not remove from watchlist (HTTP ${res.code})")
+                    json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+                }
+            }
+        }
+
+    suspend fun scheduleMovie(
+        session: SessionState,
+        movieId: String,
+        isoDate: String,
+    ): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val payload = buildJsonObject {
+                put("movieId", movieId)
+                put("date", isoDate)
+            }.toString().toRequestBody(jsonType)
+            val req = authedRequest(session, "OnAir/Movies/Schedule?$query")
+                .put(payload)
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Could not schedule movie (HTTP ${res.code})")
+                json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun unscheduleMovie(
+        session: SessionState,
+        movieId: String,
+        isoDate: String,
+    ): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = "${localContextQuery()}&date=${enc(isoDate)}"
+            val req = authedRequest(session, "OnAir/Movies/Schedule/${enc(movieId)}?$query")
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Could not unschedule movie (HTTP ${res.code})")
                 json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
             }
         }

@@ -1,4 +1,5 @@
 import { onAirApi } from '../api/client';
+import { preloadMoviesPlanArtwork } from '../core/imagePreloader';
 import {
   addDaysIso,
   collectOccupiedMovieDates,
@@ -24,7 +25,7 @@ import type {
   ScheduledMovieView,
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
-import { createClearableSearchBar, createPosterElement, el, ICONS } from './dom';
+import { createClearableSearchBar, createModeSwitcher, createPosterElement, el, ICONS } from './dom';
 
 export interface MovieModalCallbacks {
   onMoviesMutated: () => void;
@@ -99,6 +100,7 @@ export class MovieModalController {
     const openSeq = this.mutationSeq;
     if (cached) {
       this.data = cached;
+      preloadMoviesPlanArtwork(cached);
       this.render();
     } else {
       this.renderLoading();
@@ -106,6 +108,7 @@ export class MovieModalController {
 
     try {
       const fresh = await onAirApi.getMoviesPlan();
+      preloadMoviesPlanArtwork(fresh);
       if (this.managedDialog && this.mutationSeq === openSeq) {
         this.data = fresh;
         // If user has an empty watchlist, auto-load library browse quietly so the modal is never barren.
@@ -259,6 +262,9 @@ export class MovieModalController {
       this.browseMovies = reset ? page : [...this.browseMovies, ...page];
       this.browseHasMore = page.length === BROWSE_PAGE_SIZE;
       this.browseLoaded = true;
+      if (this.data) {
+        preloadMoviesPlanArtwork(this.data, page);
+      }
       if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
         this.renderShelfOnly();
       }
@@ -291,8 +297,14 @@ export class MovieModalController {
     lamp.setAttribute('aria-hidden', 'true');
     const title = el('h1', 'onair-modal-title', 'On Air');
     title.id = 'onair-movie-title';
-    const subTag = el('span', 'onair-wizard-head-tag', 'Evening Movies');
-    brand.append(lamp, title, subTag);
+    brand.append(lamp, title);
+
+    const modeSwitcher = createModeSwitcher('movies', {
+      onSelectTv: () => {
+        this.close();
+        this.callbacks.onSwitchToTvPlanner();
+      },
+    });
 
     const { root: searchRoot } = createClearableSearchBar({
       className: 'onair-movie-search',
@@ -316,15 +328,6 @@ export class MovieModalController {
     });
 
     const actions = el('div', 'onair-modal-header-actions');
-    const tvBtn = el('button', 'onair-header-icon-btn');
-    tvBtn.type = 'button';
-    tvBtn.title = 'Switch to Weekly TV Planner';
-    tvBtn.setAttribute('aria-label', 'Switch to Weekly TV Planner');
-    tvBtn.appendChild(ICONS.calendarGrid());
-    tvBtn.addEventListener('click', () => {
-      this.close();
-      this.callbacks.onSwitchToTvPlanner();
-    });
 
     const closeBtn = el('button', 'onair-header-icon-btn');
     closeBtn.type = 'button';
@@ -333,8 +336,8 @@ export class MovieModalController {
     closeBtn.appendChild(ICONS.close());
     closeBtn.addEventListener('click', () => this.close());
 
-    actions.append(tvBtn, closeBtn);
-    header.append(brand, searchRoot, actions);
+    actions.append(closeBtn);
+    header.append(brand, modeSwitcher, searchRoot, actions);
 
     // 2. Clean 2-Pane Workspace: Left (Upcoming 7-Day Strip + Unified Movie Shelf) | Right (Docked Scheduler Rail)
     const workspace = el('div', 'onair-planner-workspace onair-movie-workspace');

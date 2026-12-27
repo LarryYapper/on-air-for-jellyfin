@@ -1,5 +1,10 @@
 import './styles/onair.css';
 import { isJellyfinAuthenticated, onAirApi } from './api/client';
+import {
+  preloadDayPlanArtwork,
+  preloadMoviesPlanArtwork,
+  preloadWeekPlanArtwork,
+} from './core/imagePreloader';
 import type { DayPlanResponse } from './core/types';
 import { el, ICONS } from './ui/dom';
 import { HomeSectionController } from './ui/homeSection';
@@ -36,6 +41,7 @@ class OnAirClientApp {
   private observerTimer: number | null = null;
   private bootstrapTimer: number | null = null;
   private waitingNewSeasonCount = 0;
+  private backgroundPrefetchStarted = false;
 
   constructor() {
     this.setupWizard = new SetupWizardModalController({
@@ -43,6 +49,7 @@ class OnAirClientApp {
         this.latestDayPlan = freshDayPlan;
         this.lastFetchAt = Date.now();
         this.waitingNewSeasonCount = freshDayPlan.waitingNewSeasonCount;
+        preloadDayPlanArtwork(freshDayPlan);
         this.homeSection.update(freshDayPlan);
         this.ensureHeaderButton();
         const homeContainer = this.findHomeSectionsContainer();
@@ -67,6 +74,7 @@ class OnAirClientApp {
         this.latestDayPlan = fresh;
         this.lastFetchAt = Date.now();
         this.waitingNewSeasonCount = fresh.waitingNewSeasonCount;
+        preloadDayPlanArtwork(fresh);
         this.homeSection.update(fresh);
         const homeContainer = this.findHomeSectionsContainer();
         if (homeContainer) {
@@ -90,6 +98,12 @@ class OnAirClientApp {
     this.homeSection = new HomeSectionController({
       onOpenTvPlanner: () => {
         void this.plannerModal.open('week');
+      },
+      onOpenWaiting: () => {
+        void this.plannerModal.open('waiting');
+      },
+      onWaitingShowRestored: () => {
+        void this.refreshDayPlan(true);
       },
       onOpenMoviePicker: () => {
         void this.movieModal.open();
@@ -335,6 +349,7 @@ class OnAirClientApp {
       this.latestDayPlan = data;
       this.lastFetchAt = Date.now();
       this.waitingNewSeasonCount = data.waitingNewSeasonCount;
+      preloadDayPlanArtwork(data);
       this.homeSection.update(data);
       this.ensureHeaderButton();
 
@@ -343,12 +358,31 @@ class OnAirClientApp {
         this.homeSection.mountInto(homeContainer);
       }
 
-      // Warm the Week Planner cache quietly while idle so opening TV Plan is 0ms instant!
-      if (!data.needsSetup && !onAirApi.peekWeekPlan()) {
-        const scheduleIdle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 900));
+      // Warm Week Plan + Movies Plan caches and preload artwork shortly after startup
+      // so switching to Tomorrow, TV Planner, or Movies is instantaneous.
+      if (!data.needsSetup && !this.backgroundPrefetchStarted) {
+        this.backgroundPrefetchStarted = true;
+        const scheduleIdle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 650));
         scheduleIdle(() => {
-          if (isJellyfinAuthenticated() && !onAirApi.peekWeekPlan()) {
-            void onAirApi.getWeekPlan().catch(() => {});
+          if (!isJellyfinAuthenticated()) return;
+          const cachedWeek = onAirApi.peekWeekPlan();
+          if (cachedWeek) {
+            preloadWeekPlanArtwork(cachedWeek);
+          } else {
+            void onAirApi
+              .getWeekPlan()
+              .then((week) => preloadWeekPlanArtwork(week))
+              .catch(() => {});
+          }
+
+          const cachedMovies = onAirApi.peekMoviesPlan();
+          if (cachedMovies) {
+            preloadMoviesPlanArtwork(cachedMovies);
+          } else {
+            void onAirApi
+              .getMoviesPlan()
+              .then((movies) => preloadMoviesPlanArtwork(movies))
+              .catch(() => {});
           }
         });
       }

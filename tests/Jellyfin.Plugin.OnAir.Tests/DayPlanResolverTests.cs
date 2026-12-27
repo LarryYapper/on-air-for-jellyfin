@@ -269,4 +269,149 @@ public sealed class DayPlanResolverTests
         Assert.False(card.IsAvailableInLibrary);
         Assert.Equal("2026-03-01", card.AirDateLabel);
     }
+
+    [Fact]
+    public void ReadyWaitingShows_PopulatedWithOnlyNewSeasonAvailableShows_AndMatchesCount()
+    {
+        var jellyfinReadyId = Guid.NewGuid();
+        var tmdbReadyId = Guid.NewGuid();
+        var returningFutureId = Guid.NewGuid();
+        var quietEndedId = Guid.NewGuid();
+
+        var plan = new WatchPlanData
+        {
+            Shows =
+            [
+                new TrackedShow
+                {
+                    SeriesId = jellyfinReadyId,
+                    Status = ShowStatus.Waiting,
+                    Mode = ShowMode.Library,
+                    Weekdays = [1, 4],
+                    WeekdayTimeSlots = new Dictionary<int, List<DayPart>>
+                    {
+                        [1] = [DayPart.Evening],
+                        [4] = [DayPart.Evening]
+                    },
+                    WaitingReason = "Finished Season 3",
+                    WaitingSinceUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                },
+                new TrackedShow
+                {
+                    SeriesId = tmdbReadyId,
+                    Status = ShowStatus.Waiting,
+                    Mode = ShowMode.Airing,
+                    Weekdays = [7],
+                    WaitingReason = "Finished Season 1"
+                },
+                new TrackedShow
+                {
+                    SeriesId = returningFutureId,
+                    Status = ShowStatus.Waiting,
+                    Mode = ShowMode.Airing,
+                    Weekdays = [5]
+                },
+                new TrackedShow
+                {
+                    SeriesId = quietEndedId,
+                    Status = ShowStatus.Waiting,
+                    Mode = ShowMode.Library,
+                    Weekdays = [2]
+                }
+            ]
+        };
+
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [jellyfinReadyId] = new(
+                jellyfinReadyId, "The Bear", null, 2022, 34, "bear-img", null, "Continuing", null,
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), jellyfinReadyId, 3, 10, "S3 Finale", 38, new DateOnly(2024, 6, 26), IsPlayed: true, null, null),
+                    new EpisodeSnapshot(Guid.NewGuid(), jellyfinReadyId, 4, 1, "S4 Premiere", 35, new DateOnly(2026, 2, 28), IsPlayed: false, null, new DateTime(2026, 2, 28, 12, 0, 0, DateTimeKind.Utc))
+                ]),
+            [tmdbReadyId] = new(
+                tmdbReadyId, "Andor", null, 2022, 46, "andor-img", null, "Continuing", "83867",
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), tmdbReadyId, 1, 12, "Rix Road", 55, new DateOnly(2022, 11, 23), IsPlayed: true, null, null)
+                ]),
+            [returningFutureId] = new(
+                returningFutureId, "Slow Horses", null, 2022, 44, "sh-img", null, "Continuing", "95480",
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), returningFutureId, 4, 6, "S4 Finale", 45, new DateOnly(2024, 10, 9), IsPlayed: true, null, null)
+                ]),
+            [quietEndedId] = new(
+                quietEndedId, "Arcane", null, 2021, 42, "arc-img", null, "Ended", null,
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), quietEndedId, 2, 9, "Finale", 45, new DateOnly(2024, 11, 23), IsPlayed: true, null, null)
+                ])
+        };
+
+        var tmdbMap = new Dictionary<string, TmdbShowInfo>
+        {
+            ["83867"] = new(
+                "83867", "Returning Series",
+                NextEpisodeToAir: null,
+                LastEpisodeToAir: new TmdbEpisodeInfo(2, 1, new DateOnly(2026, 3, 1), "S2 Premiere"),
+                RecentAndUpcomingEpisodes: []),
+            ["95480"] = new(
+                "95480", "Returning Series",
+                NextEpisodeToAir: new TmdbEpisodeInfo(5, 1, new DateOnly(2026, 5, 2), "S5E1"),
+                LastEpisodeToAir: null,
+                RecentAndUpcomingEpisodes: [])
+        };
+
+        var result = DayPlanResolver.Resolve(
+            plan, seriesMap, new Dictionary<Guid, MovieSnapshot>(), tmdbMap,
+            localToday: Monday, localHour: 20, tzOffsetMinutes: 0);
+
+        Assert.Equal(2, result.WaitingNewSeasonCount);
+        Assert.Equal(2, result.ReadyWaitingShows.Count);
+
+        // Alphabetical order among ready waiting shows: Andor, The Bear
+        Assert.Equal(tmdbReadyId, result.ReadyWaitingShows[0].SeriesId);
+        Assert.Equal("Andor", result.ReadyWaitingShows[0].Title);
+        Assert.Equal("andor-img", result.ReadyWaitingShows[0].ImageTag);
+        Assert.True(result.ReadyWaitingShows[0].HasNewSeasonAvailable);
+        Assert.Equal("S02E01", result.ReadyWaitingShows[0].NewEpisodeCode);
+        Assert.Equal("Finished Season 1", result.ReadyWaitingShows[0].WaitingReason);
+
+        Assert.Equal(jellyfinReadyId, result.ReadyWaitingShows[1].SeriesId);
+        Assert.Equal("The Bear", result.ReadyWaitingShows[1].Title);
+        Assert.Equal("bear-img", result.ReadyWaitingShows[1].ImageTag);
+        Assert.True(result.ReadyWaitingShows[1].HasNewSeasonAvailable);
+        Assert.Equal("S04E01", result.ReadyWaitingShows[1].NewEpisodeCode);
+        Assert.Equal([1, 4], result.ReadyWaitingShows[1].Weekdays);
+        Assert.Equal("Finished Season 3", result.ReadyWaitingShows[1].WaitingReason);
+    }
+
+    [Fact]
+    public void ReadyWaitingShows_EmptyWhenNoWaitingShowsHaveNewSeason()
+    {
+        var waitingId = Guid.NewGuid();
+        var plan = new WatchPlanData
+        {
+            Shows = [new TrackedShow { SeriesId = waitingId, Status = ShowStatus.Waiting }]
+        };
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [waitingId] = new(
+                waitingId, "Slow Horses", null, 2022, 44, null, null, "Continuing", "95480",
+                [new EpisodeSnapshot(Guid.NewGuid(), waitingId, 4, 6, "Finale", 45, new DateOnly(2024, 10, 9), IsPlayed: true, null, null)])
+        };
+        var tmdbMap = new Dictionary<string, TmdbShowInfo>
+        {
+            ["95480"] = new(
+                "95480", "Returning Series",
+                NextEpisodeToAir: new TmdbEpisodeInfo(5, 1, new DateOnly(2026, 6, 1), "S5E1"),
+                LastEpisodeToAir: null,
+                RecentAndUpcomingEpisodes: [])
+        };
+
+        var result = DayPlanResolver.Resolve(
+            plan, seriesMap, new Dictionary<Guid, MovieSnapshot>(), tmdbMap,
+            localToday: Monday, localHour: 20, tzOffsetMinutes: 0);
+
+        Assert.Equal(0, result.WaitingNewSeasonCount);
+        Assert.Empty(result.ReadyWaitingShows);
+    }
 }

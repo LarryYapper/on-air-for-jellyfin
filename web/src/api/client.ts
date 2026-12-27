@@ -252,6 +252,20 @@ export const onAirApi = {
     return res;
   },
 
+  setShowStatus(seriesId: string, status: ShowStatus): Promise<WeekPlanResponse> {
+    return this.updateShowStatus(seriesId, status);
+  },
+
+  async dismissUnassignedShow(seriesId: string): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(
+      `OnAir/Shows/${encodeURIComponent(seriesId)}/DismissUnassigned?${localContextParams().toString()}`,
+      { method: 'POST' },
+    );
+    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    showSearchCache.clear();
+    return res;
+  },
+
   async deleteShow(seriesId: string): Promise<WeekPlanResponse> {
     const res = await requestJson<WeekPlanResponse>(
       `OnAir/Shows/${encodeURIComponent(seriesId)}?${localContextParams().toString()}`,

@@ -57,7 +57,7 @@ export const ICONS = {
   minus: (size = 12) => svgIcon('M5 12h14', size),
   search: () => svgIcon('M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zm10 2-4.35-4.35', 15),
   pause: () => svgIcon('M9 6v12M15 6v12', 11),
-  tv: () => svgIcon('M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm5-4 3 4 3-4', 17),
+  tv: (size = 17) => svgIcon('M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm5-4 3 4 3-4', size),
   warn: () => svgIcon('M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0-13v5m0 3.5h.01', 11),
   eyeOff: () =>
     svgIcon('M17.94 17.94A10.9 10.9 0 0 1 12 20c-7 0-11-8-11-8a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22', 13),
@@ -123,6 +123,46 @@ export function createPosterFallback(title: string, className: string): HTMLElem
     .join('');
   box.textContent = initials || '?';
   return box;
+}
+
+export interface ModeSwitcherCallbacks {
+  onSelectTv?: () => void;
+  onSelectMovies?: () => void;
+}
+
+/**
+ * Primary top-left mode switcher (TV Shows | Movies) placed identically right beside
+ * the On Air brand in both the Weekly TV Planner and Evening Movies modals.
+ */
+export function createModeSwitcher(
+  activeMode: 'tv' | 'movies',
+  callbacks: ModeSwitcherCallbacks,
+): HTMLElement {
+  const nav = el('nav', 'onair-mode-switcher');
+  nav.setAttribute('aria-label', 'Planner section');
+
+  const tvBtn = el('button', 'onair-mode-switch-btn');
+  tvBtn.type = 'button';
+  tvBtn.classList.toggle('is-active', activeMode === 'tv');
+  tvBtn.setAttribute('aria-pressed', String(activeMode === 'tv'));
+  if (activeMode === 'tv') tvBtn.setAttribute('aria-current', 'page');
+  tvBtn.append(ICONS.tv(13), el('span', '', 'TV Shows'));
+  tvBtn.addEventListener('click', () => {
+    callbacks.onSelectTv?.();
+  });
+
+  const moviesBtn = el('button', 'onair-mode-switch-btn');
+  moviesBtn.type = 'button';
+  moviesBtn.classList.toggle('is-active', activeMode === 'movies');
+  moviesBtn.setAttribute('aria-pressed', String(activeMode === 'movies'));
+  if (activeMode === 'movies') moviesBtn.setAttribute('aria-current', 'page');
+  moviesBtn.append(ICONS.film(13), el('span', '', 'Movies'));
+  moviesBtn.addEventListener('click', () => {
+    callbacks.onSelectMovies?.();
+  });
+
+  nav.append(tvBtn, moviesBtn);
+  return nav;
 }
 
 export interface ClearableSearchOptions {

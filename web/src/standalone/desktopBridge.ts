@@ -3,6 +3,8 @@ import type {
   DetectedExternalPlayer,
   ExternalLaunchRequest,
   ExternalPlaybackStoppedEvent,
+  UpdateDownloadProgressEvent,
+  UpdateDownloadRequest,
 } from './types';
 
 interface PendingCall {
@@ -37,11 +39,16 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
   let seq = 1;
   const pending = new Map<string, PendingCall>();
   const stoppedListeners = new Set<(evt: ExternalPlaybackStoppedEvent) => void>();
+  const updateProgressListeners = new Set<(evt: UpdateDownloadProgressEvent) => void>();
+  const fullscreenListeners = new Set<(evt: { fullscreen: boolean }) => void>();
 
   webview.addEventListener('message', (ev) => {
     let msg: IncomingHostMessage;
     try {
-      msg = typeof ev.data === 'string' ? (JSON.parse(ev.data) as IncomingHostMessage) : (ev.data as IncomingHostMessage);
+      msg =
+        typeof ev.data === 'string'
+          ? (JSON.parse(ev.data) as IncomingHostMessage)
+          : (ev.data as IncomingHostMessage);
     } catch {
       return;
     }
@@ -58,13 +65,33 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
       return;
     }
 
-    if (msg.type === 'event' && msg.event === 'externalPlaybackStopped' && msg.payload) {
-      const payload = msg.payload as ExternalPlaybackStoppedEvent;
-      for (const listener of stoppedListeners) {
-        try {
-          listener(payload);
-        } catch {
-          // Isolate listener errors.
+    if (msg.type === 'event' && msg.payload) {
+      if (msg.event === 'externalPlaybackStopped') {
+        const payload = msg.payload as ExternalPlaybackStoppedEvent;
+        for (const listener of stoppedListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // Isolate listener errors.
+          }
+        }
+      } else if (msg.event === 'updateDownloadProgress') {
+        const payload = msg.payload as UpdateDownloadProgressEvent;
+        for (const listener of updateProgressListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // Isolate listener errors.
+          }
+        }
+      } else if (msg.event === 'fullscreenChanged') {
+        const payload = msg.payload as { fullscreen: boolean };
+        for (const listener of fullscreenListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // Isolate listener errors.
+          }
         }
       }
     }
@@ -88,11 +115,32 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
     detectExternalPlayers: () => invoke<DetectedExternalPlayer[]>('detectExternalPlayers'),
     browseForPlayerExecutable: () => invoke<string | null>('browseForPlayerExecutable'),
     launchExternalPlayer: (request: ExternalLaunchRequest) =>
-      invoke<{ started: boolean; error?: string; ipcTracked?: boolean }>('launchExternalPlayer', request),
+      invoke<{ started: boolean; error?: string; ipcTracked?: boolean }>(
+        'launchExternalPlayer',
+        request,
+      ),
+    setFullscreen: (fullscreen: boolean) =>
+      invoke<{ fullscreen: boolean }>('setFullscreen', { fullscreen }),
+    getAppVersion: () => invoke<{ version: string }>('getAppVersion'),
+    openExternalUrl: (url: string) => invoke<void>('openExternalUrl', { url }),
+    downloadAndInstallUpdate: (req: UpdateDownloadRequest) =>
+      invoke<{ started: boolean; error?: string }>('downloadAndInstallUpdate', req),
     onExternalPlaybackStopped: (handler) => {
       stoppedListeners.add(handler);
       return () => {
         stoppedListeners.delete(handler);
+      };
+    },
+    onUpdateDownloadProgress: (handler) => {
+      updateProgressListeners.add(handler);
+      return () => {
+        updateProgressListeners.delete(handler);
+      };
+    },
+    onFullscreenChanged: (handler) => {
+      fullscreenListeners.add(handler);
+      return () => {
+        fullscreenListeners.delete(handler);
       };
     },
   };

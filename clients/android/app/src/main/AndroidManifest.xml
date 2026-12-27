@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Support both Android TV (D-pad) and Android Phone/Tablet (touch) in one universal APK -->
     <uses-feature
@@ -12,19 +13,41 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
-    <!-- Android 11+ package visibility for optional Wholphin & external video player handoff -->
+    <!-- Android 11+ package visibility for Jellyfin clients & external video player handoff -->
     <queries>
+        <!-- Jellyfin Clients -->
         <package android:name="com.github.damontecres.wholphin" />
         <package android:name="com.github.damontecres.wholphin.debug" />
+        <package android:name="org.moonfin.androidtv" />
+        <package android:name="org.jellyfin.androidtv" />
+        <package android:name="org.jellyfin.mobile" />
+        <package android:name="dev.jdtech.jellyfin" />
+        <package android:name="com.fredrikburmester.streamyfin" />
+
+        <!-- External Direct-Stream Video Players -->
         <package android:name="is.xyz.mpv" />
         <package android:name="org.videolan.vlc" />
         <package android:name="org.courville.nova" />
-        <package android:name="com.mxtech.videoplayer.ad" />
-        <package android:name="com.mxtech.videoplayer.pro" />
         <package android:name="com.brouken.player" />
+        <package android:name="com.mxtech.videoplayer.pro" />
+        <package android:name="com.mxtech.videoplayer.ad" />
+
+        <!-- Deep-link & video handoff intents -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="wholphin" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="moonfin" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="jellyfin" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="streamyfin" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -60,6 +83,16 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.OnAir.Fullscreen" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 </manifest>

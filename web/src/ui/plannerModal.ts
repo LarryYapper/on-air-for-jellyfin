@@ -7,8 +7,10 @@ import {
   removeShowSlot,
   type SlotCoord,
 } from '../core/dragDrop';
+import { preloadWeekPlanArtwork } from '../core/imagePreloader';
 import {
   applyOptimisticDeleteShow,
+  applyOptimisticDismissUnassigned,
   applyOptimisticShowStatus,
   applyOptimisticUpsertShow,
   type OptimisticShowSeed,
@@ -24,7 +26,7 @@ import type {
   WeekPlanResponse,
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
-import { createClearableSearchBar, createPosterElement, el, ICONS } from './dom';
+import { createClearableSearchBar, createModeSwitcher, createPosterElement, el, ICONS } from './dom';
 import { renderInspectorPanel } from './inspectorPanel';
 import { renderListView } from './listView';
 import { clearActiveDragPayload, renderMatrixView, serializeDragPayload } from './matrixView';
@@ -73,6 +75,7 @@ export class PlannerModalController {
     const openSeq = this.mutationSeq;
     if (cached) {
       this.plan = cached;
+      preloadWeekPlanArtwork(cached);
       this.render();
     } else {
       this.renderLoading();
@@ -80,6 +83,7 @@ export class PlannerModalController {
 
     try {
       const fresh = await onAirApi.getWeekPlan();
+      preloadWeekPlanArtwork(fresh);
       // Only overwrite if no optimistic mutation occurred while the background refresh was in flight.
       if (this.managedDialog && this.mutationSeq === openSeq) {
         this.plan = fresh;
@@ -228,9 +232,25 @@ export class PlannerModalController {
     heading.id = 'onair-planner-title';
     titleWrap.append(lamp, heading);
 
+    const modeSwitcher = createModeSwitcher('tv', {
+      onSelectTv: () => {
+        if (this.activeTab === 'settings') {
+          this.activeTab = 'week';
+          this.render();
+        }
+      },
+      onSelectMovies: () => {
+        this.close();
+        this.callbacks.onSwitchToMovies();
+      },
+    });
+
+    const divider = el('span', 'onair-header-divider');
+    divider.setAttribute('aria-hidden', 'true');
+
     const tabs = el('div', 'onair-modal-tabs');
     tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Planner views');
+    tabs.setAttribute('aria-label', 'TV Planner views');
 
     const weekTab = this.makeTabButton('week', 'Week');
     const listTab = this.makeTabButton('list', 'List');
@@ -248,7 +268,7 @@ export class PlannerModalController {
     });
 
     tabs.append(weekTab, listTab, waitingTab);
-    header.append(titleWrap, tabs);
+    header.append(titleWrap, modeSwitcher, divider, tabs);
 
     // Inline library search field with 1-click clear button (Week & List tabs)
     if (this.activeTab === 'week' || this.activeTab === 'list') {
@@ -308,16 +328,6 @@ export class PlannerModalController {
       actions.appendChild(hiatusToggle);
     }
 
-    const moviesBtn = el('button', 'onair-header-icon-btn');
-    moviesBtn.type = 'button';
-    moviesBtn.title = 'Evening Movie Picker';
-    moviesBtn.setAttribute('aria-label', 'Open Evening Movie Picker');
-    moviesBtn.appendChild(ICONS.film());
-    moviesBtn.addEventListener('click', () => {
-      this.close();
-      this.callbacks.onSwitchToMovies();
-    });
-
     const settingsBtn = el('button', 'onair-header-icon-btn');
     settingsBtn.type = 'button';
     settingsBtn.title = 'Planner Settings';
@@ -338,7 +348,7 @@ export class PlannerModalController {
     closeBtn.appendChild(ICONS.close());
     closeBtn.addEventListener('click', () => this.close());
 
-    actions.append(moviesBtn, settingsBtn, closeBtn);
+    actions.append(settingsBtn, closeBtn);
     header.appendChild(actions);
 
     // Search results flyout anchored cleanly right under the header
@@ -505,6 +515,9 @@ export class PlannerModalController {
               isEnded: show.isEnded,
             });
           },
+          onDismissUnassignedShow: (seriesId, isTracked) => {
+            void this.handleDismissUnassignedShow(seriesId, isTracked);
+          },
         }),
       );
     }
@@ -664,6 +677,7 @@ export class PlannerModalController {
           kind: 'add-from-search',
           seriesId: item.seriesId,
           modeHint: suggestedMode,
+          sourceOrigin: 'search',
         });
         window.setTimeout(() => {
           dropdown.classList.remove('is-open');
@@ -671,16 +685,21 @@ export class PlannerModalController {
       });
       chip.addEventListener('dragend', () => {
         clearActiveDragPayload();
+        this.searchOpen = false;
       });
 
       const addByClick = () => {
         const targetDay: IsoWeekday = this.plan?.currentIsoWeekday ?? 1;
         void this.handleDropOnCell(
-          { kind: 'add-from-search', seriesId: item.seriesId, modeHint: 'library' },
+          {
+            kind: 'add-from-search',
+            seriesId: item.seriesId,
+            modeHint: 'library',
+            sourceOrigin: 'search',
+          },
           { weekday: targetDay, dayPart: 'evening' },
           false,
         );
-        this.searchOpen = false;
       };
       chip.addEventListener('click', addByClick);
       chip.addEventListener('keydown', (e) => {
@@ -732,41 +751,81 @@ export class PlannerModalController {
     return undefined;
   }
 
+  private clearAndCloseSearch(): void {
+    if (this.searchTimer !== null) {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.searchQuery = '';
+    this.searchResults = [];
+    this.searchOpen = false;
+
+    const dialog = this.managedDialog?.element;
+    if (dialog) {
+      const input = dialog.querySelector<HTMLInputElement>('.onair-search-input');
+      if (input) {
+        input.value = '';
+        input.blur();
+      }
+      const clearBtn = dialog.querySelector<HTMLButtonElement>('.onair-search-clear-btn');
+      if (clearBtn) {
+        clearBtn.hidden = true;
+      }
+      dialog.querySelector('.onair-header-search')?.classList.remove('has-value');
+    }
+
+    this.renderSearchDropdown();
+  }
+
   private async handleDropOnCell(
     payload: DragPayload,
     target: SlotCoord,
     forceDuplicate: boolean,
   ): Promise<void> {
     const existing = this.findShow(payload.seriesId);
+    const seed = this.findSeedMeta(payload.seriesId);
+    const isFromUnassigned = payload.sourceOrigin === 'unassigned';
+    const isFromSearch =
+      payload.sourceOrigin === 'search' ||
+      (payload.kind === 'add-from-search' && !isFromUnassigned);
+
+    if (isFromSearch) {
+      this.clearAndCloseSearch();
+    }
+
+    if (isFromUnassigned) {
+      // Keep the Unassigned rail open after dragging onto the grid instead of auto-opening Inspector.
+      this.unassignedRailOpen = true;
+    }
 
     if (payload.kind === 'add-from-search' || !existing) {
       if (existing) {
         const next = duplicateShowIntoSlot(existing, target);
-        this.selectedSeriesId = payload.seriesId;
-        this.selectedDay = target.weekday;
         await this.handleUpsertShow(payload.seriesId, next);
       } else {
         const next = createShowAtSlot(target, 'library');
         this.sessionAddedIds.add(payload.seriesId);
-        this.selectedSeriesId = payload.seriesId;
-        this.selectedDay = target.weekday;
-        await this.handleUpsertShow(payload.seriesId, next, this.findSeedMeta(payload.seriesId));
+        await this.handleUpsertShow(payload.seriesId, next, seed);
       }
       return;
     }
 
     if (forceDuplicate || payload.kind === 'duplicate' || !payload.source) {
       const next = duplicateShowIntoSlot(existing, target);
-      this.selectedSeriesId = payload.seriesId;
-      this.selectedDay = target.weekday;
+      if (!isFromUnassigned && !isFromSearch && this.selectedSeriesId === payload.seriesId) {
+        this.selectedDay = target.weekday;
+      }
       await this.handleUpsertShow(payload.seriesId, next);
       return;
     }
 
     const moved = moveShowSlot(existing, payload.source, target);
     if (!moved) return;
-    this.selectedSeriesId = payload.seriesId;
-    this.selectedDay = target.weekday;
+    if (this.selectedSeriesId === payload.seriesId) {
+      this.selectedDay = target.weekday;
+    }
     await this.handleUpsertShow(payload.seriesId, moved);
   }
 
@@ -853,6 +912,23 @@ export class PlannerModalController {
       (cur) => applyOptimisticDeleteShow(cur, seriesId),
       () => onAirApi.deleteShow(seriesId),
       'Could not remove show.',
+    );
+  }
+
+  private handleDismissUnassignedShow(seriesId: string, isTracked: boolean): Promise<void> {
+    if (this.selectedSeriesId === seriesId) {
+      this.selectedSeriesId = null;
+      this.selectedDay = null;
+    }
+    return this.enqueueOptimisticMutation(
+      (cur) => applyOptimisticDismissUnassigned(cur, seriesId),
+      async () => {
+        if (isTracked) {
+          await onAirApi.deleteShow(seriesId);
+        }
+        return await onAirApi.dismissUnassignedShow(seriesId);
+      },
+      'Could not skip unassigned show.',
     );
   }
 }

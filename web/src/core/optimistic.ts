@@ -306,6 +306,34 @@ export function applyOptimisticDeleteShow(
 }
 
 /**
+ * Pure 0ms optimistic removal of an unassigned show (either Continue Watching/Next Up
+ * or a tracked Library show with zero assigned weekdays) from the Unassigned rail.
+ */
+export function applyOptimisticDismissUnassigned(
+  plan: WeekPlanResponse,
+  seriesId: string,
+): WeekPlanResponse {
+  const isTrackedUnassigned = plan.activeShows.some(
+    (s) => s.seriesId === seriesId && s.mode === 'library' && s.weekdays.length === 0,
+  );
+  const unassignedWatchingShows = (plan.unassignedWatchingShows ?? []).filter(
+    (u) => u.seriesId !== seriesId,
+  );
+  if (!isTrackedUnassigned) {
+    return {
+      ...plan,
+      unassignedWatchingShows,
+    };
+  }
+  const activeShows = plan.activeShows.filter((s) => s.seriesId !== seriesId);
+  return rebuildWeekCells(
+    { ...plan, unassignedWatchingShows },
+    activeShows,
+    plan.waitingShows,
+  );
+}
+
+/**
  * Pure 0ms optimistic update for scheduling a movie on any future date.
  */
 export function applyOptimisticScheduleMovie(

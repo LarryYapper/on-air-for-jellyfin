@@ -1,8 +1,10 @@
+using System.Reflection;
 using System.Text.Json;
 using Jellyfin.Plugin.OnAir.Api;
 using Jellyfin.Plugin.OnAir.Models;
 using Jellyfin.Plugin.OnAir.Scheduling;
 using Jellyfin.Plugin.OnAir.Services;
+using Microsoft.AspNetCore.Mvc;
 using Xunit;
 
 namespace Jellyfin.Plugin.OnAir.Tests;
@@ -123,5 +125,115 @@ public class WebInjectionAndJsonTests
         Assert.Equal([DayPart.Morning, DayPart.Evening], parsed.Shows[0].WeekdayTimeSlots[6]);
         Assert.Equal([DayPart.Evening], parsed.Shows[0].WeekdayTimeSlots[2]);
         Assert.Equal([movieId], parsed.WatchlistMovieIds);
+        Assert.Null(parsed.SkippedSeriesIds);
+    }
+
+    [Fact]
+    public void OnboardingApplyRequest_DeserializesOptionalSkippedSeriesIds()
+    {
+        var skippedA = Guid.NewGuid();
+        var skippedB = Guid.NewGuid();
+        var raw = $$"""
+        {
+          "shows": [],
+          "skippedSeriesIds": ["{{skippedA}}", "{{skippedB}}"],
+          "watchlistMovieIds": [],
+          "markSetupCompleted": true
+        }
+        """;
+
+        var parsed = JsonSerializer.Deserialize<OnboardingApplyRequestDto>(raw, OnAirController.CamelCaseJsonOptions);
+
+        Assert.NotNull(parsed);
+        Assert.NotNull(parsed!.SkippedSeriesIds);
+        Assert.Equal([skippedA, skippedB], parsed.SkippedSeriesIds);
+    }
+
+    [Fact]
+    public void DayPlanResponse_SerializesReadyWaitingShowsInCamelCase()
+    {
+        var seriesId = Guid.NewGuid();
+        var dto = new DayPlanResponseDto
+        {
+            WaitingNewSeasonCount = 1,
+            ReadyWaitingShows =
+            [
+                new WaitingShowViewDto
+                {
+                    SeriesId = seriesId,
+                    Title = "Severance",
+                    Name = "Severance",
+                    ImageTag = "tag123",
+                    Mode = ShowMode.Airing,
+                    Status = ShowStatus.Waiting,
+                    HasNewSeasonAvailable = true,
+                    NewEpisodeCode = "S03E01",
+                    WaitingReason = "Finished Season 2"
+                }
+            ]
+        };
+
+        var json = JsonSerializer.Serialize(dto, OnAirController.CamelCaseJsonOptions);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        Assert.Equal(1, root.GetProperty("waitingNewSeasonCount").GetInt32());
+        var ready = root.GetProperty("readyWaitingShows");
+        Assert.Equal(1, ready.GetArrayLength());
+
+        var item = ready[0];
+        Assert.Equal(seriesId.ToString(), item.GetProperty("seriesId").GetString());
+        Assert.Equal("Severance", item.GetProperty("title").GetString());
+        Assert.Equal("tag123", item.GetProperty("imageTag").GetString());
+        Assert.True(item.GetProperty("hasNewSeasonAvailable").GetBoolean());
+        Assert.Equal("S03E01", item.GetProperty("newEpisodeCode").GetString());
+        Assert.Equal("Finished Season 2", item.GetProperty("waitingReason").GetString());
+    }
+
+    [Fact]
+    public void OnAirController_ExposesDismissUnassignedStatusAndMovieEndpoints()
+    {
+        var controllerType = typeof(OnAirController);
+
+        var dismissRoutes = controllerType.GetMethod(nameof(OnAirController.DismissUnassignedShow))!
+            .GetCustomAttributes<HttpPostAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Shows/{seriesId:guid}/DismissUnassigned", dismissRoutes);
+
+        var restoreRoutes = controllerType.GetMethod(nameof(OnAirController.RestoreUnassignedShow))!
+            .GetCustomAttributes<HttpDeleteAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Shows/{seriesId:guid}/DismissUnassigned", restoreRoutes);
+
+        var statusPatch = controllerType.GetMethod(nameof(OnAirController.UpdateShowStatus))!
+            .GetCustomAttributes<HttpPatchAttribute>().Select(a => a.Template).ToList();
+        var statusPost = controllerType.GetMethod(nameof(OnAirController.UpdateShowStatus))!
+            .GetCustomAttributes<HttpPostAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Shows/{seriesId:guid}/Status", statusPatch);
+        Assert.Contains("Shows/{seriesId:guid}/Status", statusPost);
+
+        var movieSearchRoutes = controllerType.GetMethod(nameof(OnAirController.SearchMovies))!
+            .GetCustomAttributes<HttpGetAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Library/Movies", movieSearchRoutes);
+        Assert.Contains("Movies/Library", movieSearchRoutes);
+
+        var moviesPlanRoutes = controllerType.GetMethod(nameof(OnAirController.GetMoviesPlan))!
+            .GetCustomAttributes<HttpGetAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Movies", moviesPlanRoutes);
+
+        var addWatchlist = controllerType.GetMethod(nameof(OnAirController.AddToWatchlist))!
+            .GetCustomAttributes<HttpPutAttribute>().Select(a => a.Template).ToList();
+        var removeWatchlist = controllerType.GetMethod(nameof(OnAirController.RemoveFromWatchlist))!
+            .GetCustomAttributes<HttpDeleteAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Movies/Watchlist/{movieId:guid}", addWatchlist);
+        Assert.Contains("Movies/Watchlist/{movieId:guid}", removeWatchlist);
+
+        var scheduleMovie = controllerType.GetMethod(nameof(OnAirController.ScheduleMovie))!
+            .GetCustomAttributes<HttpPutAttribute>().Select(a => a.Template).ToList();
+        var unscheduleById = controllerType.GetMethod(nameof(OnAirController.UnscheduleMovie))!
+            .GetCustomAttributes<HttpDeleteAttribute>().Select(a => a.Template).ToList();
+        var unscheduleByQuery = controllerType.GetMethod(nameof(OnAirController.UnscheduleMovieByQueryOrBody))!
+            .GetCustomAttributes<HttpDeleteAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Movies/Schedule", scheduleMovie);
+        Assert.Contains("Movies/Schedule/{movieId:guid}", unscheduleById);
+        Assert.Contains("Movies/Schedule", unscheduleByQuery);
     }
 }

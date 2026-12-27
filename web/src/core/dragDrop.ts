@@ -8,11 +8,14 @@ export interface SlotCoord {
 
 export type DragKind = 'move' | 'duplicate' | 'add-from-search';
 
+export type DragSourceOrigin = 'grid' | 'unassigned' | 'search' | 'inspector';
+
 export interface DragPayload {
   kind: DragKind;
   seriesId: string;
   source?: SlotCoord;
   modeHint?: ShowMode;
+  sourceOrigin?: DragSourceOrigin;
 }
 
 function sortDayParts(parts: Iterable<DayPart>): DayPart[] {

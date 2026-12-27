@@ -275,22 +275,16 @@ public sealed class JellyfinLibraryAdapter
             cache.UnassignedWatching = (rawItems, now);
         }
 
-        var trackedIds = plan.Shows.Select(s => s.SeriesId).ToHashSet();
         var titleMode = plan.Preferences?.TitleDisplay ?? TitleDisplayMode.Localized;
-        var results = new List<UnassignedWatchingShowDto>();
+        var candidates = new List<UnassignedWatchingShowDto>(rawItems.Count);
 
         foreach (var item in rawItems)
         {
-            if (trackedIds.Contains(item.SeriesId))
-            {
-                continue;
-            }
-
             var displayTitle = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(item.OriginalTitle)
                 ? item.OriginalTitle!
                 : item.Name;
 
-            results.Add(new UnassignedWatchingShowDto
+            candidates.Add(new UnassignedWatchingShowDto
             {
                 SeriesId = item.SeriesId,
                 Title = displayTitle,
@@ -307,7 +301,25 @@ public sealed class JellyfinLibraryAdapter
             });
         }
 
-        return results;
+        return FilterUnassignedWatchingShows(candidates, plan);
+    }
+
+    /// <summary>
+    /// Filters unassigned watching candidates, excluding any series already tracked in the plan
+    /// or explicitly dismissed by the user (or skipped during the Setup Wizard).
+    /// </summary>
+    public static List<UnassignedWatchingShowDto> FilterUnassignedWatchingShows(
+        IEnumerable<UnassignedWatchingShowDto> candidates,
+        WatchPlanData plan)
+    {
+        var trackedIds = (plan.Shows ?? new List<TrackedShow>()).Select(s => s.SeriesId).ToHashSet();
+        var dismissedIds = (plan.DismissedUnassignedSeriesIds ?? new List<Guid>()).ToHashSet();
+
+        return candidates
+            .Where(item => item.SeriesId != Guid.Empty
+                           && !trackedIds.Contains(item.SeriesId)
+                           && !dismissedIds.Contains(item.SeriesId))
+            .ToList();
     }
 
     private List<UnassignedWatchingRaw> LoadWatchingShowsRaw(JellyfinUser user)

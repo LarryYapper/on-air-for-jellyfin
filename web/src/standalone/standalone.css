@@ -1,6 +1,13 @@
-/* Standalone Desktop Shell, Login, Item Details & Integrated Cinema Player */
+/* Standalone Desktop Shell, Structured URL Picker, Multi-Server Switcher, Cinema Player & Settings */
 :root {
   color-scheme: dark;
+  accent-color: #e05a47;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html,
@@ -22,10 +29,31 @@ body {
   display: none !important;
 }
 
+.onair-sr-only {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 /* Focus visibility */
 :where(button, input, select, a, [tabindex="0"]):focus-visible {
   outline: 2px solid #e05a47;
   outline-offset: 2px;
+}
+
+/* Prevent page scroll chaining beneath modal dialogs */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 /* ── Sign-in & Status Screens ── */
@@ -36,7 +64,7 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 32px 20px;
+  padding: 28px 20px;
   background:
     radial-gradient(ellipse 65% 45% at 50% 0%, rgba(224, 90, 71, 0.12), transparent 70%),
     #141311;
@@ -44,20 +72,33 @@ body {
 
 .onair-login-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 500px;
   background: #1c1a17;
   border: 1px solid rgba(244, 240, 230, 0.11);
-  border-radius: 12px;
-  padding: 28px;
+  border-radius: 14px;
+  padding: 26px 28px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
 }
 
+.onair-login-back-row {
+  margin-bottom: 10px;
+}
+
+.onair-login-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .onair-login-brand {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .onair-login-title {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -72,10 +113,192 @@ body {
   line-height: 1.45;
 }
 
+.onair-login-saved-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border-radius: 9px;
+  background: rgba(244, 240, 230, 0.035);
+  border: 1px solid rgba(244, 240, 230, 0.09);
+}
+
+.onair-login-saved-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.onair-login-saved-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  background: #141311;
+  color: #f4f0e6;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.onair-login-saved-chip:hover {
+  border-color: rgba(224, 90, 71, 0.6);
+  background: rgba(224, 90, 71, 0.1);
+}
+
+.onair-server-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: #58b970;
+}
+
+.onair-server-dot.is-remote {
+  background: #e5a94c;
+}
+
+.onair-server-dot.is-custom {
+  background: #7da8f5;
+}
+
 .onair-login-form {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+/* Profile type toggle + optional label */
+.onair-profile-header-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.onair-role-toggle {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: #131210;
+  border: 1px solid rgba(244, 240, 230, 0.1);
+}
+
+.onair-role-btn {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.65);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.onair-role-btn.is-active {
+  background: #292520;
+  color: #f4f0e6;
+}
+
+.onair-profile-label-wrap input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 240, 230, 0.13);
+  background: #131210;
+  color: #f4f0e6;
+  font-size: 13px;
+}
+
+/* ── Structured URL Picker (Protocol + Host/IP + Port) ── */
+.onair-url-picker {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onair-url-picker-legend {
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(244, 240, 230, 0.88);
+}
+
+.onair-url-picker-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 76px;
+  gap: 6px;
+  align-items: center;
+}
+
+.onair-proto-toggle {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: #131210;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+}
+
+.onair-proto-btn {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.58);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.onair-proto-btn.is-active {
+  background: rgba(224, 90, 71, 0.22);
+  color: #ffb8ad;
+}
+
+.onair-url-host-wrap input,
+.onair-url-port-wrap input {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  background: #131210;
+  color: #f4f0e6;
+  font-size: 13.5px;
+}
+
+.onair-url-port-wrap input {
+  text-align: center;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  padding-inline: 6px;
+}
+
+.onair-url-colon {
+  color: rgba(244, 240, 230, 0.45);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-weight: 700;
+}
+
+.onair-url-preview {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  color: rgba(244, 240, 230, 0.56);
+  padding-inline-start: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .onair-field {
@@ -98,13 +321,13 @@ body {
 
 .onair-field-hint {
   font-size: 12px;
-  color: rgba(244, 240, 230, 0.54);
+  color: rgba(244, 240, 230, 0.56);
   margin: 0;
+  line-height: 1.4;
 }
 
 .onair-field input {
   width: 100%;
-  box-sizing: border-box;
   min-height: 38px;
   padding: 8px 12px;
   border-radius: 7px;
@@ -114,8 +337,11 @@ body {
   font-size: 13.5px;
 }
 
-.onair-field input:focus {
-  border-color: rgba(224, 90, 71, 0.7);
+.onair-field input:focus,
+.onair-url-host-wrap input:focus,
+.onair-url-port-wrap input:focus,
+.onair-profile-label-wrap input:focus {
+  border-color: rgba(224, 90, 71, 0.72);
 }
 
 .onair-link-btn {
@@ -215,7 +441,7 @@ body {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 28px;
-  background: rgba(20, 19, 17, 0.9);
+  background: rgba(20, 19, 17, 0.92);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid rgba(244, 240, 230, 0.08);
 }
@@ -235,18 +461,32 @@ body {
   font-weight: 400;
 }
 
+/* Quick Server Switcher Pill & Popover */
+.onair-server-switcher-wrap {
+  position: relative;
+}
+
 .onair-conn-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 7px;
+  min-height: 28px;
+  padding: 3px 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  border: 1px solid rgba(244, 240, 230, 0.12);
-  color: rgba(244, 240, 230, 0.78);
-  background: rgba(244, 240, 230, 0.04);
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  color: rgba(244, 240, 230, 0.88);
+  background: rgba(244, 240, 230, 0.045);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.onair-conn-pill:hover,
+.onair-conn-pill[aria-expanded="true"] {
+  background: rgba(244, 240, 230, 0.1);
+  border-color: rgba(244, 240, 230, 0.28);
 }
 
 .onair-conn-pill::before {
@@ -255,16 +495,161 @@ body {
   height: 6px;
   border-radius: 50%;
   background: #58b970;
+  flex: none;
 }
 
 .onair-conn-pill.is-tailscale::before {
   background: #e5a94c;
 }
 
+.onair-conn-pill-route {
+  font-size: 10.5px;
+  color: rgba(244, 240, 230, 0.56);
+  font-weight: 500;
+}
+
+.onair-conn-pill-caret {
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.onair-server-switcher-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 280px;
+  max-width: 340px;
+  padding: 8px;
+  border-radius: 11px;
+  background: #1d1b17;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 40;
+}
+
+.onair-server-switcher-popover[hidden] {
+  display: none;
+}
+
+.onair-switcher-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(244, 240, 230, 0.48);
+  padding: 4px 8px 6px;
+}
+
+.onair-switcher-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #f4f0e6;
+  text-align: left;
+  cursor: pointer;
+}
+
+.onair-switcher-item:hover {
+  background: rgba(244, 240, 230, 0.07);
+}
+
+.onair-switcher-item.is-active {
+  background: rgba(224, 90, 71, 0.13);
+}
+
+.onair-switcher-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.onair-switcher-item-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.onair-switcher-item-sub {
+  font-size: 11px;
+  color: rgba(244, 240, 230, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onair-switcher-check {
+  color: #e05a47;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.onair-switcher-divider {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid rgba(244, 240, 230, 0.09);
+  margin: 4px 0;
+}
+
+.onair-switcher-action {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.84);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.onair-switcher-action:hover {
+  background: rgba(244, 240, 230, 0.07);
+  color: #f4f0e6;
+}
+
 .onair-desktop-nav {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.onair-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(88, 185, 112, 0.42);
+  background: rgba(88, 185, 112, 0.14);
+  color: #9deeb1;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.onair-update-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #58b970;
+}
+
+.onair-update-pill:hover {
+  background: rgba(88, 185, 112, 0.24);
+  border-color: rgba(88, 185, 112, 0.65);
 }
 
 .onair-desk-nav-btn {
@@ -293,7 +678,6 @@ body {
   max-width: 1380px;
   margin: 0 auto;
   padding: 24px 28px 48px;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -399,7 +783,6 @@ body {
   margin-top: 0 !important;
 }
 
-/* Avoid duplicating brand logo and TV Plan/Movies actions that already live in the desktop topbar */
 .onair-desktop-home-wrap .onair-home-title,
 .onair-desktop-home-wrap .onair-home-header-actions {
   display: none !important;
@@ -584,13 +967,15 @@ body {
   color: #e9a36b;
 }
 
-/* ── Integrated Fullscreen Cinema Player ── */
+/* ── Integrated Fullscreen Cinema Player (Zero Scrollbar) ── */
 .onair-player-dialog {
+  box-sizing: border-box;
   margin: 0;
   padding: 0;
   border: 0;
-  width: 100vw;
-  height: 100vh;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   max-width: none;
   max-height: none;
   background: #050504;
@@ -598,33 +983,96 @@ body {
   overflow: hidden;
 }
 
+.onair-player-dialog[open] {
+  display: flex;
+}
+
 .onair-player-dialog::backdrop {
   background: #000;
 }
 
 .onair-player-stage {
+  box-sizing: border-box;
   position: relative;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background: #050504;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: none;
+  user-select: none;
 }
 
-.onair-player-stage.is-hud-visible {
+.onair-player-stage.is-hud-visible,
+.onair-player-stage.is-popover-open {
   cursor: default;
 }
 
 .onair-player-video {
+  box-sizing: border-box;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
   background: #000;
 }
 
-.onair-player-loading,
+/* Centered Cinema Loading / Buffering Spinner Overlay */
+.onair-player-spinner-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at center, rgba(5, 5, 4, 0.56) 0%, transparent 55%);
+  transition: opacity 160ms ease;
+}
+
+.onair-player-spinner-overlay.is-visible {
+  opacity: 1;
+}
+
+.onair-cinema-spinner {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 3px solid rgba(244, 240, 230, 0.16);
+  border-top-color: #e05a47;
+  border-right-color: rgba(244, 240, 230, 0.65);
+  box-shadow: 0 0 24px rgba(224, 90, 71, 0.22);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .onair-cinema-spinner {
+    animation: onair-cinema-spin 0.85s linear infinite;
+  }
+}
+
+@keyframes onair-cinema-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.onair-player-spinner-label {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(14, 13, 11, 0.78);
+  border: 1px solid rgba(244, 240, 230, 0.12);
+  color: #f4f0e6;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(8px);
+}
+
 .onair-player-error {
   display: flex;
   flex-direction: column;
@@ -635,18 +1083,22 @@ body {
   padding: 24px;
 }
 
+/* Top & Bottom Cinema HUD */
 .onair-player-hud-top,
 .onair-player-hud-bottom {
   position: absolute;
   inset-inline: 0;
-  padding: 18px 24px;
+  z-index: 15;
+  padding: 20px 26px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 180ms ease;
 }
 
 .onair-player-stage.is-hud-visible .onair-player-hud-top,
-.onair-player-stage.is-hud-visible .onair-player-hud-bottom {
+.onair-player-stage.is-hud-visible .onair-player-hud-bottom,
+.onair-player-stage.is-popover-open .onair-player-hud-top,
+.onair-player-stage.is-popover-open .onair-player-hud-bottom {
   opacity: 1;
   pointer-events: auto;
 }
@@ -656,7 +1108,29 @@ body {
   display: flex;
   align-items: center;
   gap: 16px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.82) 0%, transparent 100%);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.84) 0%, rgba(0, 0, 0, 0.36) 65%, transparent 100%);
+}
+
+.onair-cinema-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 240, 230, 0.16);
+  background: rgba(16, 15, 13, 0.7);
+  color: #f4f0e6;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.onair-cinema-back-btn:hover {
+  background: rgba(244, 240, 230, 0.14);
+  border-color: rgba(244, 240, 230, 0.32);
 }
 
 .onair-player-titles {
@@ -665,33 +1139,38 @@ body {
 }
 
 .onair-player-title {
-  font-size: 16px;
+  font-size: 16.5px;
   font-weight: 650;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 
 .onair-player-subtitle {
   font-size: 12.5px;
-  color: rgba(244, 240, 230, 0.7);
+  color: rgba(244, 240, 230, 0.74);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
 }
 
 .onair-player-method-pill {
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 11px;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  background: rgba(244, 240, 230, 0.12);
-  color: rgba(244, 240, 230, 0.85);
+  background: rgba(16, 15, 13, 0.7);
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  color: rgba(244, 240, 230, 0.86);
+  backdrop-filter: blur(8px);
 }
 
 .onair-player-hud-bottom {
   bottom: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88) 0%, transparent 100%);
+  gap: 10px;
+  padding-top: 32px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.5) 68%, transparent 100%);
 }
 
 .onair-player-scrub-row {
@@ -702,15 +1181,92 @@ body {
 
 .onair-player-time {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   min-width: 48px;
-  color: rgba(244, 240, 230, 0.85);
+  color: rgba(244, 240, 230, 0.88);
+}
+
+.onair-player-time.is-end {
+  text-align: right;
+}
+
+/* Custom smooth seek & volume sliders */
+.onair-player-scrubber,
+.onair-player-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
 }
 
 .onair-player-scrubber {
   flex: 1;
-  accent-color: #e05a47;
-  cursor: pointer;
+  height: 20px;
+}
+
+.onair-player-scrubber::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #e05a47 0%,
+    #e05a47 var(--scrub-pct, 0%),
+    rgba(244, 240, 230, 0.24) var(--scrub-pct, 0%),
+    rgba(244, 240, 230, 0.24) 100%
+  );
+  transition: height 120ms ease;
+}
+
+.onair-player-scrubber:hover::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+.onair-player-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #f4f0e6;
+  border: 2px solid #e05a47;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  transition: transform 120ms ease;
+}
+
+.onair-player-scrubber:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+  margin-top: -4px;
+}
+
+.onair-player-volume {
+  width: 78px;
+  height: 20px;
+}
+
+.onair-player-volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #f4f0e6 0%,
+    #f4f0e6 var(--vol-pct, 100%),
+    rgba(244, 240, 230, 0.22) var(--vol-pct, 100%),
+    rgba(244, 240, 230, 0.22) 100%
+  );
+}
+
+.onair-player-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #f4f0e6;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.55);
 }
 
 .onair-player-controls-row {
@@ -718,62 +1274,308 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
 
 .onair-player-ctrl-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.onair-player-primary-btn {
-  min-height: 34px;
-  padding: 0 16px;
-  border-radius: 7px;
+.onair-cinema-play-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
   border: 0;
   background: #e05a47;
   color: #fff;
-  font-weight: 600;
-  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  box-shadow: 0 4px 16px rgba(224, 90, 71, 0.35);
+  transition: transform 120ms ease, background 120ms ease;
 }
 
-.onair-player-icon-btn {
+.onair-cinema-play-btn:hover {
+  background: #eb6855;
+  transform: scale(1.05);
+}
+
+.onair-cinema-icon-btn {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.9);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.onair-cinema-icon-btn:hover {
+  background: rgba(244, 240, 230, 0.12);
+  color: #fff;
+}
+
+.onair-cinema-icon-btn.is-open {
+  background: rgba(244, 240, 230, 0.16);
+  border-color: rgba(244, 240, 230, 0.24);
+  color: #fff;
+}
+
+.onair-cinema-icon-btn.is-active-feature {
+  color: #e05a47;
+}
+
+.onair-cinema-speed-btn {
+  padding-inline: 10px;
+}
+
+.onair-speed-chip-text {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.onair-player-vol-cluster {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
-  padding: 0 11px;
-  border-radius: 7px;
-  border: 1px solid rgba(244, 240, 230, 0.18);
-  background: rgba(20, 19, 17, 0.72);
+  padding-inline-end: 6px;
+}
+
+/* Player Dark Popover Menus */
+.onair-player-popover-anchor {
+  position: relative;
+}
+
+.onair-player-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 46px);
+  z-index: 30;
+  min-width: 240px;
+  max-width: 320px;
+  max-height: min(58vh, 420px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(21, 19, 17, 0.95);
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(16px);
   color: #f4f0e6;
-  font-size: 12.5px;
+}
+
+.onair-player-popover[hidden] {
+  display: none;
+}
+
+.onair-player-sub-popover {
+  width: 300px;
+}
+
+.onair-player-speed-popover {
+  min-width: 172px;
+}
+
+.onair-player-popover-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(244, 240, 230, 0.52);
+  padding: 5px 10px 7px;
+}
+
+.onair-player-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.onair-player-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.88);
+  font-size: 13px;
+  text-align: left;
   cursor: pointer;
 }
 
-.onair-player-select {
-  min-height: 34px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid rgba(244, 240, 230, 0.18);
-  background: rgba(20, 19, 17, 0.85);
-  color: #f4f0e6;
+.onair-player-menu-item:hover {
+  background: rgba(244, 240, 230, 0.09);
+  color: #fff;
+}
+
+.onair-player-menu-item.is-selected {
+  background: rgba(224, 90, 71, 0.16);
+  color: #fff;
+  font-weight: 600;
+}
+
+.onair-menu-check-slot {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #e05a47;
+  flex: none;
+}
+
+.onair-menu-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.onair-menu-item-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onair-menu-item-sub {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  color: rgba(244, 240, 230, 0.5);
+  flex: none;
+}
+
+/* Subtitle Popover Tabs & Live Style Editor */
+.onair-sub-popover-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(244, 240, 230, 0.06);
+}
+
+.onair-sub-tab {
+  min-height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(244, 240, 230, 0.68);
   font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.onair-player-volume {
-  width: 80px;
-  accent-color: #e05a47;
+.onair-sub-tab.is-active {
+  background: #2b2722;
+  color: #f4f0e6;
 }
 
-/* ── Desktop Player & Server Settings Dialog ── */
+.onair-sub-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onair-sub-empty-note {
+  margin: 4px 10px 6px;
+  font-size: 11.5px;
+  color: rgba(244, 240, 230, 0.55);
+  line-height: 1.4;
+}
+
+.onair-sub-style-preview {
+  padding: 12px 10px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #27231e 0%, #11100e 100%);
+  border: 1px solid rgba(244, 240, 230, 0.1);
+  text-align: center;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.onair-sub-style-sample {
+  padding: 2px 7px;
+  border-radius: 4px;
+  line-height: 1.35;
+}
+
+.onair-sub-style-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.onair-sub-style-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(244, 240, 230, 0.62);
+}
+
+.onair-sub-chip-group {
+  display: flex;
+  gap: 5px;
+}
+
+.onair-sub-chip {
+  flex: 1;
+  min-height: 29px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(244, 240, 230, 0.13);
+  background: rgba(244, 240, 230, 0.04);
+  color: rgba(244, 240, 230, 0.8);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.onair-sub-chip:hover {
+  background: rgba(244, 240, 230, 0.1);
+}
+
+.onair-sub-chip.is-active {
+  border-color: #e05a47;
+  background: rgba(224, 90, 71, 0.2);
+  color: #fff;
+  font-weight: 600;
+}
+
+.onair-sub-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  flex: none;
+}
+
+/* ── Desktop Settings Dialog (Players Catalog, Servers, Updates) ── */
 .onair-desk-settings-dialog {
   padding: 0;
   border: 0;
   background: transparent;
-  width: min(620px, calc(100vw - 32px));
+  width: min(680px, calc(100vw - 32px));
   color: #f4f0e6;
 }
 
@@ -785,8 +1587,9 @@ body {
 .onair-desk-settings-surface {
   background: #1b1916;
   border: 1px solid rgba(244, 240, 230, 0.14);
-  border-radius: 12px;
+  border-radius: 13px;
   overflow: hidden;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
 }
 
 .onair-desk-settings-header {
@@ -797,7 +1600,7 @@ body {
   border-bottom: 1px solid rgba(244, 240, 230, 0.09);
 }
 
-.onair-desk-settings-header h2 {
+.onair-desk-settings-header h1 {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
@@ -807,23 +1610,30 @@ body {
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  max-height: 70vh;
+  gap: 24px;
+  max-height: 74vh;
   overflow-y: auto;
 }
 
 .onair-desk-section {
   display: flex;
   flex-direction: column;
+  gap: 11px;
+}
+
+.onair-desk-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
 }
 
-.onair-desk-section h3 {
+.onair-desk-section h2 {
   margin: 0;
-  font-size: 12px;
-  letter-spacing: 0.06em;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgba(244, 240, 230, 0.6);
+  color: rgba(244, 240, 230, 0.58);
 }
 
 .onair-desk-mode-grid {
@@ -865,6 +1675,105 @@ body {
   cursor: not-allowed;
 }
 
+/* Recommended Clients & Players Catalog */
+.onair-player-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.onair-player-catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.onair-catalog-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 240, 230, 0.09);
+  background: #141311;
+}
+
+.onair-catalog-card.is-selected {
+  border-color: rgba(224, 90, 71, 0.65);
+  background: rgba(224, 90, 71, 0.09);
+}
+
+.onair-catalog-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.onair-catalog-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.onair-catalog-title-row strong {
+  font-size: 13px;
+}
+
+.onair-catalog-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(244, 240, 230, 0.07);
+  border: 1px solid rgba(244, 240, 230, 0.12);
+  color: rgba(244, 240, 230, 0.74);
+}
+
+.onair-catalog-tag.is-installed {
+  background: rgba(88, 185, 112, 0.14);
+  border-color: rgba(88, 185, 112, 0.38);
+  color: #96eab0;
+}
+
+.onair-catalog-tag.is-sync {
+  background: rgba(224, 90, 71, 0.14);
+  border-color: rgba(224, 90, 71, 0.35);
+  color: #ffb8ad;
+}
+
+.onair-catalog-tag.is-client {
+  background: rgba(125, 168, 245, 0.14);
+  border-color: rgba(125, 168, 245, 0.32);
+  color: #b4cefa;
+}
+
+.onair-catalog-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: rgba(244, 240, 230, 0.58);
+  line-height: 1.4;
+}
+
+.onair-catalog-actions {
+  flex: none;
+}
+
+.onair-catalog-action-btn.is-selected {
+  border-color: #e05a47;
+  background: rgba(224, 90, 71, 0.22);
+  color: #fff;
+}
+
+.onair-catalog-install-btn {
+  color: #e9a36b;
+}
+
 .onair-desk-ext-panel {
   display: flex;
   flex-direction: column;
@@ -875,26 +1784,108 @@ body {
   border: 1px solid rgba(244, 240, 230, 0.08);
 }
 
-.onair-desk-player-chips {
+/* Saved Servers List in Settings */
+.onair-server-profile-list {
   display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.onair-server-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #141311;
+  border: 1px solid rgba(244, 240, 230, 0.09);
+}
+
+.onair-server-profile-row.is-active {
+  border-color: rgba(88, 185, 112, 0.36);
+  background: rgba(88, 185, 112, 0.05);
+}
+
+.onair-server-profile-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.onair-server-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   flex-wrap: wrap;
+}
+
+.onair-server-profile-actions {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  flex: none;
 }
 
-.onair-desk-player-chip {
-  min-height: 30px;
-  padding: 0 11px;
-  border-radius: 6px;
-  border: 1px solid rgba(244, 240, 230, 0.14);
-  background: #1e1c18;
-  color: #f4f0e6;
+.onair-btn-sm {
+  min-height: 29px;
+  padding: 0 10px;
   font-size: 12px;
-  cursor: pointer;
 }
 
-.onair-desk-player-chip.is-selected {
-  border-color: #e05a47;
-  background: rgba(224, 90, 71, 0.18);
+.onair-btn-muted-danger {
+  color: rgba(255, 168, 155, 0.85);
+}
+
+/* App Updates Card */
+.onair-update-card {
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: #141311;
+  border: 1px solid rgba(244, 240, 230, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.onair-update-card.has-update {
+  border-color: rgba(88, 185, 112, 0.42);
+  background: rgba(88, 185, 112, 0.06);
+}
+
+.onair-update-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.onair-update-version-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.onair-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onair-update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.onair-update-progress {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  accent-color: #58b970;
 }
 
 .onair-desk-path-row,

@@ -4,8 +4,11 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -15,6 +18,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.TextFormat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,13 +80,20 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.SessionState
 import dev.onair.data.SessionStore
+import dev.onair.data.SubtitleBackgroundPreset
+import dev.onair.data.SubtitleColorPreset
+import dev.onair.data.SubtitleSizePreset
+import dev.onair.data.SubtitleStylePrefs
+import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.theme.OnAirColors
 import dev.onair.ui.theme.OnAirTheme
 import dev.onair.ui.theme.formatClockMs
@@ -113,10 +126,12 @@ class PlayerActivity : ComponentActivity() {
     private val hudVisibleState = mutableStateOf(true)
     private val isPlayingState = mutableStateOf(false)
     private val isBufferingState = mutableStateOf(true)
+    private val statusOverlayTextState = mutableStateOf<String?>("Connecting to Jellyfin…")
     private val positionMsState = mutableLongStateOf(0L)
     private val durationMsState = mutableLongStateOf(0L)
     private val errorState = mutableStateOf<String?>(null)
     private val planState = mutableStateOf<ResolvedAndroidPlayback?>(null)
+    private val subtitleStyleState = mutableStateOf(SubtitleStylePrefs())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,6 +145,8 @@ class PlayerActivity : ComponentActivity() {
         val isTv = (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
             Configuration.UI_MODE_TYPE_TELEVISION
 
+        val sessionStore = SessionStore(applicationContext)
+
         setContent {
             OnAirTheme {
                 PlayerScreen(
@@ -139,8 +156,10 @@ class PlayerActivity : ComponentActivity() {
                     hudVisible = hudVisibleState.value,
                     isPlaying = isPlayingState.value,
                     isBuffering = isBufferingState.value,
+                    statusOverlayText = statusOverlayTextState.value,
                     positionMs = positionMsState.longValue,
                     durationMs = durationMsState.longValue,
+                    subtitleStyle = subtitleStyleState.value,
                     playerProvider = { exoPlayer },
                     onToggleHud = { hudVisibleState.value = !hudVisibleState.value },
                     onTogglePlayPause = { togglePlayPause() },
@@ -150,14 +169,34 @@ class PlayerActivity : ComponentActivity() {
                         positionMsState.longValue = targetMs.coerceAtLeast(0L)
                     },
                     onSelectAudioTrack = { groupIndex, trackIndex ->
+                        statusOverlayTextState.value = "Switching audio track…"
+                        isBufferingState.value = true
                         applyTrackOverride(C.TRACK_TYPE_AUDIO, groupIndex, trackIndex)
+                        lifecycleScope.launch {
+                            delay(800L)
+                            if (exoPlayer?.playbackState == Player.STATE_READY) {
+                                isBufferingState.value = false
+                                statusOverlayTextState.value = null
+                            }
+                        }
                     },
                     onSelectSubtitleTrack = { groupIndex, trackIndex ->
+                        statusOverlayTextState.value = if (groupIndex == null) "Turning off subtitles…" else "Switching subtitles…"
                         if (groupIndex == null || trackIndex == null) {
                             disableSubtitles()
                         } else {
                             applyTrackOverride(C.TRACK_TYPE_TEXT, groupIndex, trackIndex)
                         }
+                        lifecycleScope.launch {
+                            delay(650L)
+                            if (exoPlayer?.playbackState == Player.STATE_READY) {
+                                statusOverlayTextState.value = null
+                            }
+                        }
+                    },
+                    onUpdateSubtitleStyle = { nextStyle ->
+                        subtitleStyleState.value = nextStyle
+                        lifecycleScope.launch { sessionStore.saveSubtitleStyle(nextStyle) }
                     },
                     onBack = { finish() },
                 )
@@ -165,13 +204,18 @@ class PlayerActivity : ComponentActivity() {
         }
 
         if (itemId.isBlank()) {
+            isBufferingState.value = false
+            statusOverlayTextState.value = null
             errorState.value = "No playable item specified."
             return
         }
 
         lifecycleScope.launch {
-            val session = SessionStore(applicationContext).stateFlow.first()
+            val session = sessionStore.stateFlow.first()
             activeSession = session
+            subtitleStyleState.value = session.subtitleStyle
+            statusOverlayTextState.value = "Negotiating stream…"
+
             val res = JellyfinApiClient.requestPlaybackPlan(
                 session = session,
                 itemId = itemId,
@@ -180,6 +224,7 @@ class PlayerActivity : ComponentActivity() {
             res.onSuccess { plan ->
                 activePlan = plan
                 planState.value = plan
+                statusOverlayTextState.value = "Starting ${plan.playMethod}…"
                 startExoPlayer(session, plan)
                 JellyfinApiClient.reportPlaybackEvent(
                     session = session,
@@ -193,6 +238,7 @@ class PlayerActivity : ComponentActivity() {
                 )
             }.onFailure { err ->
                 isBufferingState.value = false
+                statusOverlayTextState.value = null
                 errorState.value = err.message ?: "Unable to negotiate stream with Jellyfin."
             }
         }
@@ -208,7 +254,13 @@ class PlayerActivity : ComponentActivity() {
                     val dur = p.duration
                     if (dur > 0L) durationMsState.longValue = dur
                     isPlayingState.value = p.isPlaying
-                    isBufferingState.value = p.playbackState == Player.STATE_BUFFERING
+                    val buffering = p.playbackState == Player.STATE_BUFFERING
+                    isBufferingState.value = buffering
+                    if (!buffering && p.playbackState == Player.STATE_READY) {
+                        statusOverlayTextState.value = null
+                    } else if (buffering && statusOverlayTextState.value == null) {
+                        statusOverlayTextState.value = "Buffering…"
+                    }
 
                     tickCount++
                     if (tickCount % 10 == 0) {
@@ -228,8 +280,21 @@ class PlayerActivity : ComponentActivity() {
                 )
             )
 
+        // Fast stream startup LoadControl: start playback at 750ms buffer & quick rebuffer recovery
+        val fastLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 750,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            )
+            .setBackBuffer(5_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(fastLoadControl)
             .build()
 
         val subtitleConfigs = plan.subtitleTracks
@@ -253,9 +318,20 @@ class PlayerActivity : ComponentActivity() {
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                isBufferingState.value = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED) {
-                    finish()
+                when (state) {
+                    Player.STATE_BUFFERING -> {
+                        isBufferingState.value = true
+                        if (statusOverlayTextState.value == null) {
+                            statusOverlayTextState.value = "Buffering…"
+                        }
+                    }
+                    Player.STATE_READY -> {
+                        isBufferingState.value = false
+                        statusOverlayTextState.value = null
+                    }
+                    Player.STATE_ENDED -> {
+                        finish()
+                    }
                 }
             }
 
@@ -419,6 +495,32 @@ class PlayerActivity : ComponentActivity() {
 }
 
 @OptIn(UnstableApi::class)
+private fun applySubtitleStyleToView(view: PlayerView, style: SubtitleStylePrefs) {
+    val subView = view.subtitleView ?: return
+    val bgColor = when (style.background) {
+        SubtitleBackgroundPreset.DROP_SHADOW -> AndroidColor.TRANSPARENT
+        SubtitleBackgroundPreset.TRANSLUCENT_BOX -> 0x99000000.toInt()
+        SubtitleBackgroundPreset.SOLID_BOX -> 0xE6000000.toInt()
+    }
+    val edgeType = when (style.background) {
+        SubtitleBackgroundPreset.DROP_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        else -> CaptionStyleCompat.EDGE_TYPE_NONE
+    }
+    val captionStyle = CaptionStyleCompat(
+        style.color.colorArgb,
+        bgColor,
+        AndroidColor.TRANSPARENT,
+        edgeType,
+        AndroidColor.BLACK,
+        Typeface.SANS_SERIF,
+    )
+    subView.setApplyEmbeddedStyles(false)
+    subView.setApplyEmbeddedFontSizes(false)
+    subView.setStyle(captionStyle)
+    subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, style.size.sizeSp)
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun PlayerScreen(
     isTv: Boolean,
@@ -427,8 +529,10 @@ private fun PlayerScreen(
     hudVisible: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    statusOverlayText: String?,
     positionMs: Long,
     durationMs: Long,
+    subtitleStyle: SubtitleStylePrefs,
     playerProvider: () -> ExoPlayer?,
     onToggleHud: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -436,14 +540,16 @@ private fun PlayerScreen(
     onSeekTo: (Long) -> Unit,
     onSelectAudioTrack: (Int, Int) -> Unit,
     onSelectSubtitleTrack: (Int?, Int?) -> Unit,
+    onUpdateSubtitleStyle: (SubtitleStylePrefs) -> Unit,
     onBack: () -> Unit,
 ) {
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
+    var showStyleDialog by remember { mutableStateOf(false) }
 
     // Auto-hide HUD after 4 seconds while playing
-    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubDialog) {
-        if (hudVisible && isPlaying && !showAudioDialog && !showSubDialog) {
+    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubDialog, showStyleDialog) {
+        if (hudVisible && isPlaying && !showAudioDialog && !showSubDialog && !showStyleDialog) {
             delay(4000L)
             onToggleHud()
         }
@@ -479,13 +585,14 @@ private fun PlayerScreen(
             return@Box
         }
 
-        // Video Surface
+        // Video Surface + Live Subtitle Styling
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     player = playerProvider()
+                    applySubtitleStyleToView(this, subtitleStyle)
                 }
             },
             update = { view ->
@@ -493,14 +600,33 @@ private fun PlayerScreen(
                 if (view.player !== p) {
                     view.player = p
                 }
+                applySubtitleStyleToView(view, subtitleStyle)
             },
         )
 
-        if (isBuffering) {
-            CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center),
-                color = OnAirColors.Terracotta,
-            )
+        // Crisp Loading / Buffering & Track-Switch Spinner Overlay with Status Text
+        if (isBuffering || !statusOverlayText.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xD9141311), RoundedCornerShape(14.dp))
+                    .border(1.dp, OnAirColors.Border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = OnAirColors.Terracotta,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(26.dp),
+                )
+                Text(
+                    text = statusOverlayText ?: "Buffering…",
+                    color = OnAirColors.Cream,
+                    fontSize = if (isTv) 16.sp else 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
 
         // Cinema Overlay HUD
@@ -516,7 +642,7 @@ private fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
+                        .background(Brush.verticalGradient(listOf(Color(0xD6000000), Color.Transparent)))
                         .padding(horizontal = if (isTv) 36.dp else 18.dp, vertical = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -546,10 +672,11 @@ private fun PlayerScreen(
                     if (plan != null) {
                         Text(
                             text = plan.playMethod,
-                            color = OnAirColors.Cream.copy(alpha = 0.78f),
+                            color = OnAirColors.Cream.copy(alpha = 0.85f),
                             fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .background(Color(0x33F4F0E6), RoundedCornerShape(999.dp))
+                                .background(Color(0x3DF4F0E6), RoundedCornerShape(999.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -560,8 +687,8 @@ private fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
-                        .padding(horizontal = if (isTv) 36.dp else 20.dp, vertical = 18.dp),
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                        .padding(horizontal = if (isTv) 36.dp else 18.dp, vertical = 18.dp),
                 ) {
                     val safeDuration = durationMs.coerceAtLeast(1L)
                     Row(
@@ -569,7 +696,7 @@ private fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(formatClockMs(positionMs), color = OnAirColors.Cream, fontSize = 12.sp)
+                        Text(formatClockMs(positionMs), color = OnAirColors.Cream, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Slider(
                             value = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
                             onValueChange = { frac -> onSeekTo((frac * safeDuration).toLong()) },
@@ -600,7 +727,7 @@ private fun PlayerScreen(
                             Button(
                                 onClick = onTogglePlayPause,
                                 colors = ButtonDefaults.buttonColors(containerColor = OnAirColors.Terracotta),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(9.dp),
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -608,7 +735,7 @@ private fun PlayerScreen(
                                     tint = Color.White,
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isPlaying) "Pause" else "Play", color = Color.White)
+                                Text(if (isPlaying) "Pause" else "Play", color = Color.White, fontWeight = FontWeight.SemiBold)
                             }
                             IconButton(onClick = { onSeekDelta(30_000L) }) {
                                 Icon(Icons.Default.Forward30, contentDescription = "Forward 30 seconds", tint = OnAirColors.Cream)
@@ -617,14 +744,19 @@ private fun PlayerScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { showAudioDialog = true }) {
-                                Icon(Icons.Default.Audiotrack, contentDescription = null, tint = OnAirColors.Cream)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Audio", color = OnAirColors.Cream)
+                                Icon(Icons.Default.Audiotrack, contentDescription = null, tint = OnAirColors.Cream, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Audio", color = OnAirColors.Cream, fontSize = 12.sp)
                             }
                             OutlinedButton(onClick = { showSubDialog = true }) {
-                                Icon(Icons.Default.Subtitles, contentDescription = null, tint = OnAirColors.Cream)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Subtitles", color = OnAirColors.Cream)
+                                Icon(Icons.Default.Subtitles, contentDescription = null, tint = OnAirColors.Cream, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Subtitles", color = OnAirColors.Cream, fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = { showStyleDialog = true }) {
+                                Icon(Icons.Default.TextFormat, contentDescription = null, tint = OnAirColors.Amber, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Style", color = OnAirColors.Cream, fontSize = 12.sp)
                             }
                         }
                     }
@@ -653,18 +785,16 @@ private fun PlayerScreen(
                                         fmt.codecs,
                                     ).distinct().joinToString(" · ").ifBlank { "Track ${gIdx + 1}" }
                                     val selected = group.isTrackSelected(tIdx)
-                                    TextButton(
+                                    OnAirFocusableButton(
+                                        label = if (selected) "● $label" else label,
+                                        selected = selected,
+                                        isTv = isTv,
+                                        modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             onSelectAudioTrack(gIdx, tIdx)
                                             showAudioDialog = false
                                         },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            text = if (selected) "● $label" else label,
-                                            color = if (selected) OnAirColors.Terracotta else OnAirColors.Cream,
-                                        )
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -687,15 +817,15 @@ private fun PlayerScreen(
                 title = { Text("Subtitles", color = OnAirColors.Cream) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(
+                        OnAirFocusableButton(
+                            label = "Off",
+                            isTv = isTv,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 onSelectSubtitleTrack(null, null)
                                 showSubDialog = false
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Off", color = OnAirColors.Cream)
-                        }
+                        )
                         textGroups.forEachIndexed { gIdx, group ->
                             for (tIdx in 0 until group.length) {
                                 val fmt = group.getTrackFormat(tIdx)
@@ -704,25 +834,112 @@ private fun PlayerScreen(
                                     .joinToString(" · ")
                                     .ifBlank { "Subtitle ${gIdx + 1}" }
                                 val selected = group.isTrackSelected(tIdx)
-                                TextButton(
+                                OnAirFocusableButton(
+                                    label = if (selected) "● $label" else label,
+                                    selected = selected,
+                                    isTv = isTv,
+                                    modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         onSelectSubtitleTrack(gIdx, tIdx)
                                         showSubDialog = false
                                     },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = if (selected) "● $label" else label,
-                                        color = if (selected) OnAirColors.Terracotta else OnAirColors.Cream,
-                                    )
-                                }
+                                )
                             }
                         }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showSubDialog = false
+                            showStyleDialog = true
+                        }
+                    ) {
+                        Text("Subtitle Style…", color = OnAirColors.Amber)
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = { showSubDialog = false }) {
                         Text("Close", color = OnAirColors.Cream)
+                    }
+                },
+            )
+        }
+
+        // Live Subtitle Styling Dialog (Size / Color / Background)
+        if (showStyleDialog) {
+            AlertDialog(
+                onDismissRequest = { showStyleDialog = false },
+                containerColor = OnAirColors.Surface,
+                title = { Text("Subtitle Styling", color = OnAirColors.Cream, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Live Preview strip
+                        val previewBg = when (subtitleStyle.background) {
+                            SubtitleBackgroundPreset.DROP_SHADOW -> Color.Transparent
+                            SubtitleBackgroundPreset.TRANSLUCENT_BOX -> Color(0x99000000)
+                            SubtitleBackgroundPreset.SOLID_BOX -> Color(0xE6000000)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(OnAirColors.Obsidian, RoundedCornerShape(8.dp))
+                                .padding(vertical = 12.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Preview subtitle appearance",
+                                color = Color(subtitleStyle.color.colorArgb),
+                                fontSize = (subtitleStyle.size.sizeSp * 0.85f).sp,
+                                modifier = Modifier
+                                    .background(previewBg, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+
+                        Text("SIZE", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubtitleSizePreset.entries.forEach { preset ->
+                                OnAirFocusableButton(
+                                    label = preset.label,
+                                    selected = subtitleStyle.size == preset,
+                                    isTv = isTv,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(size = preset)) },
+                                )
+                            }
+                        }
+
+                        Text("COLOR", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubtitleColorPreset.entries.forEach { preset ->
+                                OnAirFocusableButton(
+                                    label = preset.label,
+                                    selected = subtitleStyle.color == preset,
+                                    isTv = isTv,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(color = preset)) },
+                                )
+                            }
+                        }
+
+                        Text("BACKGROUND", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubtitleBackgroundPreset.entries.forEach { preset ->
+                                OnAirFocusableButton(
+                                    label = preset.label,
+                                    selected = subtitleStyle.background == preset,
+                                    isTv = isTv,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(background = preset)) },
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showStyleDialog = false }) {
+                        Text("Done", color = OnAirColors.Terracotta, fontWeight = FontWeight.SemiBold)
                     }
                 },
             )

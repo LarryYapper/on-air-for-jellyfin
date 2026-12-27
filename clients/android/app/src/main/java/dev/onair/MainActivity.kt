@@ -2,10 +2,13 @@ package dev.onair
 
 import android.app.UiModeManager
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -26,6 +29,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.PlaybackMode
 import dev.onair.data.ResolvedAndroidPlayback
+import dev.onair.data.UpdateChecker
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.playback.PlayerActivity
 import dev.onair.ui.LoginScreen
@@ -36,12 +40,13 @@ import dev.onair.ui.theme.OnAirColors
 import dev.onair.ui.theme.OnAirTheme
 import dev.onair.ui.tv.TvHomeScreen
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val viewModel: OnAirViewModel by viewModels()
 
     private var pendingExternalPlan: ResolvedAndroidPlayback? = null
-    private var launchedWholphin = false
+    private var launchedExternalClient = false
 
     private val integratedPlayerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -63,6 +68,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
 
         val isTv = (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
@@ -94,7 +103,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 OnAirBrandTitle(fontSize = 30.sp)
                                 CircularProgressIndicator(color = OnAirColors.Terracotta)
-                                Text("Connecting (Local LAN → Tailscale)…", color = OnAirColors.Muted, fontSize = 13.sp)
+                                Text("Connecting (Home LAN → Remote)…", color = OnAirColors.Muted, fontSize = 13.sp)
                             }
                         }
                     }
@@ -103,6 +112,7 @@ class MainActivity : ComponentActivity() {
                         LoginScreen(
                             isTv = isTv,
                             state = state,
+                            onSelectProfileSlot = viewModel::switchServerProfile,
                             onSignInPassword = viewModel::signInWithPassword,
                             onStartQuickConnect = viewModel::startQuickConnect,
                         )
@@ -114,11 +124,21 @@ class MainActivity : ComponentActivity() {
                             onSelectDay = viewModel::selectDay,
                             onSelectTab = viewModel::selectTab,
                             onRefresh = viewModel::refreshAll,
-                            onPlayItem = { itemId, startTicks -> launchPlayback(itemId, startTicks) },
+                            onPlayItem = { itemId, startTicks, title -> launchPlayback(itemId, startTicks, title) },
                             onToggleWatched = viewModel::toggleItemWatched,
+                            onRestoreWaitingShow = viewModel::restoreWaitingShow,
+                            onDismissReadyWaiting = viewModel::dismissReadyWaitingBanner,
+                            onLoadBrowseMovies = viewModel::loadBrowseMovies,
+                            onScheduleMovie = viewModel::scheduleMovie,
+                            onUnscheduleMovie = viewModel::unscheduleMovie,
+                            onToggleMovieWatchlist = viewModel::toggleMovieWatchlist,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
+                            onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,
+                            onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onDownloadUpdate = { viewModel.downloadUpdateApk(::installDownloadedApk) },
+                            onDismissUpdate = viewModel::dismissUpdateBanner,
                         )
                     }
 
@@ -128,11 +148,21 @@ class MainActivity : ComponentActivity() {
                             onSelectDay = viewModel::selectDay,
                             onSelectTab = viewModel::selectTab,
                             onRefresh = viewModel::refreshAll,
-                            onPlayItem = { itemId, startTicks -> launchPlayback(itemId, startTicks) },
+                            onPlayItem = { itemId, startTicks, title -> launchPlayback(itemId, startTicks, title) },
                             onToggleWatched = viewModel::toggleItemWatched,
+                            onRestoreWaitingShow = viewModel::restoreWaitingShow,
+                            onDismissReadyWaiting = viewModel::dismissReadyWaitingBanner,
+                            onLoadBrowseMovies = viewModel::loadBrowseMovies,
+                            onScheduleMovie = viewModel::scheduleMovie,
+                            onUnscheduleMovie = viewModel::unscheduleMovie,
+                            onToggleMovieWatchlist = viewModel::toggleMovieWatchlist,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
+                            onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,
+                            onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onDownloadUpdate = { viewModel.downloadUpdateApk(::installDownloadedApk) },
+                            onDismissUpdate = viewModel::dismissUpdateBanner,
                         )
                     }
                 }
@@ -142,13 +172,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (launchedWholphin) {
-            launchedWholphin = false
+        if (launchedExternalClient) {
+            launchedExternalClient = false
             viewModel.refreshAll()
         }
     }
 
-    private fun launchPlayback(itemId: String, startPositionTicks: Long?) {
+    private fun installDownloadedApk(apkFile: File) {
+        if (!UpdateChecker.canRequestPackageInstalls(this)) {
+            Toast.makeText(
+                this,
+                "Allow 'Install unknown apps' for On Air, then tap Download & Install again.",
+                Toast.LENGTH_LONG,
+            ).show()
+            runCatching { startActivity(UpdateChecker.buildUnknownSourcesSettingsIntent(this)) }
+            return
+        }
+        runCatching {
+            startActivity(UpdateChecker.buildInstallApkIntent(this, apkFile))
+        }.onFailure { err ->
+            Toast.makeText(
+                this,
+                err.message ?: "Could not open Android package installer.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private fun launchPlayback(itemId: String, startPositionTicks: Long?, title: String = "") {
         val session = viewModel.uiState.value.session
         if (!session.isAuthenticated) return
 
@@ -158,26 +209,22 @@ class MainActivity : ComponentActivity() {
             }
 
             PlaybackMode.WHOLPHIN -> {
-                val posMs = (startPositionTicks ?: 0L) / 10_000L
-                val intent = ExternalPlayerLauncher.buildWholphinIntent(
-                    context = this,
+                launchJellyfinClientHandoff(
+                    clientId = ExternalPlayerLauncher.CLIENT_WHOLPHIN,
                     itemId = itemId,
-                    serverId = session.serverId,
-                    userId = session.userId,
-                    positionMs = posMs,
+                    title = title,
+                    startPositionTicks = startPositionTicks,
                 )
-                try {
-                    launchedWholphin = true
-                    startActivity(intent)
-                } catch (_: Exception) {
-                    launchedWholphin = false
-                    Toast.makeText(
-                        this,
-                        "Wholphin not found — falling back to built-in player.",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    integratedPlayerLauncher.launch(PlayerActivity.createIntent(this, itemId, startPositionTicks))
-                }
+            }
+
+            PlaybackMode.JELLYFIN_CLIENT -> {
+                val clientId = session.preferredClientId.ifBlank { ExternalPlayerLauncher.CLIENT_WHOLPHIN }
+                launchJellyfinClientHandoff(
+                    clientId = clientId,
+                    itemId = itemId,
+                    title = title,
+                    startPositionTicks = startPositionTicks,
+                )
             }
 
             PlaybackMode.EXTERNAL -> {
@@ -199,10 +246,10 @@ class MainActivity : ComponentActivity() {
                             positionTicks = plan.startPositionTicks,
                             isPaused = false,
                         )
-                        val title = if (plan.subtitle.isNotBlank()) "${plan.title} — ${plan.subtitle}" else plan.title
+                        val fullTitle = if (plan.subtitle.isNotBlank()) "${plan.title} — ${plan.subtitle}" else plan.title
                         val intent = ExternalPlayerLauncher.buildExternalVideoIntent(
                             streamUrl = plan.directRawStreamUrl,
-                            title = title,
+                            title = fullTitle,
                             startPositionMs = plan.startPositionTicks / 10_000L,
                             targetPackage = session.externalPlayerPackage.ifBlank { null },
                         )
@@ -227,5 +274,41 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun launchJellyfinClientHandoff(
+        clientId: String,
+        itemId: String,
+        title: String,
+        startPositionTicks: Long?,
+    ) {
+        val session = viewModel.uiState.value.session
+        val posMs = (startPositionTicks ?: 0L) / 10_000L
+        val intents = ExternalPlayerLauncher.buildJellyfinClientIntents(
+            context = this,
+            clientId = clientId,
+            itemId = itemId,
+            title = title,
+            baseUrl = session.activeUrl,
+            serverId = session.serverId,
+            userId = session.userId,
+            positionMs = posMs,
+        )
+        for (intent in intents) {
+            try {
+                launchedExternalClient = true
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+                launchedExternalClient = false
+            }
+        }
+        val name = ExternalPlayerLauncher.descriptorById(clientId)?.displayName ?: "Jellyfin client"
+        Toast.makeText(
+            this,
+            "$name not found — falling back to built-in player.",
+            Toast.LENGTH_SHORT,
+        ).show()
+        integratedPlayerLauncher.launch(PlayerActivity.createIntent(this, itemId, startPositionTicks))
     }
 }

@@ -2,7 +2,12 @@ import { buildBackdropUrl, buildPosterUrl } from '../api/client';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
 import type { DayPlanItem } from '../core/types';
 import { createPosterElement, dayPartIcon, el, ICONS } from '../ui/dom';
-import { formatTimeClock, setItemPlayedStatus, TICKS_PER_SECOND } from './playback';
+import {
+  formatTimeClock,
+  prefetchPlaybackPlan,
+  setItemPlayedStatus,
+  TICKS_PER_SECOND,
+} from './playback';
 import type { DesktopPlayerPreferences, StandaloneSession } from './types';
 
 export interface ItemDetailCallbacks {
@@ -25,9 +30,18 @@ export class ItemDetailModal {
   ): void {
     this.close();
 
+    const resumeTicks = !item.isCompleted ? (item.playbackPositionTicks ?? 0) : 0;
+    const resumeSeconds = Math.floor(resumeTicks / TICKS_PER_SECOND);
+
+    // Pre-negotiate PlaybackInfo immediately while the user reads details so Watch Now starts instantaneously.
+    if (item.isAvailableInLibrary) {
+      prefetchPlaybackPlan(session, item.itemId, { startPositionTicks: resumeTicks });
+    }
+
     const dialog = document.createElement('dialog');
     dialog.className = 'onair-modal onair-detail-dialog';
-    dialog.setAttribute('aria-label', item.title);
+    const titleId = `onair-detail-title-${Date.now()}`;
+    dialog.setAttribute('aria-labelledby', titleId);
     this.dialog = dialog;
 
     const surface = el('div', 'onair-detail-surface');
@@ -55,7 +69,9 @@ export class ItemDetailModal {
       img.alt = item.title;
       posterWrap.appendChild(img);
     } else {
-      posterWrap.appendChild(createPosterElement(item.imageItemId ?? item.itemId, item.imageTag, item.title, '', 320));
+      posterWrap.appendChild(
+        createPosterElement(item.imageItemId ?? item.itemId, item.imageTag, item.title, '', 320),
+      );
     }
 
     const info = el('div', 'onair-detail-info');
@@ -77,15 +93,14 @@ export class ItemDetailModal {
       badgeRow.appendChild(el('span', 'onair-detail-chip is-ok', 'Watched'));
     }
 
-    const titleEl = el('h2', 'onair-detail-title', item.title);
+    const titleEl = el('h1', 'onair-detail-title', item.title);
+    titleEl.id = titleId;
     info.append(badgeRow, titleEl);
 
     if (item.subtitle) {
       info.appendChild(el('div', 'onair-detail-subtitle', item.subtitle));
     }
 
-    const resumeTicks = !item.isCompleted ? (item.playbackPositionTicks ?? 0) : 0;
-    const resumeSeconds = Math.floor(resumeTicks / TICKS_PER_SECOND);
     if (resumeSeconds > 10 && (item.playbackProgressPercent ?? 0) > 0) {
       const resumeBarWrap = el('div', 'onair-detail-resume-wrap');
       const barTrack = el('div', 'onair-detail-resume-track');
@@ -94,7 +109,11 @@ export class ItemDetailModal {
       barTrack.appendChild(fill);
       resumeBarWrap.append(
         barTrack,
-        el('span', 'onair-detail-resume-label', `In progress · ${formatTimeClock(resumeSeconds)} (${item.playbackProgressPercent}%)`),
+        el(
+          'span',
+          'onair-detail-resume-label',
+          `In progress · ${formatTimeClock(resumeSeconds)} (${item.playbackProgressPercent}%)`,
+        ),
       );
       info.appendChild(resumeBarWrap);
     }
@@ -106,14 +125,21 @@ export class ItemDetailModal {
     // Actions
     const actions = el('div', 'onair-detail-actions');
     if (item.isAvailableInLibrary) {
-      const primaryLabel = resumeSeconds > 10
-        ? `Resume at ${formatTimeClock(resumeSeconds)}`
-        : playerPrefs.mode === 'external'
-          ? `Watch in ${playerPrefs.externalPreset.toUpperCase()}`
-          : 'Watch Now';
+      const externalLabel =
+        playerPrefs.externalPreset === 'jmp' || playerPrefs.externalPreset === 'jellyfin-media-player'
+          ? 'Jellyfin Media Player'
+          : playerPrefs.externalPreset.toUpperCase();
+
+      const primaryLabel =
+        resumeSeconds > 10
+          ? `Resume at ${formatTimeClock(resumeSeconds)}`
+          : playerPrefs.mode === 'external'
+            ? `Watch in ${externalLabel}`
+            : 'Watch Now';
 
       const playBtn = el('button', 'onair-btn-primary onair-detail-play-btn');
       playBtn.type = 'button';
+      playBtn.autofocus = true;
       playBtn.append(ICONS.playFilled(), el('span', '', primaryLabel));
       playBtn.addEventListener('click', () => {
         this.close();
@@ -131,8 +157,12 @@ export class ItemDetailModal {
         actions.appendChild(startOverBtn);
       }
 
-      if (window.__onAirDesktop?.isNativeDesktop && playerPrefs.mode === 'integrated' && playerPrefs.externalExecutablePath) {
-        const extBtn = el('button', 'onair-btn-quiet', `Open in ${playerPrefs.externalPreset.toUpperCase()}`);
+      if (
+        window.__onAirDesktop?.isNativeDesktop &&
+        playerPrefs.mode === 'integrated' &&
+        playerPrefs.externalExecutablePath
+      ) {
+        const extBtn = el('button', 'onair-btn-quiet', `Open in ${externalLabel}`);
         extBtn.type = 'button';
         extBtn.addEventListener('click', () => {
           this.close();
@@ -141,7 +171,11 @@ export class ItemDetailModal {
         actions.appendChild(extBtn);
       }
 
-      const watchToggleBtn = el('button', 'onair-btn-quiet', item.isCompleted ? 'Mark Unwatched' : 'Mark Watched');
+      const watchToggleBtn = el(
+        'button',
+        'onair-btn-quiet',
+        item.isCompleted ? 'Mark Unwatched' : 'Mark Watched',
+      );
       watchToggleBtn.type = 'button';
       watchToggleBtn.addEventListener('click', async () => {
         watchToggleBtn.disabled = true;
@@ -156,7 +190,11 @@ export class ItemDetailModal {
       actions.appendChild(watchToggleBtn);
     } else {
       actions.appendChild(
-        el('span', 'onair-detail-upcoming-note', `Not in Jellyfin library yet · Airs ${item.airDateLabel ?? 'soon'}`),
+        el(
+          'span',
+          'onair-detail-upcoming-note',
+          `Not in Jellyfin library yet · Airs ${item.airDateLabel ?? 'soon'}`,
+        ),
       );
     }
 

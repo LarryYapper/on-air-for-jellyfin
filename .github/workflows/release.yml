@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '3-part base version (e.g. 2.0.0; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
+        description: '3-part base version (e.g. 2.1.0; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
         required: true
-        default: '2.0.0'
+        default: '2.1.0'
 
 permissions:
   contents: write
@@ -96,18 +96,45 @@ jobs:
       - name: Test Windows desktop host
         run: dotnet test clients/windows/OnAir.Desktop.Tests/OnAir.Desktop.Tests.csproj -c Release
 
-      - name: Publish & zip Windows x64 standalone app
+      - name: Publish Windows x64 portable ZIP & Inno Setup installer
         shell: pwsh
         run: |
           $ver = "${{ needs.build-plugin.outputs.base_ver }}"
           dotnet publish clients/windows/OnAir.Desktop/OnAir.Desktop.csproj -c Release -r win-x64 --self-contained true -p:Version=$ver -o dist/OnAir-Windows-x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+          if (-not (Test-Path "dist/OnAir-Windows-x64/OnAir.exe")) { throw "Missing OnAir.exe" }
+          if (-not (Test-Path "dist/OnAir-Windows-x64/wwwroot/standalone.html")) { throw "Missing wwwroot/standalone.html" }
+          if (-not (Test-Path "dist/OnAir-Windows-x64/Assets/onair.ico")) { throw "Missing Assets/onair.ico" }
+
           Compress-Archive -Path dist/OnAir-Windows-x64/* -DestinationPath dist/OnAir-Windows-x64.zip -Force
 
-      - name: Upload Windows artifact
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $iscc) {
+            $defaultIscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup via Chocolatey" }
+            $defaultIscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            $iscc = if (Test-Path $defaultIscc) { $defaultIscc } else { "iscc" }
+          }
+
+          & $iscc "/DMyAppVersion=$ver" "scripts/windows/OnAir.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+
+          if (-not (Test-Path "dist/OnAir-Setup-x64.exe")) { throw "Missing dist/OnAir-Setup-x64.exe" }
+          if (-not (Test-Path "dist/OnAir-Windows-x64.zip")) { throw "Missing dist/OnAir-Windows-x64.zip" }
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: dist/OnAir-Windows-x64.zip
+          path: |
+            dist/OnAir-Setup-x64.exe
+            dist/OnAir-Windows-x64.zip
 
   build-android:
     needs: build-plugin
@@ -158,6 +185,7 @@ jobs:
           files: |
             release-artifacts/plugin-dist/dist/on-air_*.zip
             release-artifacts/plugin-dist/manifest.json
+            release-artifacts/windows-dist/OnAir-Setup-x64.exe
             release-artifacts/windows-dist/OnAir-Windows-x64.zip
             release-artifacts/android-dist/OnAir-Android.apk
 

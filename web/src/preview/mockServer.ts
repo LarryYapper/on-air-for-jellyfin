@@ -90,6 +90,7 @@ interface MockScheduledMovie {
 
 interface MockState {
   shows: StoredShow[];
+  dismissedUnassignedSeriesIds: Set<string>;
   movieWatchlist: string[];
   scheduledMovies: MockScheduledMovie[];
   preferences: UserPreferences;
@@ -423,6 +424,7 @@ function createInitialState(): MockState {
         addedAtUtc: new Date(Date.now() - 70 * 86400_000).toISOString(),
       },
     ],
+    dismissedUnassignedSeriesIds: new Set<string>(),
     movieWatchlist: [
       '22222222-2222-2222-2222-222222222202',
       '22222222-2222-2222-2222-222222222203',
@@ -701,7 +703,7 @@ function buildWeekPlan(): WeekPlanResponse {
 
   const trackedIds = new Set(state.shows.map((s) => s.seriesId));
   const unassignedWatchingShows = SERIES_CATALOG
-    .filter((m) => !trackedIds.has(m.id))
+    .filter((m) => !trackedIds.has(m.id) && !state.dismissedUnassignedSeriesIds.has(m.id))
     .slice(0, 4)
     .map((m, idx) => ({
       seriesId: m.id,
@@ -883,12 +885,15 @@ function buildDayPlan(): DayPlanResponse {
       state.shows.length === 0 &&
       state.scheduledMovies.length === 0);
 
+  const readyWaitingShows = week.waitingShows.filter((w) => w.hasNewSeasonAvailable);
+
   return {
     activeDayPart: getActiveDayPart(getLocalHour(now), state.preferences.timeWindows),
     today: { date: todayStr, isoWeekday: todayIso, items: todayItems },
     tomorrow: { date: tmrStr, isoWeekday: tmrIso, items: tmrItems },
     preferences: state.preferences,
-    waitingNewSeasonCount: week.waitingShows.filter((w) => w.hasNewSeasonAvailable).length,
+    waitingNewSeasonCount: readyWaitingShows.length,
+    readyWaitingShows,
     hasAnyTrackedContent: state.shows.length > 0 || state.movieWatchlist.length > 0 || state.scheduledMovies.length > 0,
     needsSetup,
     isAdmin: true,
@@ -1181,6 +1186,18 @@ export function installMockJellyfinEnvironment(): void {
       return json(buildWeekPlan());
     }
 
+    if (path.startsWith('Shows/') && path.endsWith('/DismissUnassigned') && method === 'POST') {
+      const id = decodeURIComponent(path.slice('Shows/'.length, -'/DismissUnassigned'.length));
+      state.dismissedUnassignedSeriesIds.add(id);
+      return json(buildWeekPlan());
+    }
+
+    if (path.startsWith('Shows/') && path.endsWith('/DismissUnassigned') && method === 'DELETE') {
+      const id = decodeURIComponent(path.slice('Shows/'.length, -'/DismissUnassigned'.length));
+      state.dismissedUnassignedSeriesIds.delete(id);
+      return json(buildWeekPlan());
+    }
+
     if (path.startsWith('Shows/') && path.endsWith('/Status') && method === 'PATCH') {
       const id = decodeURIComponent(path.slice('Shows/'.length, -'/Status'.length));
       const existing = state.shows.find((s) => s.seriesId === id);
@@ -1193,6 +1210,7 @@ export function installMockJellyfinEnvironment(): void {
     if (path.startsWith('Shows/') && method === 'PUT') {
       const id = decodeURIComponent(path.slice('Shows/'.length));
       const req = body as UpsertShowRequest;
+      state.dismissedUnassignedSeriesIds.delete(id);
       let existing = state.shows.find((s) => s.seriesId === id);
       if (!existing) {
         existing = {
@@ -1346,6 +1364,7 @@ export function installMockJellyfinEnvironment(): void {
       state.shows = [];
       for (const sel of req.shows) {
         if (sel.action === 'skip') continue;
+        state.dismissedUnassignedSeriesIds.delete(sel.seriesId);
         state.shows.push({
           seriesId: sel.seriesId,
           mode: sel.action === 'airing' || sel.action === 'waiting' ? 'airing' : 'library',
@@ -1360,6 +1379,9 @@ export function installMockJellyfinEnvironment(): void {
           addedAtUtc: new Date().toISOString(),
         });
       }
+      for (const skippedId of req.skippedSeriesIds ?? []) {
+        state.dismissedUnassignedSeriesIds.add(skippedId);
+      }
       state.movieWatchlist = [...req.watchlistMovieIds];
       showToast('Setup complete! Your weekly broadcast is now live on Home.');
       return json(buildDayPlan());
@@ -1373,6 +1395,7 @@ export function installMockJellyfinEnvironment(): void {
 
     if (path === 'Plan/Reset' && method === 'POST') {
       state.shows = [];
+      state.dismissedUnassignedSeriesIds.clear();
       state.movieWatchlist = [];
       state.scheduledMovies = [];
       state.preferences.setupCompleted = false;

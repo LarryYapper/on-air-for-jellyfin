@@ -48,11 +48,56 @@ public sealed class WatchPlanData
 
     public List<TrackedShow> Shows { get; set; } = new();
 
+    /// <summary>
+    /// Series IDs dismissed from the Unassigned Watching list (or skipped during the Setup Wizard)
+    /// so they stay hidden until explicitly restored, tracked, or reset.
+    /// </summary>
+    public List<Guid> DismissedUnassignedSeriesIds { get; set; } = new();
+
     public List<WatchlistMovie> MovieWatchlist { get; set; } = new();
 
     public List<ScheduledMovie> ScheduledMovies { get; set; } = new();
 
     public UserPreferences Preferences { get; set; } = new();
+
+    public void DismissUnassignedSeries(Guid seriesId)
+    {
+        if (seriesId == Guid.Empty)
+        {
+            return;
+        }
+
+        DismissedUnassignedSeriesIds ??= new List<Guid>();
+        if (!DismissedUnassignedSeriesIds.Contains(seriesId))
+        {
+            DismissedUnassignedSeriesIds.Add(seriesId);
+        }
+    }
+
+    public void RestoreUnassignedSeries(Guid seriesId)
+    {
+        if (seriesId == Guid.Empty || DismissedUnassignedSeriesIds is null)
+        {
+            return;
+        }
+
+        DismissedUnassignedSeriesIds.RemoveAll(id => id == seriesId);
+    }
+
+    public void ClearDismissedUnassignedSeries()
+    {
+        DismissedUnassignedSeriesIds ??= new List<Guid>();
+        DismissedUnassignedSeriesIds.Clear();
+    }
+
+    public void NormalizeDismissedUnassigned()
+    {
+        DismissedUnassignedSeriesIds ??= new List<Guid>();
+        DismissedUnassignedSeriesIds = DismissedUnassignedSeriesIds
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
+    }
 }
 
 /// <summary>

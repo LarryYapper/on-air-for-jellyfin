@@ -7,7 +7,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>OnAir</AssemblyName>
     <RootNamespace>OnAir.Desktop</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationIcon>Assets\onair.ico</ApplicationIcon>
     <Product>On Air for Jellyfin</Product>
     <Description>Standalone Windows Watch Planner &amp; Player for Jellyfin</Description>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -15,6 +17,13 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\onair.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 
   <!-- Bundle the prebuilt standalone web UI next to OnAir.exe -->

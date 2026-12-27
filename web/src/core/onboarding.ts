@@ -445,6 +445,20 @@ export function buildApplySelections(drafts: Map<string, WizardShowDraft>): Onbo
   return result;
 }
 
+/**
+ * Collects series IDs that the user explicitly skipped OR left as unassigned Library shows
+ * in the Setup Wizard so skipping in the wizard matches dismissing from the Unassigned rail.
+ */
+export function buildSkippedSeriesIds(drafts: Map<string, WizardShowDraft>): string[] {
+  const skipped: string[] = [];
+  for (const d of drafts.values()) {
+    if (d.action === 'skip' || (d.action === 'library' && d.weekdays.length === 0)) {
+      skipped.push(d.seriesId);
+    }
+  }
+  return skipped;
+}
+
 export function shiftWeekday(weekday: IsoWeekday, offsetDays: number): IsoWeekday {
   const shifted = ((((weekday - 1) + offsetDays) % 7) + 7) % 7;
   return (shifted + 1) as IsoWeekday;

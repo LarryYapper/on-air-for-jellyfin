@@ -2,6 +2,7 @@ import { buildJellyfinAuthHeader } from './connection';
 import type { StandaloneSession } from './types';
 
 export const TICKS_PER_SECOND = 10_000_000;
+export const PLAYBACK_PREFETCH_TTL_MS = 20_000;
 
 export interface MediaTrackInfo {
   index: number;
@@ -87,6 +88,61 @@ interface RawJellyfinItem {
 
 const BROWSER_DIRECT_CONTAINERS = new Set(['mp4', 'm4v', 'webm', 'mov']);
 
+interface PrefetchedPlanEntry {
+  promise: Promise<ResolvedPlaybackPlan>;
+  fetchedAt: number;
+}
+
+const prefetchedPlans = new Map<string, PrefetchedPlanEntry>();
+
+function buildPrefetchKey(
+  session: StandaloneSession,
+  itemId: string,
+  startPositionTicks?: number,
+): string {
+  return `${session.activeUrl}|${session.userId}|${itemId}|${startPositionTicks ?? 'auto'}`;
+}
+
+export function clearPrefetchedPlaybackPlans(): void {
+  prefetchedPlans.clear();
+}
+
+/**
+ * Warms Jellyfin's PlaybackInfo + item metadata while the user reads the ItemDetailModal
+ * so clicking "Watch Now" starts streaming immediately without waiting on API round-trips.
+ */
+export function prefetchPlaybackPlan(
+  session: StandaloneSession,
+  itemId: string,
+  options?: { startPositionTicks?: number },
+): void {
+  const key = buildPrefetchKey(session, itemId, options?.startPositionTicks);
+  const existing = prefetchedPlans.get(key);
+  if (existing && Date.now() - existing.fetchedAt < PLAYBACK_PREFETCH_TTL_MS) {
+    return;
+  }
+
+  const promise = fetchPlaybackPlanDirect(session, itemId, {
+    startPositionTicks: options?.startPositionTicks,
+  }).catch((err) => {
+    if (prefetchedPlans.get(key)?.promise === promise) {
+      prefetchedPlans.delete(key);
+    }
+    throw err;
+  });
+
+  // Prevent unhandled rejection warnings when prefetch fails silently in background.
+  promise.catch(() => {});
+
+  prefetchedPlans.set(key, { promise, fetchedAt: Date.now() });
+
+  // Keep map bounded.
+  if (prefetchedPlans.size > 10) {
+    const oldestKey = prefetchedPlans.keys().next().value;
+    if (oldestKey !== undefined) prefetchedPlans.delete(oldestKey);
+  }
+}
+
 export function buildDesktopDeviceProfile(): Record<string, unknown> {
   return {
     Name: 'On Air Desktop WebView2',
@@ -142,6 +198,33 @@ export function formatTimeClock(seconds: number): string {
 }
 
 export async function requestPlaybackPlan(
+  session: StandaloneSession,
+  itemId: string,
+  options?: {
+    startPositionTicks?: number;
+    audioStreamIndex?: number | null;
+    subtitleStreamIndex?: number | null;
+    forceTranscode?: boolean;
+  },
+): Promise<ResolvedPlaybackPlan> {
+  const isDefaultNegotiation =
+    options?.audioStreamIndex === undefined &&
+    options?.subtitleStreamIndex === undefined &&
+    !options?.forceTranscode;
+
+  if (isDefaultNegotiation) {
+    const key = buildPrefetchKey(session, itemId, options?.startPositionTicks);
+    const cached = prefetchedPlans.get(key);
+    if (cached && Date.now() - cached.fetchedAt < PLAYBACK_PREFETCH_TTL_MS) {
+      prefetchedPlans.delete(key);
+      return cached.promise;
+    }
+  }
+
+  return fetchPlaybackPlanDirect(session, itemId, options);
+}
+
+async function fetchPlaybackPlanDirect(
   session: StandaloneSession,
   itemId: string,
   options?: {

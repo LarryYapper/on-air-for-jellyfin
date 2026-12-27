@@ -11,13 +11,22 @@ public sealed class MainForm : Form
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
 
+    private static readonly JsonSerializerOptions BridgeJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     private readonly AppStateStore _stateStore = new();
     private readonly ExternalPlayerService _externalPlayers = new();
+    private readonly UpdateService _updateService = new();
+    private readonly FullscreenStateHelper _fullscreen = new();
     private readonly WebView2 _webView = new();
+    private readonly CancellationTokenSource _shutdownCts = new();
     private LocalStaticServer? _staticServer;
+    private Icon? _appIcon;
 
     public MainForm()
     {
@@ -26,6 +35,7 @@ public sealed class MainForm : Form
         ForeColor = Color.FromArgb(244, 240, 230);
         MinimumSize = new Size(920, 620);
         StartPosition = FormStartPosition.CenterScreen;
+        ApplyWindowIcon();
 
         var savedBounds = _stateStore.LoadWindowBounds();
         if (savedBounds is not null && savedBounds.Width >= 920 && savedBounds.Height >= 620)
@@ -50,7 +60,36 @@ public sealed class MainForm : Form
 
         HandleCreated += (_, _) => EnableDarkTitleBar();
         Load += async (_, _) => await InitializeAsync();
-        FormClosing += (_, _) => PersistWindowBounds();
+        FormClosing += (_, _) =>
+        {
+            _shutdownCts.Cancel();
+            PersistWindowBounds();
+        };
+    }
+
+    private void ApplyWindowIcon()
+    {
+        try
+        {
+            var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (exeIcon is not null)
+            {
+                _appIcon = exeIcon;
+                Icon = exeIcon;
+                return;
+            }
+
+            var fallbackPath = Path.Combine(AppContext.BaseDirectory, "Assets", "onair.ico");
+            if (File.Exists(fallbackPath))
+            {
+                _appIcon = new Icon(fallbackPath);
+                Icon = _appIcon;
+            }
+        }
+        catch
+        {
+            // Non-fatal fallback to default form icon.
+        }
     }
 
     private void EnableDarkTitleBar()
@@ -98,6 +137,7 @@ public sealed class MainForm : Form
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreDevToolsEnabled = true;
 
+            core.ContainsFullScreenElementChanged += OnContainsFullScreenElementChanged;
             core.WebMessageReceived += OnWebMessageReceived;
             core.Navigate(new Uri(_staticServer.BaseUri, "standalone.html").ToString());
         }
@@ -110,6 +150,66 @@ public sealed class MainForm : Form
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
+    }
+
+    private void OnContainsFullScreenElementChanged(object? sender, object e)
+    {
+        if (IsDisposed || _webView.CoreWebView2 is null)
+        {
+            return;
+        }
+
+        var wantsFullscreen = _webView.CoreWebView2.ContainsFullScreenElement;
+        var actual = ApplyFullscreen(wantsFullscreen);
+        PostEvent("fullscreenChanged", new { fullscreen = actual });
+    }
+
+    private bool ApplyFullscreen(bool enter)
+    {
+        if (enter)
+        {
+            // Capture the active monitor bounds BEFORE mutating WindowState or FormBorderStyle.
+            var screenBounds = Screen.FromControl(this).Bounds;
+            var saved = _fullscreen.TryEnter(FormBorderStyle, WindowState, Bounds, RestoreBounds);
+            if (saved is not null)
+            {
+                SuspendLayout();
+                try
+                {
+                    WindowState = FormWindowState.Normal;
+                    FormBorderStyle = FormBorderStyle.None;
+                    Bounds = screenBounds;
+                }
+                finally
+                {
+                    ResumeLayout(performLayout: true);
+                }
+            }
+        }
+        else
+        {
+            var restore = _fullscreen.TryExit();
+            if (restore is not null)
+            {
+                SuspendLayout();
+                try
+                {
+                    FormBorderStyle = restore.BorderStyle;
+                    WindowState = FormWindowState.Normal;
+                    Bounds = restore.Bounds;
+                    if (restore.WindowState == FormWindowState.Maximized)
+                    {
+                        WindowState = FormWindowState.Maximized;
+                    }
+                }
+                finally
+                {
+                    ResumeLayout(performLayout: true);
+                }
+            }
+        }
+
+        return _fullscreen.IsFullscreen;
     }
 
     private static string? ResolveWebRootDirectory()
@@ -145,6 +245,12 @@ public sealed class MainForm : Form
         var action = root["action"]?.GetValue<string>() ?? string.Empty;
         var payload = root["payload"];
 
+        if (string.Equals(action, "downloadAndInstallUpdate", StringComparison.Ordinal))
+        {
+            _ = HandleDownloadAndInstallUpdateAsync(requestId, payload);
+            return;
+        }
+
         try
         {
             object? result = action switch
@@ -154,6 +260,9 @@ public sealed class MainForm : Form
                 "detectExternalPlayers" => _externalPlayers.DetectInstalledPlayers(),
                 "browseForPlayerExecutable" => BrowseForExecutable(),
                 "launchExternalPlayer" => LaunchExternalAction(payload),
+                "setFullscreen" => SetFullscreenAction(payload),
+                "getAppVersion" => new AppVersionDto(UpdateService.GetCurrentAppVersion()),
+                "openExternalUrl" => OpenExternalUrlAction(payload),
                 _ => throw new NotSupportedException($"Unknown bridge action: {action}")
             };
 
@@ -162,6 +271,85 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             PostResponse(requestId, ok: false, error: ex.Message);
+        }
+    }
+
+    private object SetFullscreenAction(JsonNode? payload)
+    {
+        var requested = payload switch
+        {
+            JsonValue val when val.TryGetValue<bool>(out var b) => b,
+            JsonObject obj when obj["fullscreen"] is JsonValue fv && fv.TryGetValue<bool>(out var fb) => fb,
+            _ => !_fullscreen.IsFullscreen,
+        };
+
+        var actual = ApplyFullscreen(requested);
+        return new { fullscreen = actual };
+    }
+
+    private object OpenExternalUrlAction(JsonNode? payload)
+    {
+        var url = payload switch
+        {
+            JsonValue val when val.TryGetValue<string>(out var s) => s,
+            JsonObject obj => obj["url"]?.GetValue<string>(),
+            _ => null,
+        };
+
+        _updateService.OpenExternalUrl(url);
+        return true;
+    }
+
+    private async Task HandleDownloadAndInstallUpdateAsync(string requestId, JsonNode? payload)
+    {
+        try
+        {
+            if (payload is null)
+            {
+                PostResponseOnUiThread(requestId, ok: true, result: new UpdateDownloadResultDto(false, "Missing update payload."));
+                return;
+            }
+
+            var req = payload.Deserialize<UpdateDownloadRequestDto>(BridgeJsonOptions);
+            if (req is null)
+            {
+                PostResponseOnUiThread(requestId, ok: true, result: new UpdateDownloadResultDto(false, "Invalid update payload."));
+                return;
+            }
+
+            var outcome = await _updateService.DownloadAndInstallAsync(
+                req,
+                progress => PostEvent("updateDownloadProgress", progress),
+                _shutdownCts.Token).ConfigureAwait(false);
+
+            PostResponseOnUiThread(requestId, ok: true, result: outcome.Result);
+
+            if (outcome.ShouldCloseApp && outcome.Result.Started)
+            {
+                // Brief grace period so WebView2 delivers the bridge response before the window closes.
+                await Task.Delay(350).ConfigureAwait(false);
+                if (!IsDisposed)
+                {
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (!IsDisposed)
+                            {
+                                Close();
+                            }
+                        });
+                    }
+                    catch
+                    {
+                        // Window already closing.
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            PostResponseOnUiThread(requestId, ok: false, error: ex.Message);
         }
     }
 
@@ -190,7 +378,7 @@ public sealed class MainForm : Form
             return new ExternalLaunchResultDto(false, "Missing launch payload.");
         }
 
-        var dto = payload.Deserialize<ExternalLaunchRequestDto>();
+        var dto = payload.Deserialize<ExternalLaunchRequestDto>(BridgeJsonOptions);
         if (dto is null)
         {
             return new ExternalLaunchResultDto(false, "Invalid launch payload.");
@@ -201,12 +389,17 @@ public sealed class MainForm : Form
 
     private void OnExternalPlaybackStopped(ExternalPlaybackStoppedDto evt)
     {
-        if (IsDisposed || _webView.CoreWebView2 is null)
+        PostEvent("externalPlaybackStopped", evt);
+    }
+
+    private void PostEvent(string eventName, object payload)
+    {
+        if (IsDisposed || !IsHandleCreated)
         {
             return;
         }
 
-        BeginInvoke(() =>
+        void Send()
         {
             if (IsDisposed || _webView.CoreWebView2 is null)
             {
@@ -216,11 +409,51 @@ public sealed class MainForm : Form
             var message = JsonSerializer.Serialize(new
             {
                 type = "event",
-                @event = "externalPlaybackStopped",
-                payload = evt,
+                @event = eventName,
+                payload,
             });
             _webView.CoreWebView2.PostWebMessageAsJson(message);
-        });
+        }
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke(Send);
+            }
+            catch
+            {
+                // Ignore shutdown races.
+            }
+        }
+        else
+        {
+            Send();
+        }
+    }
+
+    private void PostResponseOnUiThread(string requestId, bool ok, object? result = null, string? error = null)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke(() => PostResponse(requestId, ok, result, error));
+            }
+            catch
+            {
+                // Ignore shutdown races.
+            }
+        }
+        else
+        {
+            PostResponse(requestId, ok, result, error);
+        }
     }
 
     private void PostResponse(string requestId, bool ok, object? result = null, string? error = null)
@@ -243,22 +476,21 @@ public sealed class MainForm : Form
 
     private void PersistWindowBounds()
     {
-        var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        _stateStore.SaveWindowBounds(new WindowBoundsState(
-            bounds.X,
-            bounds.Y,
-            bounds.Width,
-            bounds.Height,
-            WindowState == FormWindowState.Maximized));
+        var persistable = _fullscreen.GetPersistableBounds(WindowState, Bounds, RestoreBounds);
+        _stateStore.SaveWindowBounds(persistable);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _shutdownCts.Cancel();
+            _shutdownCts.Dispose();
             _externalPlayers.PlaybackStopped -= OnExternalPlaybackStopped;
+            _updateService.Dispose();
             _staticServer?.Dispose();
             _webView.Dispose();
+            _appIcon?.Dispose();
         }
 
         base.Dispose(disposing);

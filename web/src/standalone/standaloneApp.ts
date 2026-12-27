@@ -5,6 +5,11 @@ import {
   onAirApi,
   registerStandaloneItemHandlers,
 } from '../api/client';
+import {
+  preloadDayPlanArtwork,
+  preloadMoviesPlanArtwork,
+  preloadWeekPlanArtwork,
+} from '../core/imagePreloader';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
 import type { DayPlanItem, DayPlanResponse } from '../core/types';
 import { dayPartIcon, el, ICONS } from '../ui/dom';
@@ -21,6 +26,7 @@ import { DesktopSettingsModal } from './desktopSettingsModal';
 import { ItemDetailModal } from './itemDetailModal';
 import { renderLoginView } from './loginView';
 import {
+  clearPrefetchedPlaybackPlans,
   formatTimeClock,
   reportPlaybackStart,
   reportPlaybackStopped,
@@ -30,24 +36,39 @@ import {
 } from './playback';
 import { IntegratedPlayerModal } from './playerModal';
 import {
+  createServerProfileId,
   defaultPlayerPreferences,
+  defaultSubtitleStyle,
+  findServerProfile,
   loadPersistedState,
+  removeServerProfile,
   savePersistedState,
+  upsertServerProfile,
 } from './storage';
 import type {
   DesktopPlayerPreferences,
   ExternalPlaybackStoppedEvent,
+  SavedServerProfile,
+  ServerProfileRole,
   StandaloneSession,
+  SubtitleStylePreferences,
 } from './types';
+import { checkForAppUpdate, type UpdateCheckResult } from './updater';
 
 class OnAirStandaloneApp {
   private readonly root: HTMLElement;
   private session: StandaloneSession | null = null;
+  private servers: SavedServerProfile[] = [];
+  private activeServerId: string | null = null;
   private playerPrefs: DesktopPlayerPreferences = defaultPlayerPreferences();
+  private subtitleStyle: SubtitleStylePreferences = defaultSubtitleStyle();
   private deviceId = '';
   private latestDayPlan: DayPlanResponse | null = null;
+  private latestUpdateInfo: UpdateCheckResult | null = null;
+  private updateCheckScheduled = false;
   private stopLoginPolling: (() => void) | null = null;
   private unsubscribeExternalStop: (() => void) | null = null;
+  private cleanupWorkspaceListeners: (() => void) | null = null;
   private pendingExternalPlans = new Map<string, Awaited<ReturnType<typeof requestPlaybackPlan>>>();
 
   private readonly playerModal: IntegratedPlayerModal;
@@ -68,6 +89,10 @@ class OnAirStandaloneApp {
       onPlaybackEndedOrClosed: () => {
         void this.refreshDayPlan(true);
       },
+      onSubtitleStyleChanged: (style) => {
+        this.subtitleStyle = style;
+        void this.persist();
+      },
     });
 
     this.detailModal = new ItemDetailModal({
@@ -83,10 +108,14 @@ class OnAirStandaloneApp {
       onSavePlayerPrefs: async (prefs) => {
         this.playerPrefs = prefs;
         await this.persist();
+        const extLabel =
+          prefs.externalPreset === 'jmp' || prefs.externalPreset === 'jellyfin-media-player'
+            ? 'Jellyfin Media Player'
+            : prefs.externalPreset.toUpperCase();
         this.showToast(
           prefs.mode === 'integrated'
             ? 'Playback set to Built-in Seamless Player'
-            : `Playback set to external player (${prefs.externalPreset.toUpperCase()})`,
+            : `Playback set to ${extLabel}`,
         );
       },
       onUpdateServerUrls: async (localUrl, tailscaleUrl, activeUrl, kind) => {
@@ -98,10 +127,21 @@ class OnAirStandaloneApp {
           activeUrl,
           connectionKind: kind,
         };
+        this.syncActiveProfileSession(this.session);
         installWindowApiClient(this.session);
+        clearPrefetchedPlaybackPlans();
         await this.persist();
         this.renderWorkspace();
         await this.refreshDayPlan(true);
+      },
+      onSwitchServerProfile: async (profileId) => {
+        await this.switchToServerProfile(profileId);
+      },
+      onAddServerProfile: () => {
+        this.showLogin({ allowCancel: Boolean(this.session), initialRole: 'remote' });
+      },
+      onRemoveServerProfile: async (profileId) => {
+        await this.removeSavedServer(profileId);
       },
       onSignOut: () => {
         void this.signOut();
@@ -111,6 +151,7 @@ class OnAirStandaloneApp {
     this.setupWizard = new SetupWizardModalController({
       onCompleted: (freshDayPlan) => {
         this.latestDayPlan = freshDayPlan;
+        preloadDayPlanArtwork(freshDayPlan);
         this.renderWorkspace();
       },
     });
@@ -128,6 +169,7 @@ class OnAirStandaloneApp {
       onResetPlan: async () => {
         const fresh = await onAirApi.resetPlan();
         this.latestDayPlan = fresh;
+        preloadDayPlanArtwork(fresh);
         this.renderWorkspace();
         window.setTimeout(() => {
           void this.setupWizard.open(undefined, fresh);
@@ -157,12 +199,20 @@ class OnAirStandaloneApp {
       onDismissSetup: () => {
         void onAirApi.dismissOnboarding().then(() => this.refreshDayPlan(true));
       },
+      onOpenWaiting: () => {
+        void this.plannerModal.open('waiting');
+      },
+      onWaitingShowRestored: async () => {
+        await this.refreshDayPlan(true);
+        this.showToast('Show restored to your weekly schedule.');
+      },
     });
   }
 
   public async start(): Promise<void> {
     const bridge = initDesktopHostBridge();
     if (bridge?.onExternalPlaybackStopped) {
+      this.unsubscribeExternalStop?.();
       this.unsubscribeExternalStop = bridge.onExternalPlaybackStopped((evt) => {
         void this.handleExternalPlaybackStopped(evt);
       });
@@ -170,53 +220,86 @@ class OnAirStandaloneApp {
 
     registerStandaloneItemHandlers({
       onOpen: (itemId, item) => this.handleOpenItem(itemId, item),
-      onPlay: (itemId, item) => void this.startPlayback(itemId, {
-        startPositionTicks: item && !item.isCompleted ? (item.playbackPositionTicks ?? undefined) : undefined,
-      }),
+      onPlay: (itemId, item) =>
+        void this.startPlayback(itemId, {
+          startPositionTicks:
+            item && !item.isCompleted ? (item.playbackPositionTicks ?? undefined) : undefined,
+        }),
     });
 
     const state = await loadPersistedState();
     this.deviceId = state.deviceId;
     this.playerPrefs = state.playerPrefs;
+    this.subtitleStyle = state.subtitleStyle;
+    this.servers = state.servers;
+    this.activeServerId = state.activeServerId;
+    this.playerModal.setSubtitleStyle(this.subtitleStyle);
 
-    // Optional preview mode via ?preview=mock so standalone desktop UI can be visually tested offline.
+    // Optional preview modes via ?preview=mock or ?preview=login for offline UI inspection.
     const params = new URLSearchParams(window.location.search);
+    if (params.get('preview') === 'login') {
+      this.showLogin({ allowCancel: false });
+      return;
+    }
     if (params.get('preview') === 'mock') {
       await this.bootMockPreview();
       return;
     }
 
     if (!state.session) {
-      this.showLogin();
+      this.showLogin({ allowCancel: false });
       return;
     }
 
-    this.renderConnecting(state.session);
+    await this.connectAndEnter(state.session);
+  }
+
+  private async connectAndEnter(targetSession: StandaloneSession): Promise<void> {
+    this.renderConnecting(targetSession);
     try {
       const resolved = await resolveBestServerUrl(
-        state.session.localUrl || state.session.activeUrl,
-        state.session.tailscaleUrl,
+        targetSession.localUrl || (targetSession.connectionKind === 'local' ? targetSession.activeUrl : ''),
+        targetSession.tailscaleUrl || (targetSession.connectionKind === 'tailscale' ? targetSession.activeUrl : ''),
       );
       this.session = {
-        ...state.session,
+        ...targetSession,
         activeUrl: resolved.activeUrl,
         connectionKind: resolved.kind,
-        serverId: resolved.info.id || state.session.serverId,
-        serverName: resolved.info.serverName || state.session.serverName,
+        serverId: resolved.info.id || targetSession.serverId,
+        serverName: resolved.info.serverName || targetSession.serverName,
       };
+      this.syncActiveProfileSession(this.session);
       installWindowApiClient(this.session);
+      clearPrefetchedPlaybackPlans();
       await this.persist();
       await this.enterWorkspace();
     } catch (err) {
-      this.session = state.session;
+      this.session = targetSession;
       this.renderOfflineFallback(err instanceof Error ? err.message : 'Unable to reach Jellyfin server.');
     }
+  }
+
+  private syncActiveProfileSession(session: StandaloneSession): void {
+    const active = findServerProfile(this.servers, this.activeServerId);
+    if (active) {
+      this.servers = upsertServerProfile(this.servers, { ...active, session });
+      return;
+    }
+    const role: ServerProfileRole = session.localUrl ? 'home' : 'remote';
+    const created: SavedServerProfile = {
+      id: createServerProfileId(session, role),
+      label: session.serverName || (role === 'home' ? 'Home Server' : 'Remote Server'),
+      role,
+      session,
+    };
+    this.servers = upsertServerProfile(this.servers, created);
+    this.activeServerId = created.id;
   }
 
   private async bootMockPreview(): Promise<void> {
     const { installMockJellyfinEnvironment } = await import('../preview/mockServer');
     installMockJellyfinEnvironment();
-    this.session = {
+    const homeSession: StandaloneSession = {
       localUrl: 'http://192.168.1.50:8096',
       tailscaleUrl: 'http://100.84.12.9:8096',
       activeUrl: 'http://192.168.1.50:8096',
@@ -228,59 +311,167 @@ class OnAirStandaloneApp {
       accessToken: 'mock-token',
       deviceId: this.deviceId,
     };
+    const remoteSession: StandaloneSession = {
+      localUrl: '',
+      tailscaleUrl: 'https://jellyfin.example.net',
+      activeUrl: 'https://jellyfin.example.net',
+      connectionKind: 'tailscale',
+      serverId: 'mock-server-2',
+      serverName: 'Remote Cloud Jellyfin',
+      userId: 'mock-user-2',
+      username: 'Filip',
+      accessToken: 'mock-token-2',
+      deviceId: this.deviceId,
+    };
+    this.servers = [
+      { id: 'home-mock', label: 'Home Server', role: 'home', session: homeSession },
+      { id: 'remote-mock', label: 'Remote Server', role: 'remote', session: remoteSession },
+    ];
+    this.activeServerId = 'home-mock';
+    this.session = homeSession;
     await this.enterWorkspace();
   }
 
   private async persist(): Promise<void> {
     await savePersistedState({
       session: this.session,
+      activeServerId: this.activeServerId,
+      servers: this.servers,
       playerPrefs: this.playerPrefs,
+      subtitleStyle: this.subtitleStyle,
       deviceId: this.deviceId,
     });
   }
 
-  private showLogin(): void {
+  private showLogin(opts?: { allowCancel?: boolean; initialRole?: ServerProfileRole }): void {
+    this.cleanupWorkspaceListeners?.();
+    this.cleanupWorkspaceListeners = null;
     this.stopLoginPolling?.();
-    document.title = 'Sign In | On Air';
+    document.title = opts?.allowCancel ? 'Add Server | On Air' : 'Sign In | On Air';
+
     this.stopLoginPolling = renderLoginView(this.root, {
       deviceId: this.deviceId,
-      initialLocalUrl: this.session?.localUrl ?? '',
-      initialTailscaleUrl: this.session?.tailscaleUrl ?? '',
-      onAuthenticated: (session) => {
+      initialLocalUrl: opts?.allowCancel ? '' : (this.session?.localUrl ?? ''),
+      initialTailscaleUrl: opts?.allowCancel ? '' : (this.session?.tailscaleUrl ?? ''),
+      initialRole: opts?.initialRole ?? 'home',
+      savedServers: this.servers,
+      allowCancel: Boolean(opts?.allowCancel && this.session),
+      onCancel: () => {
+        if (this.session) {
+          this.renderWorkspace();
+        }
+      },
+      onSelectSavedServer: (profileId) => {
+        void this.switchToServerProfile(profileId);
+      },
+      onAuthenticated: ({ session, role, label }) => {
         this.stopLoginPolling?.();
         this.stopLoginPolling = null;
+
+        const profile: SavedServerProfile = {
+          id: createServerProfileId(session, role),
+          label,
+          role,
+          session,
+        };
+        this.servers = upsertServerProfile(this.servers, profile);
+        const saved =
+          this.servers.find(
+            (s) =>
+              s.id === profile.id ||
+              (s.role === role &&
+                s.session.serverId === session.serverId &&
+                s.session.userId === session.userId),
+          ) ?? profile;
+        this.activeServerId = saved.id;
         this.session = session;
+        this.latestDayPlan = null;
         installWindowApiClient(session);
+        onAirApi.invalidateCaches();
+        clearPrefetchedPlaybackPlans();
         void this.persist().then(() => this.enterWorkspace());
       },
     });
   }
 
+  private async switchToServerProfile(profileId: string): Promise<void> {
+    const profile = findServerProfile(this.servers, profileId);
+    if (!profile) return;
+    this.activeServerId = profile.id;
+    this.latestDayPlan = null;
+    onAirApi.invalidateCaches();
+    clearPrefetchedPlaybackPlans();
+    await this.connectAndEnter(profile.session);
+    this.showToast(`Switched to ${profile.label}`);
+  }
+
+  private async removeSavedServer(profileId: string): Promise<void> {
+    const wasActive = this.activeServerId === profileId;
+    this.servers = removeServerProfile(this.servers, profileId);
+    if (this.servers.length === 0) {
+      await this.signOut();
+      return;
+    }
+    if (wasActive) {
+      const next = this.servers[0];
+      await this.switchToServerProfile(next.id);
+      return;
+    }
+    await this.persist();
+    this.renderWorkspace();
+    this.showToast('Server profile removed.');
+  }
+
   private renderConnecting(session: StandaloneSession): void {
+    this.cleanupWorkspaceListeners?.();
+    this.cleanupWorkspaceListeners = null;
     this.root.replaceChildren();
     const box = el('main', 'onair-standalone-status-screen');
     const brand = el('div', 'onair-login-title');
     brand.append(el('span', 'onair-lamp'), el('span', 'onair-home-title-text', 'On Air'));
     box.append(
       brand,
-      el('p', 'onair-login-sub', `Connecting to ${session.serverName || 'Jellyfin'} (checking Local LAN → Tailscale)…`),
+      el(
+        'p',
+        'onair-login-sub',
+        `Connecting to ${session.serverName || 'Jellyfin'} (checking Home LAN → Remote)…`,
+      ),
     );
     this.root.appendChild(box);
   }
 
   private renderOfflineFallback(reason: string): void {
+    this.cleanupWorkspaceListeners?.();
+    this.cleanupWorkspaceListeners = null;
     this.root.replaceChildren();
     const box = el('main', 'onair-standalone-status-screen');
     const brand = el('div', 'onair-login-title');
     brand.append(el('span', 'onair-lamp'), el('span', 'onair-home-title-text', 'On Air'));
     const actions = el('div', 'onair-desk-inline-actions');
+
     const retryBtn = el('button', 'onair-btn-primary', 'Retry Connection');
     retryBtn.type = 'button';
-    retryBtn.addEventListener('click', () => void this.start());
+    retryBtn.addEventListener('click', () => {
+      if (this.session) {
+        void this.connectAndEnter(this.session);
+      } else {
+        void this.start();
+      }
+    });
+
+    const otherServer = this.servers.find((s) => s.id !== this.activeServerId);
+    if (otherServer) {
+      const switchBtn = el('button', 'onair-btn-quiet', `Switch to ${otherServer.label}`);
+      switchBtn.type = 'button';
+      switchBtn.addEventListener('click', () => void this.switchToServerProfile(otherServer.id));
+      actions.appendChild(switchBtn);
+    }
+
     const signInBtn = el('button', 'onair-btn-quiet', 'Change Server / Sign In');
     signInBtn.type = 'button';
-    signInBtn.addEventListener('click', () => this.showLogin());
+    signInBtn.addEventListener('click', () => this.showLogin({ allowCancel: false }));
     actions.append(retryBtn, signInBtn);
+
     box.append(brand, el('p', 'onair-login-sub', reason), actions);
     this.root.appendChild(box);
   }
@@ -289,10 +480,36 @@ class OnAirStandaloneApp {
     document.title = 'On Air — Watch Planner';
     this.renderWorkspace();
     await this.refreshDayPlan(true);
+
+    // Background prefetch WeekPlan & MoviesPlan + preload all artwork into browser cache so tab/modal switches are instant.
     window.setTimeout(() => {
-      void onAirApi.getWeekPlan().catch(() => {});
-      void onAirApi.getMoviesPlan().catch(() => {});
-    }, 350);
+      void onAirApi
+        .getWeekPlan()
+        .then((weekPlan) => preloadWeekPlanArtwork(weekPlan))
+        .catch(() => {});
+      void onAirApi
+        .getMoviesPlan()
+        .then((moviesPlan) => preloadMoviesPlanArtwork(moviesPlan))
+        .catch(() => {});
+    }, 300);
+
+    // Silent background check for newer GitHub Releases once per session.
+    const isMock = new URLSearchParams(window.location.search).get('preview') === 'mock';
+    if (!this.updateCheckScheduled && !isMock) {
+      this.updateCheckScheduled = true;
+      window.setTimeout(() => {
+        void checkForAppUpdate()
+          .then((info) => {
+            this.latestUpdateInfo = info;
+            if (info.hasUpdate && this.session) {
+              this.renderWorkspace();
+            }
+          })
+          .catch(() => {
+            // Silent when offline or rate-limited.
+          });
+      }, 1400);
+    }
   }
 
   private async refreshDayPlan(force = false): Promise<void> {
@@ -303,21 +520,42 @@ class OnAirStandaloneApp {
     try {
       const plan = await onAirApi.getDayPlan();
       this.latestDayPlan = plan;
+      preloadDayPlanArtwork(plan);
       this.renderWorkspace();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load watch plan.';
       if (msg.includes('HTTP 401')) {
         this.showToast('Session expired — please sign in again.');
-        this.showLogin();
+        this.showLogin({ allowCancel: false });
         return;
       }
       this.showToast(msg);
     }
   }
 
+  private openSettings(focusSection?: 'playback' | 'servers' | 'updates'): void {
+    if (!this.session) return;
+    void this.settingsModal.open({
+      session: this.session,
+      servers: this.servers,
+      activeServerId: this.activeServerId,
+      currentPrefs: this.playerPrefs,
+      cachedUpdateInfo: this.latestUpdateInfo,
+      focusSection,
+    });
+  }
+
   private renderWorkspace(): void {
     if (!this.session) return;
+    this.cleanupWorkspaceListeners?.();
+    this.cleanupWorkspaceListeners = null;
     this.root.replaceChildren();
+
+    const activeProfile = findServerProfile(this.servers, this.activeServerId);
+    const activeLabel =
+      activeProfile?.label ||
+      this.session.serverName ||
+      (this.session.connectionKind === 'local' ? 'Home Server' : 'Remote Server');
 
     const shell = el('div', 'onair-desktop-shell');
 
@@ -330,16 +568,127 @@ class OnAirStandaloneApp {
     lamp.setAttribute('aria-hidden', 'true');
     brandTitle.append(lamp, el('span', 'onair-home-title-text', 'On Air'));
 
-    const connPill = el(
-      'span',
-      `onair-conn-pill is-${this.session.connectionKind}`,
-      this.session.connectionKind === 'local' ? 'Local LAN' : 'Tailscale',
+    // Quick Server Switcher pill + popover menu
+    const switcherWrap = el('div', 'onair-server-switcher-wrap');
+    const switcherBtn = el('button', `onair-conn-pill is-${this.session.connectionKind}`);
+    switcherBtn.type = 'button';
+    switcherBtn.setAttribute('aria-expanded', 'false');
+    switcherBtn.title = `${activeLabel} · ${this.session.activeUrl} (Click to switch servers)`;
+    const routeTag = this.session.connectionKind === 'local' ? 'Local LAN' : 'Remote';
+    switcherBtn.append(
+      el('span', 'onair-conn-pill-name', activeLabel),
+      el('span', 'onair-conn-pill-route', routeTag),
+      el('span', 'onair-conn-pill-caret', '▾'),
     );
-    connPill.title = `${this.session.serverName} · ${this.session.activeUrl}`;
-    leftBrand.append(brandTitle, connPill);
+
+    const switcherMenu = el('div', 'onair-server-switcher-popover');
+    switcherMenu.hidden = true;
+    switcherMenu.setAttribute('role', 'region');
+    switcherMenu.setAttribute('aria-label', 'Switch Jellyfin server');
+
+    switcherMenu.appendChild(el('div', 'onair-switcher-heading', 'Servers'));
+
+    for (const srv of this.servers) {
+      const isCur = srv.id === this.activeServerId;
+      const item = el('button', `onair-switcher-item${isCur ? ' is-active' : ''}`);
+      item.type = 'button';
+      const dot = el('span', `onair-server-dot is-${srv.role}`);
+      dot.setAttribute('aria-hidden', 'true');
+
+      const info = el('span', 'onair-switcher-item-info');
+      info.append(
+        el('span', 'onair-switcher-item-label', srv.label),
+        el('span', 'onair-switcher-item-sub', `${srv.session.username} · ${srv.session.activeUrl}`),
+      );
+
+      item.append(dot, info);
+      if (isCur) {
+        item.appendChild(el('span', 'onair-switcher-check', '✓'));
+      }
+      item.addEventListener('click', () => {
+        closeSwitcher();
+        if (!isCur) {
+          void this.switchToServerProfile(srv.id);
+        }
+      });
+      switcherMenu.appendChild(item);
+    }
+
+    const divider = document.createElement('hr');
+    divider.className = 'onair-switcher-divider';
+    divider.setAttribute('aria-hidden', 'true');
+    switcherMenu.appendChild(divider);
+
+    const addBtn = el('button', 'onair-switcher-action', '+ Add Server (Home / Remote)');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => {
+      closeSwitcher();
+      this.showLogin({ allowCancel: true, initialRole: 'remote' });
+    });
+
+    const manageBtn = el('button', 'onair-switcher-action', 'Manage Server URLs…');
+    manageBtn.type = 'button';
+    manageBtn.addEventListener('click', () => {
+      closeSwitcher();
+      this.openSettings('servers');
+    });
+
+    switcherMenu.append(addBtn, manageBtn);
+    switcherWrap.append(switcherBtn, switcherMenu);
+
+    const closeSwitcher = () => {
+      switcherMenu.hidden = true;
+      switcherMenu.classList.remove('is-open');
+      switcherBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    switcherBtn.addEventListener('click', () => {
+      const willOpen = switcherMenu.hidden;
+      if (willOpen) {
+        switcherMenu.hidden = false;
+        switcherMenu.classList.add('is-open');
+        switcherBtn.setAttribute('aria-expanded', 'true');
+      } else {
+        closeSwitcher();
+      }
+    });
+
+    const onDocPointer = (e: PointerEvent) => {
+      if (switcherMenu.hidden) return;
+      const target = e.target as Node | null;
+      if (target && switcherWrap.contains(target)) return;
+      closeSwitcher();
+    };
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !switcherMenu.hidden) {
+        closeSwitcher();
+        switcherBtn.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onDocPointer);
+    document.addEventListener('keydown', onDocKey);
+    this.cleanupWorkspaceListeners = () => {
+      document.removeEventListener('pointerdown', onDocPointer);
+      document.removeEventListener('keydown', onDocKey);
+    };
+
+    leftBrand.append(brandTitle, switcherWrap);
 
     const nav = el('nav', 'onair-desktop-nav');
     nav.setAttribute('aria-label', 'Primary');
+
+    // Subtle Update available pill when a newer GitHub release is detected
+    if (this.latestUpdateInfo?.hasUpdate) {
+      const updatePill = el(
+        'button',
+        'onair-update-pill',
+        `Update v${this.latestUpdateInfo.latestVersion}`,
+      );
+      updatePill.type = 'button';
+      updatePill.title = `On Air v${this.latestUpdateInfo.latestVersion} is available — click to download & install`;
+      updatePill.addEventListener('click', () => this.openSettings('updates'));
+      nav.appendChild(updatePill);
+    }
 
     const plannerBtn = el('button', 'onair-desk-nav-btn');
     plannerBtn.type = 'button';
@@ -363,12 +712,8 @@ class OnAirStandaloneApp {
     const settingsBtn = el('button', 'onair-desk-nav-btn');
     settingsBtn.type = 'button';
     settingsBtn.append(ICONS.settings(), el('span', '', this.session.username));
-    settingsBtn.title = 'Player & Server Settings';
-    settingsBtn.addEventListener('click', () => {
-      if (this.session) {
-        void this.settingsModal.open(this.session, this.playerPrefs);
-      }
-    });
+    settingsBtn.title = 'Player, Servers & Updates';
+    settingsBtn.addEventListener('click', () => this.openSettings());
 
     nav.append(plannerBtn, moviesBtn, refreshBtn, settingsBtn);
     header.append(leftBrand, nav);
@@ -448,6 +793,12 @@ class OnAirStandaloneApp {
     const resumeSec = Math.floor((item.playbackPositionTicks ?? 0) / TICKS_PER_SECOND);
     const actions = el('div', 'onair-desktop-hero-actions');
 
+    const externalLabel =
+      this.playerPrefs.externalPreset === 'jmp' ||
+      this.playerPrefs.externalPreset === 'jellyfin-media-player'
+        ? 'Jellyfin Media Player'
+        : this.playerPrefs.externalPreset.toUpperCase();
+
     const watchBtn = el('button', 'onair-btn-primary onair-hero-play-btn');
     watchBtn.type = 'button';
     watchBtn.append(
@@ -458,7 +809,7 @@ class OnAirStandaloneApp {
         resumeSec > 10
           ? `Resume (${formatTimeClock(resumeSec)})`
           : this.playerPrefs.mode === 'external'
-            ? `Watch in ${this.playerPrefs.externalPreset.toUpperCase()}`
+            ? `Watch in ${externalLabel}`
             : 'Watch Now',
       ),
     );
@@ -504,13 +855,18 @@ class OnAirStandaloneApp {
 
     if (useExternal && window.__onAirDesktop) {
       if (!this.playerPrefs.externalExecutablePath) {
-        this.showToast('Pick your external player in Player & Server Settings first.');
-        void this.settingsModal.open(this.session, this.playerPrefs);
+        this.showToast('Pick your external player in Settings first.');
+        this.openSettings('playback');
         return;
       }
 
       try {
-        this.showToast(`Launching ${this.playerPrefs.externalPreset.toUpperCase()}…`);
+        const extLabel =
+          this.playerPrefs.externalPreset === 'jmp' ||
+          this.playerPrefs.externalPreset === 'jellyfin-media-player'
+            ? 'Jellyfin Media Player'
+            : this.playerPrefs.externalPreset.toUpperCase();
+        this.showToast(`Launching ${extLabel}…`);
         const plan = await requestPlaybackPlan(this.session, itemId, {
           startPositionTicks: opts?.startPositionTicks,
         });
@@ -544,6 +900,7 @@ class OnAirStandaloneApp {
 
     await this.playerModal.play(this.session, itemId, {
       startPositionTicks: opts?.startPositionTicks,
+      subtitleStyle: this.subtitleStyle,
     });
   }
 
@@ -567,13 +924,17 @@ class OnAirStandaloneApp {
   }
 
   private async signOut(): Promise<void> {
-    this.unsubscribeExternalStop?.();
+    if (this.activeServerId) {
+      this.servers = removeServerProfile(this.servers, this.activeServerId);
+    }
+    this.activeServerId = null;
     this.session = null;
     this.latestDayPlan = null;
     installWindowApiClient(null);
     onAirApi.invalidateCaches();
+    clearPrefetchedPlaybackPlans();
     await this.persist();
-    this.showLogin();
+    this.showLogin({ allowCancel: false });
   }
 
   private showToast(message: string): void {

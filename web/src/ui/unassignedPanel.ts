@@ -7,6 +7,27 @@ export interface UnassignedPanelCallbacks {
   onClose: () => void;
   onSelectTrackedShow: (seriesId: string) => void;
   onQuickAddWatchingShow: (show: UnassignedWatchingShow) => void;
+  onDismissUnassignedShow?: (seriesId: string, isTracked: boolean) => void;
+}
+
+function createDismissButton(title: string, onClick: () => void): HTMLButtonElement {
+  const btn = el('button', 'onair-unassigned-dismiss-btn');
+  btn.type = 'button';
+  btn.draggable = false;
+  btn.title = 'Skip — remove from Unassigned';
+  btn.setAttribute('aria-label', `Skip ${title} (remove from Unassigned)`);
+  btn.appendChild(ICONS.close(11));
+  btn.addEventListener('mousedown', (e) => e.stopPropagation());
+  btn.addEventListener('dragstart', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onClick();
+  });
+  return btn;
 }
 
 /**
@@ -65,6 +86,7 @@ export function renderUnassignedPanel(
       card.draggable = true;
       card.tabIndex = 0;
       card.setAttribute('role', 'button');
+      card.dataset.seriesId = show.seriesId;
       card.title = `Drag ${show.title} onto any grid cell, or click to inspect`;
 
       card.appendChild(
@@ -83,11 +105,18 @@ export function renderUnassignedPanel(
       dragHint.setAttribute('aria-hidden', 'true');
       card.appendChild(dragHint);
 
+      card.appendChild(
+        createDismissButton(show.title, () => {
+          callbacks.onDismissUnassignedShow?.(show.seriesId, true);
+        }),
+      );
+
       card.addEventListener('dragstart', (e) => {
         card.classList.add('is-dragging');
         serializeDragPayload(e.dataTransfer, {
           kind: 'duplicate',
           seriesId: show.seriesId,
+          sourceOrigin: 'unassigned',
         });
       });
       card.addEventListener('dragend', () => {
@@ -96,6 +125,7 @@ export function renderUnassignedPanel(
       });
       card.addEventListener('click', () => callbacks.onSelectTrackedShow(show.seriesId));
       card.addEventListener('keydown', (e) => {
+        if (e.target !== card) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           callbacks.onSelectTrackedShow(show.seriesId);
@@ -119,6 +149,7 @@ export function renderUnassignedPanel(
       card.draggable = true;
       card.tabIndex = 0;
       card.setAttribute('role', 'button');
+      card.dataset.seriesId = show.seriesId;
       card.title = `Drag ${show.title} onto any grid cell, or click to add`;
 
       card.appendChild(
@@ -144,12 +175,19 @@ export function renderUnassignedPanel(
       dragHint.setAttribute('aria-hidden', 'true');
       card.appendChild(dragHint);
 
+      card.appendChild(
+        createDismissButton(show.title, () => {
+          callbacks.onDismissUnassignedShow?.(show.seriesId, false);
+        }),
+      );
+
       card.addEventListener('dragstart', (e) => {
         card.classList.add('is-dragging');
         serializeDragPayload(e.dataTransfer, {
           kind: 'add-from-search',
           seriesId: show.seriesId,
           modeHint: 'library',
+          sourceOrigin: 'unassigned',
         });
       });
       card.addEventListener('dragend', () => {
@@ -158,6 +196,7 @@ export function renderUnassignedPanel(
       });
       card.addEventListener('click', () => callbacks.onQuickAddWatchingShow(show));
       card.addEventListener('keydown', (e) => {
+        if (e.target !== card) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           callbacks.onQuickAddWatchingShow(show);

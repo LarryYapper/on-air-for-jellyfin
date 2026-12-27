@@ -1,6 +1,11 @@
-import { openJellyfinItem, playJellyfinItem } from '../api/client';
+import { onAirApi, openJellyfinItem, playJellyfinItem } from '../api/client';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
-import type { DayPlanItem, DayPlanResponse, HomeSectionPosition } from '../core/types';
+import type {
+  DayPlanItem,
+  DayPlanResponse,
+  HomeSectionPosition,
+  WaitingShowView,
+} from '../core/types';
 import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 export interface HomeSectionCallbacks {
@@ -8,6 +13,8 @@ export interface HomeSectionCallbacks {
   onOpenMoviePicker: () => void;
   onOpenSetupWizard: () => void;
   onDismissSetup: () => void;
+  onOpenWaiting?: () => void;
+  onWaitingShowRestored?: (seriesId: string) => Promise<void> | void;
 }
 
 const SECTION_ID = 'onair-home-section';
@@ -19,6 +26,9 @@ export class HomeSectionController {
   private mountedPosition: HomeSectionPosition | null = null;
   private lastRenderedData: DayPlanResponse | null = null;
   private lastRenderedDay: 'today' | 'tomorrow' | null = null;
+  private readonly dismissedReadyIds = new Set<string>();
+  private readonly restoredReadyIds = new Set<string>();
+  private readonly restoringReadyIds = new Set<string>();
   private readonly callbacks: HomeSectionCallbacks;
 
   constructor(callbacks: HomeSectionCallbacks) {
@@ -36,10 +46,16 @@ export class HomeSectionController {
     }
 
     const needsSetup = Boolean(this.data.needsSetup);
+    const visibleReadyShows = this.getVisibleReadyWaitingShows(this.data);
     const bothEmpty =
       this.data.today.items.length === 0 && this.data.tomorrow.items.length === 0;
 
-    if (!needsSetup && bothEmpty && this.data.preferences.hideHomeWhenBothDaysEmpty) {
+    if (
+      !needsSetup &&
+      bothEmpty &&
+      visibleReadyShows.length === 0 &&
+      this.data.preferences.hideHomeWhenBothDaysEmpty
+    ) {
       this.unmount();
       return false;
     }
@@ -221,6 +237,11 @@ export class HomeSectionController {
     header.append(leftGroup, rightGroup);
     section.appendChild(header);
 
+    const visibleReadyShows = this.getVisibleReadyWaitingShows(data);
+    if (visibleReadyShows.length > 0) {
+      section.appendChild(this.renderReadyWaitingBanner(section, data, visibleReadyShows));
+    }
+
     if (isEmpty) {
       return;
     }
@@ -233,6 +254,174 @@ export class HomeSectionController {
       );
     });
     section.appendChild(scroller);
+  }
+
+  private getVisibleReadyWaitingShows(data: DayPlanResponse): WaitingShowView[] {
+    return (data.readyWaitingShows ?? []).filter(
+      (s) => !this.dismissedReadyIds.has(s.seriesId) && !this.restoredReadyIds.has(s.seriesId),
+    );
+  }
+
+  private renderReadyWaitingBanner(
+    section: HTMLElement,
+    data: DayPlanResponse,
+    readyShows: readonly WaitingShowView[],
+  ): HTMLElement {
+    const banner = el('div', 'onair-ready-banner');
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'New season available');
+
+    const handleRestore = async (show: WaitingShowView) => {
+      if (this.restoringReadyIds.has(show.seriesId)) return;
+      this.restoringReadyIds.add(show.seriesId);
+      this.renderContents(section, data);
+      try {
+        await onAirApi.setShowStatus(show.seriesId, 'active');
+        this.restoredReadyIds.add(show.seriesId);
+        this.restoringReadyIds.delete(show.seriesId);
+        this.renderContents(section, data);
+        await this.callbacks.onWaitingShowRestored?.(show.seriesId);
+      } catch (err) {
+        console.warn('[On Air] Failed to restore waiting show:', err);
+        this.restoringReadyIds.delete(show.seriesId);
+        this.renderContents(section, data);
+      }
+    };
+
+    const handleViewWaiting = () => {
+      if (this.callbacks.onOpenWaiting) {
+        this.callbacks.onOpenWaiting();
+      } else {
+        this.callbacks.onOpenTvPlanner();
+      }
+    };
+
+    const handleDismiss = () => {
+      for (const s of readyShows) {
+        this.dismissedReadyIds.add(s.seriesId);
+      }
+      this.renderContents(section, data);
+    };
+
+    if (readyShows.length === 1) {
+      const show = readyShows[0];
+      const epCode = show.newEpisodeCode ?? show.nextEpisodeCode ?? null;
+      const isRestoring = this.restoringReadyIds.has(show.seriesId);
+
+      const main = el('div', 'onair-ready-banner-single');
+
+      const poster = createPosterElement(
+        show.seriesId,
+        show.imageTag,
+        show.title,
+        'onair-ready-poster',
+        120,
+        'high',
+      );
+
+      const copy = el('div', 'onair-ready-copy');
+      const kicker = el('div', 'onair-ready-kicker');
+      const dot = el('span', 'onair-ready-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      kicker.append(dot, el('span', '', 'New Season Available'));
+
+      const titleRow = el('div', 'onair-ready-title-row');
+      titleRow.appendChild(el('strong', 'onair-ready-title', show.title));
+      if (epCode) {
+        titleRow.appendChild(el('span', 'onair-ready-ep-badge', epCode));
+      }
+
+      const sub = el(
+        'div',
+        'onair-ready-sub',
+        'Back from your Waiting shelf — restore to pick up right on your saved weekly slots.',
+      );
+      copy.append(kicker, titleRow, sub);
+
+      const actions = el('div', 'onair-ready-actions');
+      const restoreBtn = el(
+        'button',
+        'onair-btn-success onair-ready-restore-btn',
+        isRestoring ? 'Restoring…' : 'Restore to Schedule',
+      );
+      restoreBtn.type = 'button';
+      restoreBtn.disabled = isRestoring;
+      restoreBtn.addEventListener('click', () => {
+        void handleRestore(show);
+      });
+
+      const viewBtn = el('button', 'onair-btn-quiet onair-ready-view-btn', 'View Waiting');
+      viewBtn.type = 'button';
+      viewBtn.addEventListener('click', handleViewWaiting);
+
+      const dismissBtn = el('button', 'onair-ready-dismiss-btn', 'Dismiss');
+      dismissBtn.type = 'button';
+      dismissBtn.title = 'Dismiss notification for this session';
+      dismissBtn.setAttribute('aria-label', 'Dismiss new season notification');
+      dismissBtn.addEventListener('click', handleDismiss);
+
+      actions.append(restoreBtn, viewBtn, dismissBtn);
+      main.append(poster, copy, actions);
+      banner.appendChild(main);
+      return banner;
+    }
+
+    // Multiple shows ready: crisp editorial header + compact per-show rows
+    const topBar = el('div', 'onair-ready-multi-head');
+    const kicker = el('div', 'onair-ready-kicker');
+    const dot = el('span', 'onair-ready-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    kicker.append(
+      dot,
+      el('span', '', `New Season Available · ${readyShows.length} shows ready`),
+    );
+
+    const headActions = el('div', 'onair-ready-actions');
+    const viewBtn = el('button', 'onair-btn-quiet onair-ready-view-btn', 'View Waiting');
+    viewBtn.type = 'button';
+    viewBtn.addEventListener('click', handleViewWaiting);
+
+    const dismissBtn = el('button', 'onair-ready-dismiss-btn', 'Dismiss');
+    dismissBtn.type = 'button';
+    dismissBtn.title = 'Dismiss notifications for this session';
+    dismissBtn.setAttribute('aria-label', 'Dismiss new season notifications');
+    dismissBtn.addEventListener('click', handleDismiss);
+
+    headActions.append(viewBtn, dismissBtn);
+    topBar.append(kicker, headActions);
+    banner.appendChild(topBar);
+
+    const list = el('div', 'onair-ready-multi-list');
+    for (const show of readyShows) {
+      const epCode = show.newEpisodeCode ?? show.nextEpisodeCode ?? null;
+      const isRestoring = this.restoringReadyIds.has(show.seriesId);
+      const row = el('div', 'onair-ready-multi-row');
+      row.appendChild(
+        createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-ready-poster is-sm', 120, 'high'),
+      );
+
+      const titleRow = el('div', 'onair-ready-title-row');
+      titleRow.appendChild(el('strong', 'onair-ready-title', show.title));
+      if (epCode) {
+        titleRow.appendChild(el('span', 'onair-ready-ep-badge', epCode));
+      }
+
+      const restoreBtn = el(
+        'button',
+        'onair-btn-success onair-ready-restore-btn',
+        isRestoring ? 'Restoring…' : 'Restore to Schedule',
+      );
+      restoreBtn.type = 'button';
+      restoreBtn.disabled = isRestoring;
+      restoreBtn.addEventListener('click', () => {
+        void handleRestore(show);
+      });
+
+      row.append(titleRow, restoreBtn);
+      list.appendChild(row);
+    }
+    banner.appendChild(list);
+    return banner;
   }
 
   private renderSetupBanner(section: HTMLElement, data: DayPlanResponse): void {

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Plugin.OnAir.Models;
@@ -266,6 +267,7 @@ public sealed class OnAirController : ControllerBase
     }
 
     [HttpPatch("Shows/{seriesId:guid}/Status")]
+    [HttpPost("Shows/{seriesId:guid}/Status")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult> UpdateShowStatus(
@@ -287,6 +289,42 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.UpdateShowStatusAsync(user, seriesId, request.Status, today, cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpPost("Shows/{seriesId:guid}/DismissUnassigned")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> DismissUnassignedShow(
+        [FromRoute] Guid seriesId,
+        [FromQuery] string? localDate,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.DismissUnassignedShowAsync(user, seriesId, today, cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpDelete("Shows/{seriesId:guid}/DismissUnassigned")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> RestoreUnassignedShow(
+        [FromRoute] Guid seriesId,
+        [FromQuery] string? localDate,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.RestoreUnassignedShowAsync(user, seriesId, today, cancellationToken).ConfigureAwait(false);
         return CamelOk(result);
     }
 
@@ -325,6 +363,7 @@ public sealed class OnAirController : ControllerBase
     }
 
     [HttpGet("Library/Movies")]
+    [HttpGet("Movies/Library")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult> SearchMovies(
         [FromQuery] string? query,
@@ -421,7 +460,12 @@ public sealed class OnAirController : ControllerBase
         }
 
         var request = await ReadJsonBodyAsync<ScheduleMovieRequestDto>(cancellationToken).ConfigureAwait(false);
-        if (request is null || !DateOnly.TryParse(request.Date, out var targetDate))
+        if (request is null || request.MovieId == Guid.Empty)
+        {
+            return BadRequest(new { error = "Invalid movieId." });
+        }
+
+        if (!TryParseIsoDate(request.Date, out var targetDate))
         {
             return BadRequest(new { error = "Invalid date format. Expected YYYY-MM-DD." });
         }
@@ -452,13 +496,62 @@ public sealed class OnAirController : ControllerBase
             return Unauthorized();
         }
 
-        if (!DateOnly.TryParse(date, out var targetDate))
+        if (!TryParseIsoDate(date, out var targetDate))
         {
             return BadRequest(new { error = "Invalid date query parameter. Expected YYYY-MM-DD." });
         }
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.UnscheduleMovieAsync(user, movieId, targetDate, today, cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpDelete("Movies/Schedule")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> UnscheduleMovieByQueryOrBody(
+        [FromQuery] Guid? movieId,
+        [FromQuery] string? date,
+        [FromQuery] string? localDate,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var resolvedMovieId = movieId ?? Guid.Empty;
+        var resolvedDateStr = date;
+        if (resolvedMovieId == Guid.Empty || string.IsNullOrWhiteSpace(resolvedDateStr))
+        {
+            var body = await ReadJsonBodyAsync<ScheduleMovieRequestDto>(cancellationToken).ConfigureAwait(false);
+            if (body is not null)
+            {
+                if (resolvedMovieId == Guid.Empty)
+                {
+                    resolvedMovieId = body.MovieId;
+                }
+
+                if (string.IsNullOrWhiteSpace(resolvedDateStr))
+                {
+                    resolvedDateStr = body.Date;
+                }
+            }
+        }
+
+        if (resolvedMovieId == Guid.Empty)
+        {
+            return BadRequest(new { error = "Invalid movieId." });
+        }
+
+        if (!TryParseIsoDate(resolvedDateStr, out var targetDate))
+        {
+            return BadRequest(new { error = "Invalid date format. Expected YYYY-MM-DD." });
+        }
+
+        var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.UnscheduleMovieAsync(user, resolvedMovieId, targetDate, today, cancellationToken).ConfigureAwait(false);
         return CamelOk(result);
     }
 
@@ -532,9 +625,21 @@ public sealed class OnAirController : ControllerBase
         return true;
     }
 
+    private static bool TryParseIsoDate(string? value, out DateOnly parsed)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            parsed = default;
+            return false;
+        }
+
+        return DateOnly.TryParseExact(value.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed)
+               || DateOnly.TryParse(value.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed);
+    }
+
     private static DateOnly ParseLocalDateOrDefault(string? localDate, int tzOffsetMinutes)
     {
-        if (!string.IsNullOrWhiteSpace(localDate) && DateOnly.TryParse(localDate, out var parsed))
+        if (TryParseIsoDate(localDate, out var parsed))
         {
             return parsed;
         }

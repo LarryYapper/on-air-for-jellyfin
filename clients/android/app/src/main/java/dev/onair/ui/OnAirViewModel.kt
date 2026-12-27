@@ -1,20 +1,32 @@
 package dev.onair.ui
 
 import android.app.Application
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.Coil
+import coil.request.ImageRequest
+import dev.onair.BuildConfig
+import dev.onair.data.AppUpdateInfo
 import dev.onair.data.ConnectionKind
 import dev.onair.data.DayPlanItem
 import dev.onair.data.DayPlanResponse
 import dev.onair.data.JellyfinApiClient
+import dev.onair.data.LibraryMovieItem
 import dev.onair.data.PlaybackMode
 import dev.onair.data.QuickConnectResult
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.ScheduledMovieItem
 import dev.onair.data.ServerConnectionResolver
+import dev.onair.data.ServerProfile
+import dev.onair.data.ServerProfileSlot
 import dev.onair.data.SessionState
 import dev.onair.data.SessionStore
+import dev.onair.data.UpdateChecker
 import dev.onair.data.WaitingShowItem
+import dev.onair.playback.DetectedClientOption
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.playback.ExternalPlayerReturnResult
 import dev.onair.playback.InstalledPlayerOption
@@ -25,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class AppNavTab {
     ON_AIR,
@@ -39,16 +52,35 @@ data class OnAirUiState(
     val session: SessionState = SessionState(),
     val dayPlan: DayPlanResponse? = null,
     val waitingShows: List<WaitingShowItem> = emptyList(),
+    val dismissedReadyShowIds: Set<String> = emptySet(),
     val scheduledMovies: List<ScheduledMovieItem> = emptyList(),
+    val watchlistMovies: List<LibraryMovieItem> = emptyList(),
+    val browseMovies: List<LibraryMovieItem> = emptyList(),
+    val isLoadingBrowseMovies: Boolean = false,
+    val movieQuery: String = "",
+    val movieUnwatchedOnly: Boolean = true,
+    val movieSortBy: String = "dateAdded",
     val selectedDay: String = "today",
     val activeTab: AppNavTab = AppNavTab.ON_AIR,
     val errorMessage: String? = null,
     val statusBanner: String? = null,
     val wholphinInstalled: Boolean = false,
     val installedPlayers: List<InstalledPlayerOption> = emptyList(),
+    val detectedClients: List<DetectedClientOption> = emptyList(),
     val quickConnectCode: String? = null,
     val quickConnectStatus: String? = null,
-)
+    val availableUpdate: AppUpdateInfo? = null,
+    val updateBannerDismissed: Boolean = false,
+    val isCheckingUpdate: Boolean = false,
+    val updateDownloadProgress: Int? = null,
+) {
+    val visibleReadyWaitingShows: List<WaitingShowItem>
+        get() {
+            val fromDay = dayPlan?.readyWaitingShows.orEmpty()
+            val source = if (fromDay.isNotEmpty()) fromDay else waitingShows.filter { it.hasNewSeasonAvailable }
+            return source.filter { it.seriesId.isNotBlank() && it.seriesId !in dismissedReadyShowIds }
+        }
+}
 
 class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SessionStore(application.applicationContext)
@@ -56,56 +88,113 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<OnAirUiState> = _uiState.asStateFlow()
 
     private var qcPollJob: Job? = null
+    private var browseMoviesJob: Job? = null
+    private val preloadedImageUrls = LinkedHashSet<String>()
 
     init {
         boot()
     }
 
+    private fun isTelevisionDevice(): Boolean {
+        val ctx = getApplication<Application>().applicationContext
+        return (ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
     fun boot() {
         viewModelScope.launch {
             val ctx = getApplication<Application>().applicationContext
-            val wholphinInstalled = ExternalPlayerLauncher.isWholphinInstalled(ctx)
-            val players = ExternalPlayerLauncher.detectInstalledExternalPlayers(ctx)
-            val saved = store.loadOrInitDeviceId()
+            val isTv = isTelevisionDevice()
+            val detectedClients = ExternalPlayerLauncher.detectAllClients(ctx)
+            val wholphinInstalled = detectedClients.any {
+                it.descriptor.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN && it.isInstalled
+            }
+            val externalPlayers = detectedClients
+                .filter { it.descriptor.category == dev.onair.playback.PlayerCategory.EXTERNAL_VIDEO && it.isInstalled }
+                .map { InstalledPlayerOption(it.installedPackage!!, it.descriptor.displayName) }
+
+            var saved = store.loadOrInitDeviceId()
+
+            // Smart First-Launch Auto-Selection: Android TV defaults to Wholphin when installed (ExoPlayer fallback).
+            if (!saved.playbackModeConfigured) {
+                val installedIds = detectedClients.filter { it.isInstalled }.map { it.descriptor.id }.toSet()
+                val defaultChoice = ExternalPlayerLauncher.selectDefaultPlaybackChoice(isTv, installedIds)
+                saved = saved.copy(
+                    playbackMode = defaultChoice.mode,
+                    preferredClientId = defaultChoice.preferredClientId,
+                    externalPlayerPackage = defaultChoice.externalPackage,
+                    playbackModeConfigured = true,
+                )
+                store.save(saved)
+            }
 
             _uiState.update {
                 it.copy(
                     isBooting = true,
                     session = saved,
                     wholphinInstalled = wholphinInstalled,
-                    installedPlayers = players,
+                    installedPlayers = externalPlayers,
+                    detectedClients = detectedClients,
                     errorMessage = null,
                 )
             }
+
+            // Quietly check GitHub releases for an APK update on startup
+            checkForUpdates(silent = true)
 
             if (!saved.isAuthenticated) {
                 _uiState.update { it.copy(isBooting = false) }
                 return@launch
             }
 
-            val resolved = ServerConnectionResolver.resolveBestEndpoint(
-                localUrlRaw = saved.localUrl.ifBlank { saved.activeUrl },
-                tailscaleUrlRaw = saved.tailscaleUrl,
-            )
+            resolveAndConnectSession(saved)
+        }
+    }
 
-            resolved.onSuccess { ep ->
-                val updated = saved.copy(
-                    activeUrl = ep.activeUrl,
-                    connectionKind = ep.kind,
-                    serverId = ep.info.id.ifBlank { saved.serverId },
-                    serverName = ep.info.serverName.ifBlank { saved.serverName },
+    private suspend fun resolveAndConnectSession(saved: SessionState) {
+        val preferRemote = saved.activeProfileSlot == ServerProfileSlot.REMOTE
+        val resolved = ServerConnectionResolver.resolveBestEndpoint(
+            localUrlRaw = saved.localUrl.ifBlank { if (!preferRemote) saved.activeUrl else "" },
+            tailscaleUrlRaw = saved.tailscaleUrl.ifBlank { if (preferRemote) saved.activeUrl else "" },
+            preferRemoteFirst = preferRemote,
+        )
+
+        resolved.onSuccess { ep ->
+            val updatedProfile = saved.activeProfile().copy(
+                activeUrl = ep.activeUrl,
+                connectionKind = ep.kind,
+                serverId = ep.info.id.ifBlank { saved.serverId },
+                serverName = ep.info.serverName.ifBlank { saved.serverName },
+            )
+            val updated = saved.withUpdatedProfile(saved.activeProfileSlot, updatedProfile)
+            store.save(updated)
+            _uiState.update { it.copy(session = updated, isBooting = false, errorMessage = null) }
+            refreshAll()
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isBooting = false,
+                    errorMessage = err.message ?: "Unable to connect to Jellyfin server.",
                 )
-                store.save(updated)
-                _uiState.update { it.copy(session = updated, isBooting = false) }
-                refreshAll()
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBooting = false,
-                        errorMessage = err.message ?: "Unable to connect to Jellyfin server.",
-                    )
-                }
             }
+        }
+    }
+
+    fun refreshDetectedClients() {
+        val ctx = getApplication<Application>().applicationContext
+        val detected = ExternalPlayerLauncher.detectAllClients(ctx)
+        val wholphinInstalled = detected.any {
+            it.descriptor.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN && it.isInstalled
+        }
+        val externalPlayers = detected
+            .filter { it.descriptor.category == dev.onair.playback.PlayerCategory.EXTERNAL_VIDEO && it.isInstalled }
+            .map { InstalledPlayerOption(it.installedPackage!!, it.descriptor.displayName) }
+        _uiState.update {
+            it.copy(
+                detectedClients = detected,
+                wholphinInstalled = wholphinInstalled,
+                installedPlayers = externalPlayers,
+            )
         }
     }
 
@@ -115,6 +204,12 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppNavTab) {
         _uiState.update { it.copy(activeTab = tab) }
+        if (tab == AppNavTab.MOVIES && _uiState.value.browseMovies.isEmpty() && !_uiState.value.isLoadingBrowseMovies) {
+            loadBrowseMovies()
+        }
+        if (tab == AppNavTab.SETTINGS) {
+            refreshDetectedClients()
+        }
     }
 
     fun clearBanner() {
@@ -130,14 +225,16 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val dayRes = JellyfinApiClient.getDayPlan(session)
             dayRes.onSuccess { plan ->
                 _uiState.update { it.copy(dayPlan = plan, isLoading = false) }
+                preloadDayPlanArtwork(session.activeUrl, plan)
             }.onFailure { err ->
                 val msg = err.message.orEmpty()
                 if (msg.contains("401")) {
                     store.clearAuthPreservingServerUrls()
+                    val reloaded = store.loadOrInitDeviceId()
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            session = it.session.copy(accessToken = "", userId = ""),
+                            session = reloaded,
                             errorMessage = "Session expired — please sign in again.",
                         )
                     }
@@ -146,25 +243,236 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = "Could not load plan: $msg") }
             }
 
-            // Secondary tabs (Waiting & Movies) refresh quietly in background
-            JellyfinApiClient.getWeekPlan(session).onSuccess { week ->
-                _uiState.update { it.copy(waitingShows = week.waitingShows) }
+            // Refresh Waiting, Movies, and Recently Added Unwatched Movies quietly in background + preload artwork
+            launch {
+                JellyfinApiClient.getWeekPlan(session).onSuccess { week ->
+                    _uiState.update { it.copy(waitingShows = week.waitingShows) }
+                    preloadWaitingArtwork(session.activeUrl, week.waitingShows)
+                }
             }
-            JellyfinApiClient.getMoviesPlan(session).onSuccess { movies ->
-                _uiState.update { it.copy(scheduledMovies = movies.scheduledMovies) }
+            launch {
+                JellyfinApiClient.getMoviesPlan(session).onSuccess { movies ->
+                    val scheduled = movies.allScheduledMovies
+                    _uiState.update {
+                        it.copy(
+                            scheduledMovies = scheduled,
+                            watchlistMovies = movies.watchlist,
+                        )
+                    }
+                    preloadMoviesArtwork(session.activeUrl, scheduled, movies.watchlist)
+                }
+            }
+            launch {
+                val cur = _uiState.value
+                JellyfinApiClient.getMoviesLibrary(
+                    session = session,
+                    query = cur.movieQuery,
+                    unwatchedOnly = cur.movieUnwatchedOnly,
+                    sortBy = cur.movieSortBy,
+                    limit = 36,
+                ).onSuccess { list ->
+                    _uiState.update { it.copy(browseMovies = list, isLoadingBrowseMovies = false) }
+                    preloadLibraryMoviesArtwork(session.activeUrl, list)
+                }
             }
         }
     }
 
-    fun signInWithPassword(localUrlRaw: String, tailscaleUrlRaw: String, username: String, password: String) {
+    fun loadBrowseMovies(
+        query: String = _uiState.value.movieQuery,
+        unwatchedOnly: Boolean = _uiState.value.movieUnwatchedOnly,
+        sortBy: String = _uiState.value.movieSortBy,
+    ) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated || session.activeUrl.isBlank()) return
+        _uiState.update {
+            it.copy(
+                movieQuery = query,
+                movieUnwatchedOnly = unwatchedOnly,
+                movieSortBy = sortBy,
+                isLoadingBrowseMovies = true,
+            )
+        }
+        browseMoviesJob?.cancel()
+        browseMoviesJob = viewModelScope.launch {
+            JellyfinApiClient.getMoviesLibrary(
+                session = session,
+                query = query,
+                unwatchedOnly = unwatchedOnly,
+                sortBy = sortBy,
+                limit = 40,
+            ).onSuccess { items ->
+                _uiState.update { it.copy(browseMovies = items, isLoadingBrowseMovies = false) }
+                preloadLibraryMoviesArtwork(session.activeUrl, items)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingBrowseMovies = false,
+                        errorMessage = err.message ?: "Could not load movies library.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun scheduleMovie(movieId: String, isoDate: String) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated) return
+        viewModelScope.launch {
+            JellyfinApiClient.scheduleMovie(session, movieId, isoDate)
+                .onSuccess { movies ->
+                    _uiState.update {
+                        it.copy(
+                            scheduledMovies = movies.allScheduledMovies,
+                            watchlistMovies = movies.watchlist,
+                            statusBanner = "Scheduled movie for $isoDate",
+                        )
+                    }
+                    refreshAfterMovieMutation()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not schedule movie.") }
+                }
+        }
+    }
+
+    fun unscheduleMovie(movieId: String, isoDate: String) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated) return
+        viewModelScope.launch {
+            JellyfinApiClient.unscheduleMovie(session, movieId, isoDate)
+                .onSuccess { movies ->
+                    _uiState.update {
+                        it.copy(
+                            scheduledMovies = movies.allScheduledMovies,
+                            watchlistMovies = movies.watchlist,
+                            statusBanner = "Removed movie from $isoDate",
+                        )
+                    }
+                    refreshAfterMovieMutation()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not unschedule movie.") }
+                }
+        }
+    }
+
+    fun toggleMovieWatchlist(movieId: String, currentlyInWatchlist: Boolean) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated) return
+        viewModelScope.launch {
+            val res = if (currentlyInWatchlist) {
+                JellyfinApiClient.removeMovieFromWatchlist(session, movieId)
+            } else {
+                JellyfinApiClient.addMovieToWatchlist(session, movieId)
+            }
+            res.onSuccess { movies ->
+                _uiState.update {
+                    it.copy(
+                        scheduledMovies = movies.allScheduledMovies,
+                        watchlistMovies = movies.watchlist,
+                        statusBanner = if (currentlyInWatchlist) "Removed from Watchlist" else "Added to Watchlist",
+                    )
+                }
+                refreshAfterMovieMutation()
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.message ?: "Could not update Watchlist.") }
+            }
+        }
+    }
+
+    private fun refreshAfterMovieMutation() {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated) return
+        viewModelScope.launch {
+            JellyfinApiClient.getDayPlan(session).onSuccess { plan ->
+                _uiState.update { it.copy(dayPlan = plan) }
+                preloadDayPlanArtwork(session.activeUrl, plan)
+            }
+            loadBrowseMovies()
+        }
+    }
+
+    fun restoreWaitingShow(show: WaitingShowItem) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated || show.seriesId.isBlank()) return
+        viewModelScope.launch {
+            JellyfinApiClient.setShowStatus(session, show.seriesId, "active")
+                .onSuccess { week ->
+                    _uiState.update {
+                        it.copy(
+                            waitingShows = week.waitingShows,
+                            dismissedReadyShowIds = it.dismissedReadyShowIds + show.seriesId,
+                            statusBanner = "Restored ${show.title} to your weekly schedule",
+                        )
+                    }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not restore ${show.title}.") }
+                }
+        }
+    }
+
+    fun dismissReadyWaitingBanner() {
+        val ids = _uiState.value.visibleReadyWaitingShows.map { it.seriesId }
+        if (ids.isEmpty()) return
+        _uiState.update { it.copy(dismissedReadyShowIds = it.dismissedReadyShowIds + ids) }
+    }
+
+    fun switchServerProfile(slot: ServerProfileSlot) {
+        stopQuickConnectPolling()
+        viewModelScope.launch {
+            val current = _uiState.value.session
+            if (current.activeProfileSlot == slot && current.isAuthenticated) return@launch
+
+            val switched = current.switchToProfile(slot)
+            store.save(switched)
+            preloadedImageUrls.clear()
+            _uiState.update {
+                it.copy(
+                    session = switched,
+                    dayPlan = null,
+                    waitingShows = emptyList(),
+                    scheduledMovies = emptyList(),
+                    watchlistMovies = emptyList(),
+                    browseMovies = emptyList(),
+                    activeTab = AppNavTab.ON_AIR,
+                    quickConnectCode = null,
+                    quickConnectStatus = null,
+                    errorMessage = null,
+                    isBooting = switched.isAuthenticated,
+                    statusBanner = if (switched.isAuthenticated) {
+                        "Switching to ${switched.activeProfile().displayTitle()}…"
+                    } else null,
+                )
+            }
+
+            if (switched.isAuthenticated) {
+                resolveAndConnectSession(switched)
+            }
+        }
+    }
+
+    fun signInWithPassword(
+        slot: ServerProfileSlot,
+        localUrlRaw: String,
+        remoteUrlRaw: String,
+        username: String,
+        password: String,
+    ) {
         stopQuickConnectPolling()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val localUrl = ServerConnectionResolver.normalizeUrl(localUrlRaw)
-            val tsUrl = ServerConnectionResolver.normalizeUrl(tailscaleUrlRaw)
+            val remoteUrl = ServerConnectionResolver.normalizeUrl(remoteUrlRaw)
             val deviceId = _uiState.value.session.deviceId.ifBlank { store.loadOrInitDeviceId().deviceId }
 
-            val resolved = ServerConnectionResolver.resolveBestEndpoint(localUrl, tsUrl)
+            val resolved = ServerConnectionResolver.resolveBestEndpoint(
+                localUrlRaw = localUrl,
+                tailscaleUrlRaw = remoteUrl,
+                preferRemoteFirst = slot == ServerProfileSlot.REMOTE,
+            )
             if (resolved.isFailure) {
                 _uiState.update {
                     it.copy(isLoading = false, errorMessage = resolved.exceptionOrNull()?.message ?: "Server unreachable.")
@@ -175,9 +483,11 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
             val auth = JellyfinApiClient.authenticateByName(ep.activeUrl, username.trim(), password, deviceId)
             auth.onSuccess { res ->
-                val nextSession = _uiState.value.session.copy(
+                val profile = ServerProfile(
+                    slot = slot,
+                    label = if (slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
                     localUrl = localUrl,
-                    tailscaleUrl = tsUrl,
+                    remoteUrl = remoteUrl,
                     activeUrl = ep.activeUrl,
                     connectionKind = ep.kind,
                     serverId = res.serverId.ifBlank { ep.info.id },
@@ -185,10 +495,21 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     userId = res.user?.id.orEmpty(),
                     username = res.user?.name?.ifBlank { username.trim() } ?: username.trim(),
                     accessToken = res.accessToken,
-                    deviceId = deviceId,
                 )
+                val nextSession = _uiState.value.session
+                    .copy(deviceId = deviceId)
+                    .switchToProfile(slot)
+                    .withUpdatedProfile(slot, profile)
                 store.save(nextSession)
-                _uiState.update { it.copy(session = nextSession, isLoading = false, errorMessage = null) }
+                preloadedImageUrls.clear()
+                _uiState.update {
+                    it.copy(
+                        session = nextSession,
+                        isLoading = false,
+                        errorMessage = null,
+                        activeTab = AppNavTab.ON_AIR,
+                    )
+                }
                 refreshAll()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Sign-in failed.") }
@@ -196,7 +517,11 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startQuickConnect(localUrlRaw: String, tailscaleUrlRaw: String) {
+    fun startQuickConnect(
+        slot: ServerProfileSlot,
+        localUrlRaw: String,
+        remoteUrlRaw: String,
+    ) {
         stopQuickConnectPolling()
         qcPollJob = viewModelScope.launch {
             _uiState.update {
@@ -208,10 +533,14 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val localUrl = ServerConnectionResolver.normalizeUrl(localUrlRaw)
-            val tsUrl = ServerConnectionResolver.normalizeUrl(tailscaleUrlRaw)
+            val remoteUrl = ServerConnectionResolver.normalizeUrl(remoteUrlRaw)
             val deviceId = _uiState.value.session.deviceId.ifBlank { store.loadOrInitDeviceId().deviceId }
 
-            val resolved = ServerConnectionResolver.resolveBestEndpoint(localUrl, tsUrl)
+            val resolved = ServerConnectionResolver.resolveBestEndpoint(
+                localUrlRaw = localUrl,
+                tailscaleUrlRaw = remoteUrl,
+                preferRemoteFirst = slot == ServerProfileSlot.REMOTE,
+            )
             if (resolved.isFailure) {
                 _uiState.update {
                     it.copy(
@@ -237,7 +566,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val qc: QuickConnectResult = initRes.getOrThrow()
-            val connLabel = if (ep.kind == ConnectionKind.LOCAL) "Local LAN" else "Tailscale"
+            val connLabel = if (ep.kind == ConnectionKind.LOCAL) "Home LAN" else "Remote"
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -254,9 +583,11 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(quickConnectStatus = "Approved! Signing in…") }
                     val authRes = JellyfinApiClient.authenticateWithQuickConnect(ep.activeUrl, qc.secret, deviceId)
                     authRes.onSuccess { auth ->
-                        val nextSession = _uiState.value.session.copy(
+                        val profile = ServerProfile(
+                            slot = slot,
+                            label = if (slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
                             localUrl = localUrl,
-                            tailscaleUrl = tsUrl,
+                            remoteUrl = remoteUrl,
                             activeUrl = ep.activeUrl,
                             connectionKind = ep.kind,
                             serverId = auth.serverId.ifBlank { ep.info.id },
@@ -264,15 +595,20 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                             userId = auth.user?.id.orEmpty(),
                             username = auth.user?.name.orEmpty().ifBlank { "Jellyfin User" },
                             accessToken = auth.accessToken,
-                            deviceId = deviceId,
                         )
+                        val nextSession = _uiState.value.session
+                            .copy(deviceId = deviceId)
+                            .switchToProfile(slot)
+                            .withUpdatedProfile(slot, profile)
                         store.save(nextSession)
+                        preloadedImageUrls.clear()
                         _uiState.update {
                             it.copy(
                                 session = nextSession,
                                 quickConnectCode = null,
                                 quickConnectStatus = null,
                                 errorMessage = null,
+                                activeTab = AppNavTab.ON_AIR,
                             )
                         }
                         refreshAll()
@@ -313,42 +649,58 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updatePlaybackSettings(mode: PlaybackMode, externalPackage: String) {
+    fun updatePlaybackSettings(
+        mode: PlaybackMode,
+        preferredClientId: String = "",
+        externalPackage: String = "",
+    ) {
         viewModelScope.launch {
             val updated = _uiState.value.session.copy(
                 playbackMode = mode,
+                playbackModeConfigured = true,
+                preferredClientId = preferredClientId,
                 externalPlayerPackage = externalPackage,
             )
             store.save(updated)
+            val clientName = ExternalPlayerLauncher.descriptorById(preferredClientId)?.displayName
+            val externalName = _uiState.value.installedPlayers.firstOrNull { it.packageName == externalPackage }?.displayName
             _uiState.update {
                 it.copy(
                     session = updated,
                     statusBanner = when (mode) {
                         PlaybackMode.INTEGRATED -> "Using Built-in Seamless Player"
                         PlaybackMode.WHOLPHIN -> "Using Wholphin for playback"
-                        PlaybackMode.EXTERNAL -> "Using external video player"
+                        PlaybackMode.JELLYFIN_CLIENT -> "Using ${clientName ?: "Jellyfin client"} for playback"
+                        PlaybackMode.EXTERNAL -> "Using ${externalName ?: "External Video Player"}"
                     },
                 )
             }
         }
     }
 
-    fun updateServerUrls(localUrlRaw: String, tailscaleUrlRaw: String) {
+    fun updateServerUrls(localUrlRaw: String, remoteUrlRaw: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val current = _uiState.value.session
             val local = ServerConnectionResolver.normalizeUrl(localUrlRaw)
-            val ts = ServerConnectionResolver.normalizeUrl(tailscaleUrlRaw)
-            val res = ServerConnectionResolver.resolveBestEndpoint(local, ts)
+            val remote = ServerConnectionResolver.normalizeUrl(remoteUrlRaw)
+            val res = ServerConnectionResolver.resolveBestEndpoint(
+                localUrlRaw = local,
+                tailscaleUrlRaw = remote,
+                preferRemoteFirst = current.activeProfileSlot == ServerProfileSlot.REMOTE,
+            )
             res.onSuccess { ep ->
-                val updated = _uiState.value.session.copy(
+                val updatedProfile = current.activeProfile().copy(
                     localUrl = local,
-                    tailscaleUrl = ts,
+                    remoteUrl = remote,
                     activeUrl = ep.activeUrl,
                     connectionKind = ep.kind,
-                    serverName = ep.info.serverName.ifBlank { _uiState.value.session.serverName },
+                    serverId = ep.info.id.ifBlank { current.serverId },
+                    serverName = ep.info.serverName.ifBlank { current.serverName },
                 )
+                val updated = current.withUpdatedProfile(current.activeProfileSlot, updatedProfile)
                 store.save(updated)
-                val label = if (ep.kind == ConnectionKind.LOCAL) "Local LAN" else "Tailscale"
+                val label = if (ep.kind == ConnectionKind.LOCAL) "Home LAN" else "Remote"
                 _uiState.update {
                     it.copy(
                         session = updated,
@@ -397,17 +749,134 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             store.clearAuthPreservingServerUrls()
             val refreshed = store.loadOrInitDeviceId()
+            preloadedImageUrls.clear()
             _uiState.update {
                 it.copy(
                     session = refreshed,
                     dayPlan = null,
                     waitingShows = emptyList(),
                     scheduledMovies = emptyList(),
+                    watchlistMovies = emptyList(),
+                    browseMovies = emptyList(),
                     activeTab = AppNavTab.ON_AIR,
                     errorMessage = null,
                     statusBanner = null,
                 )
             }
         }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isCheckingUpdate = true) }
+            }
+            val res = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+            res.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        availableUpdate = info,
+                        updateBannerDismissed = if (info != null && !silent) false else it.updateBannerDismissed,
+                        statusBanner = when {
+                            silent -> it.statusBanner
+                            info != null -> "Update v${info.versionName} available!"
+                            else -> "On Air v${BuildConfig.VERSION_NAME} is up to date"
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        statusBanner = if (silent) it.statusBanner else (err.message ?: "Update check failed"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(updateBannerDismissed = true) }
+    }
+
+    fun downloadUpdateApk(onDownloaded: (File) -> Unit) {
+        val update = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.updateDownloadProgress != null) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateDownloadProgress = 0) }
+            val ctx = getApplication<Application>().applicationContext
+            val res = UpdateChecker.downloadApk(ctx, update.apkDownloadUrl) { pct ->
+                _uiState.update { it.copy(updateDownloadProgress = pct) }
+            }
+            res.onSuccess { file ->
+                _uiState.update { it.copy(updateDownloadProgress = null) }
+                onDownloaded(file)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        errorMessage = err.message ?: "APK download failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Artwork Preloading into Coil cache so Today/Tomorrow/Movies/Waiting feel instantaneous ---
+
+    private fun preloadDayPlanArtwork(baseUrl: String, plan: DayPlanResponse) {
+        val urls = buildList {
+            (plan.today.items + plan.tomorrow.items).forEach { item ->
+                add(JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 360))
+                add(JellyfinApiClient.backdropUrl(baseUrl, item.backdropItemId, item.backdropImageTag, 1440))
+                add(JellyfinApiClient.backdropUrl(baseUrl, item.backdropItemId, item.backdropImageTag, 900))
+            }
+            plan.readyWaitingShows.forEach { show ->
+                add(JellyfinApiClient.posterUrl(baseUrl, show.seriesId, show.imageTag, 220))
+            }
+        }
+        enqueuePreloadUrls(urls)
+    }
+
+    private fun preloadWaitingArtwork(baseUrl: String, shows: List<WaitingShowItem>) {
+        val urls = shows.map { JellyfinApiClient.posterUrl(baseUrl, it.seriesId, it.imageTag, 320) }
+        enqueuePreloadUrls(urls)
+    }
+
+    private fun preloadMoviesArtwork(
+        baseUrl: String,
+        scheduled: List<ScheduledMovieItem>,
+        watchlist: List<LibraryMovieItem>,
+    ) {
+        val urls = buildList {
+            scheduled.forEach { add(JellyfinApiClient.posterUrl(baseUrl, it.movieId, it.imageTag, 320)) }
+            watchlist.forEach { add(JellyfinApiClient.posterUrl(baseUrl, it.movieId, it.imageTag, 320)) }
+        }
+        enqueuePreloadUrls(urls)
+    }
+
+    private fun preloadLibraryMoviesArtwork(baseUrl: String, movies: List<LibraryMovieItem>) {
+        val urls = movies.take(24).map { JellyfinApiClient.posterUrl(baseUrl, it.movieId, it.imageTag, 320) }
+        enqueuePreloadUrls(urls)
+    }
+
+    private fun enqueuePreloadUrls(urls: Collection<String?>) {
+        val ctx = getApplication<Application>().applicationContext
+        val loader = Coil.imageLoader(ctx)
+        urls.asSequence()
+            .filterNotNull()
+            .filter { it.isNotBlank() }
+            .forEach { url ->
+                if (preloadedImageUrls.add(url)) {
+                    loader.enqueue(
+                        ImageRequest.Builder(ctx)
+                            .data(url)
+                            .build()
+                    )
+                }
+            }
     }
 }

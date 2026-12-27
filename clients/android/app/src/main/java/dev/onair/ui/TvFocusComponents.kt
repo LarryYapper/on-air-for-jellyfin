@@ -1,0 +1,530 @@
+package dev.onair.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import dev.onair.data.AppUpdateInfo
+import dev.onair.data.JellyfinApiClient
+import dev.onair.data.ServerConnectionResolver
+import dev.onair.data.StructuredServerUrl
+import dev.onair.data.WaitingShowItem
+import dev.onair.ui.theme.OnAirColors
+
+/**
+ * High-contrast, D-pad unmistakable action button for both Android TV & Phone.
+ * On focus: bright 3dp terracotta border + warm elevated fill + slight scale + `▸` focus indicator arrow.
+ */
+@Composable
+fun OnAirFocusableButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    accentColor: Color = OnAirColors.Terracotta,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    isTv: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused && isTv) 1.04f else if (focused) 1.01f else 1f,
+        label = "btnFocusScale",
+    )
+
+    val bg = when {
+        !enabled -> OnAirColors.Surface.copy(alpha = 0.5f)
+        focused && primary -> accentColor
+        focused -> OnAirColors.FocusFill
+        primary -> accentColor.copy(alpha = 0.92f)
+        selected -> accentColor.copy(alpha = 0.22f)
+        else -> OnAirColors.SurfaceElevated
+    }
+
+    val borderWidth = if (focused) 3.dp else if (selected) 1.5.dp else 1.dp
+    val borderColor = when {
+        focused -> if (primary) OnAirColors.Cream else OnAirColors.Terracotta
+        selected -> accentColor
+        else -> OnAirColors.Border
+    }
+
+    val textColor = when {
+        !enabled -> OnAirColors.Muted.copy(alpha = 0.5f)
+        primary -> Color.White
+        focused -> OnAirColors.Cream
+        selected -> OnAirColors.Cream
+        else -> OnAirColors.Cream.copy(alpha = 0.9f)
+    }
+
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .border(borderWidth, borderColor, RoundedCornerShape(9.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = enabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = if (isTv) 18.dp else 14.dp, vertical = if (isTv) 12.dp else 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (focused) "▸ $label" else label,
+            color = textColor,
+            fontSize = if (isTv) 14.sp else 13.sp,
+            fontWeight = if (primary || selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Unmistakable TV-friendly text input wrapper with bright 3dp terracotta focus border & `▸` label prefix.
+ */
+@Composable
+fun OnAirFocusableTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    isTv: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = OnAirColors.Terracotta,
+        unfocusedBorderColor = OnAirColors.Border,
+        focusedTextColor = OnAirColors.Cream,
+        unfocusedTextColor = OnAirColors.Cream,
+        focusedLabelColor = OnAirColors.Terracotta,
+        unfocusedLabelColor = OnAirColors.Muted,
+        cursorColor = OnAirColors.Terracotta,
+        focusedContainerColor = if (focused && isTv) OnAirColors.FocusFill else OnAirColors.Obsidian,
+        unfocusedContainerColor = OnAirColors.Obsidian,
+    )
+
+    Box(
+        modifier = modifier
+            .then(
+                if (focused && isTv) {
+                    Modifier
+                        .border(3.dp, OnAirColors.Terracotta, RoundedCornerShape(10.dp))
+                        .padding(2.dp)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(if (focused && isTv) "▸ $label" else label) },
+            placeholder = if (placeholder.isNotBlank()) {
+                { Text(placeholder, color = OnAirColors.Muted.copy(alpha = 0.55f)) }
+            } else null,
+            singleLine = true,
+            visualTransformation = visualTransformation,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            colors = fieldColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused || it.hasFocus },
+        )
+    }
+}
+
+/**
+ * Structured Jellyfin URL picker with `http://` | `https://` toggle (defaults to `http://` + `:8096`),
+ * Host/IP input, and Port input (`8096` default for `http://`, blank/optional for `https://`).
+ */
+@Composable
+fun StructuredUrlInput(
+    title: String,
+    value: StructuredServerUrl,
+    onValueChange: (StructuredServerUrl) -> Unit,
+    hostPlaceholder: String = "192.168.1.50",
+    isTv: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val composed = value.compose()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(OnAirColors.Obsidian.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .border(1.dp, OnAirColors.Border, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, color = OnAirColors.Cream, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (composed.isNotBlank()) {
+                Text(
+                    text = composed,
+                    color = OnAirColors.Amber,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Scheme selector: http:// (default) | https://
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("http" to "http://", "https" to "https://").forEach { (schemeKey, schemeLabel) ->
+                val isSelected = value.scheme.equals(schemeKey, ignoreCase = true)
+                OnAirFocusableButton(
+                    label = schemeLabel,
+                    selected = isSelected,
+                    isTv = isTv,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val nextPort = when {
+                            schemeKey == "https" && value.port == "8096" -> ""
+                            schemeKey == "http" && value.port.isBlank() -> "8096"
+                            else -> value.port
+                        }
+                        onValueChange(value.copy(scheme = schemeKey, port = nextPort))
+                    },
+                )
+            }
+        }
+
+        // Host/IP + Port side-by-side
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            OnAirFocusableTextField(
+                value = value.host,
+                onValueChange = { typed ->
+                    val trimmed = typed.trim()
+                    if (trimmed.startsWith("http://", ignoreCase = true) ||
+                        trimmed.startsWith("https://", ignoreCase = true)
+                    ) {
+                        onValueChange(ServerConnectionResolver.parseStructuredUrl(trimmed))
+                    } else {
+                        onValueChange(value.copy(host = typed))
+                    }
+                },
+                label = "Host or IP",
+                placeholder = hostPlaceholder,
+                keyboardType = KeyboardType.Uri,
+                isTv = isTv,
+                modifier = Modifier.weight(2.2f),
+            )
+
+            OnAirFocusableTextField(
+                value = value.port,
+                onValueChange = { typed ->
+                    onValueChange(value.copy(port = typed.filter { it.isDigit() }.take(5)))
+                },
+                label = "Port",
+                placeholder = if (value.scheme == "https") "443" else "8096",
+                keyboardType = KeyboardType.Number,
+                isTv = isTv,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/**
+ * Prominent emerald-accented "New Season Available!" banner shown at the top of Home on BOTH Phone & TV.
+ */
+@Composable
+fun NewSeasonAlertBanner(
+    baseUrl: String,
+    readyShows: List<WaitingShowItem>,
+    isTv: Boolean,
+    onRestoreShow: (WaitingShowItem) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (readyShows.isEmpty()) return
+    val lead = readyShows.first()
+    val extraCount = readyShows.size - 1
+    val poster = JellyfinApiClient.posterUrl(baseUrl, lead.seriesId, lead.imageTag, 220)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(OnAirColors.EmeraldSurface, RoundedCornerShape(12.dp))
+            .border(1.5.dp, OnAirColors.Emerald.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+            .padding(if (isTv) 16.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (poster != null) {
+                Box(
+                    modifier = Modifier
+                        .width(if (isTv) 48.dp else 44.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(OnAirColors.Obsidian)
+                ) {
+                    AsyncImage(
+                        model = poster,
+                        contentDescription = lead.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(OnAirColors.Emerald, CircleShape)
+                    )
+                    Text(
+                        text = if (extraCount > 0) "NEW SEASONS AVAILABLE (${readyShows.size})" else "NEW SEASON AVAILABLE!",
+                        color = OnAirColors.Emerald,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    )
+                }
+
+                val headline = if (extraCount > 0) {
+                    "${lead.title} + $extraCount more returned"
+                } else {
+                    lead.title
+                }
+                Text(
+                    text = headline,
+                    color = OnAirColors.Cream,
+                    fontSize = if (isTv) 17.sp else 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                val epDetail = buildString {
+                    val code = lead.displayEpisodeCode
+                    if (!code.isNullOrBlank()) {
+                        append("$code is ready in your library")
+                    } else {
+                        append("A new episode is ready to watch")
+                    }
+                    if (extraCount > 0) {
+                        val others = readyShows.drop(1).joinToString(", ") { it.title }
+                        append(" · Also: $others")
+                    }
+                }
+                Text(
+                    text = epDetail,
+                    color = OnAirColors.Cream.copy(alpha = 0.8f),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (isTv) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OnAirFocusableButton(
+                        label = "Restore to Schedule",
+                        primary = true,
+                        accentColor = OnAirColors.SageGreen,
+                        isTv = true,
+                        onClick = { onRestoreShow(lead) },
+                    )
+                    OnAirFocusableButton(
+                        label = "Dismiss",
+                        isTv = true,
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+
+        if (!isTv) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OnAirFocusableButton(
+                    label = "Restore to Schedule",
+                    primary = true,
+                    accentColor = OnAirColors.SageGreen,
+                    isTv = false,
+                    modifier = Modifier.weight(1.4f),
+                    onClick = { onRestoreShow(lead) },
+                )
+                OnAirFocusableButton(
+                    label = "Dismiss",
+                    isTv = false,
+                    modifier = Modifier.weight(0.8f),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * In-App Update banner shown on Home & Settings (Phone & TV) when a newer GitHub release APK is available.
+ */
+@Composable
+fun AppUpdateBanner(
+    update: AppUpdateInfo,
+    downloadProgress: Int?,
+    isTv: Boolean,
+    onDownloadAndInstall: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
+            .border(1.5.dp, OnAirColors.Amber.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+            .padding(if (isTv) 14.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Update Available (v${update.versionName})",
+                    color = OnAirColors.Amber,
+                    fontSize = if (isTv) 15.sp else 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                val sizeMb = if (update.assetSizeBytes > 0L) {
+                    " · %.1f MB".format(update.assetSizeBytes / (1024.0 * 1024.0))
+                } else ""
+                Text(
+                    text = if (downloadProgress != null) {
+                        "Downloading OnAir-Android.apk ($downloadProgress%)…"
+                    } else {
+                        "New On Air release ready to install$sizeMb"
+                    },
+                    color = OnAirColors.Cream.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                )
+            }
+
+            if (isTv) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OnAirFocusableButton(
+                        label = if (downloadProgress != null) "Downloading $downloadProgress%" else "Download & Install",
+                        primary = true,
+                        accentColor = OnAirColors.Terracotta,
+                        enabled = downloadProgress == null,
+                        isTv = true,
+                        onClick = onDownloadAndInstall,
+                    )
+                    if (onDismiss != null) {
+                        OnAirFocusableButton(
+                            label = "Dismiss",
+                            isTv = true,
+                            onClick = onDismiss,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (downloadProgress != null) {
+            LinearProgressIndicator(
+                progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                color = OnAirColors.Terracotta,
+                trackColor = OnAirColors.SurfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+            )
+        }
+
+        if (!isTv) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OnAirFocusableButton(
+                    label = if (downloadProgress != null) "Downloading $downloadProgress%" else "Download & Install",
+                    primary = true,
+                    accentColor = OnAirColors.Terracotta,
+                    enabled = downloadProgress == null,
+                    isTv = false,
+                    modifier = Modifier.weight(1.4f),
+                    onClick = onDownloadAndInstall,
+                )
+                if (onDismiss != null) {
+                    OnAirFocusableButton(
+                        label = "Dismiss",
+                        isTv = false,
+                        modifier = Modifier.weight(0.8f),
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}

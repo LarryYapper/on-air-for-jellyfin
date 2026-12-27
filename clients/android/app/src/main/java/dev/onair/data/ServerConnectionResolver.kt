@@ -7,6 +7,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
+data class StructuredServerUrl(
+    val scheme: String = "http",
+    val host: String = "",
+    val port: String = "8096",
+) {
+    fun compose(): String = ServerConnectionResolver.composeStructuredUrl(scheme, host, port)
+}
+
 data class ResolvedEndpoint(
     val activeUrl: String,
     val kind: ConnectionKind,
@@ -15,6 +23,121 @@ data class ResolvedEndpoint(
 
 object ServerConnectionResolver {
     private val json = Json { ignoreUnknownKeys = true }
+
+    fun defaultPortForScheme(scheme: String): String =
+        if (scheme.equals("https", ignoreCase = true)) "" else "8096"
+
+    /**
+     * Parses a raw URL (or host[:port][/path]) into a structured scheme / host / port triplet.
+     * Blank input defaults to http:// + port 8096.
+     */
+    fun parseStructuredUrl(raw: String): StructuredServerUrl {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) {
+            return StructuredServerUrl(scheme = "http", host = "", port = "8096")
+        }
+
+        val scheme: String
+        val remainder: String
+        when {
+            trimmed.startsWith("https://", ignoreCase = true) -> {
+                scheme = "https"
+                remainder = trimmed.substring(8)
+            }
+            trimmed.startsWith("http://", ignoreCase = true) -> {
+                scheme = "http"
+                remainder = trimmed.substring(7)
+            }
+            else -> {
+                scheme = "http"
+                remainder = trimmed
+            }
+        }
+
+        val slashIdx = remainder.indexOf('/')
+        val authority = if (slashIdx >= 0) remainder.substring(0, slashIdx) else remainder
+        val pathSuffix = if (slashIdx >= 0) remainder.substring(slashIdx).trimEnd('/') else ""
+
+        // Handle IPv6 literal like [::1]:8096
+        if (authority.startsWith("[")) {
+            val closeIdx = authority.indexOf(']')
+            if (closeIdx > 0) {
+                val hostPart = authority.substring(0, closeIdx + 1) + pathSuffix
+                val afterBracket = authority.substring(closeIdx + 1)
+                val portPart = if (afterBracket.startsWith(":")) {
+                    afterBracket.substring(1).filter { it.isDigit() }
+                } else ""
+                return StructuredServerUrl(scheme = scheme, host = hostPart, port = portPart)
+            }
+        }
+
+        val colonIdx = authority.lastIndexOf(':')
+        if (colonIdx > 0) {
+            val candidatePort = authority.substring(colonIdx + 1)
+            if (candidatePort.isNotEmpty() && candidatePort.all { it.isDigit() }) {
+                val hostPart = authority.substring(0, colonIdx) + pathSuffix
+                return StructuredServerUrl(scheme = scheme, host = hostPart, port = candidatePort)
+            }
+        }
+
+        // No explicit port in the parsed URL -> leave port empty so https://domain.com stays clean
+        // and explicit http://my-proxy doesn't silently force :8096.
+        return StructuredServerUrl(
+            scheme = scheme,
+            host = (authority + pathSuffix).trim(),
+            port = "",
+        )
+    }
+
+    /**
+     * Composes a normalized server URL from structured scheme ("http"/"https"), host/IP (optionally with base path),
+     * and optional port. Gracefully handles users pasting a full URL into the host field.
+     */
+    fun composeStructuredUrl(
+        scheme: String,
+        host: String,
+        port: String,
+    ): String {
+        val rawHost = host.trim()
+        if (rawHost.isEmpty()) return ""
+
+        // If user pasted a full http(s):// URL into the host box, honor its scheme & embedded port directly.
+        if (rawHost.startsWith("http://", ignoreCase = true) || rawHost.startsWith("https://", ignoreCase = true)) {
+            val parsed = parseStructuredUrl(rawHost)
+            return composeClean(parsed.scheme, parsed.host, parsed.port)
+        }
+
+        val cleanScheme = if (scheme.equals("https", ignoreCase = true)) "https" else "http"
+        val cleanPort = port.trim().filter { it.isDigit() }
+
+        // If host itself already includes an explicit :port (and isn't bare IPv6), keep embedded port if port arg is blank
+        val slashIdx = rawHost.indexOf('/')
+        val authority = if (slashIdx >= 0) rawHost.substring(0, slashIdx) else rawHost
+        val pathSuffix = if (slashIdx >= 0) rawHost.substring(slashIdx).trimEnd('/') else ""
+        if (!authority.startsWith("[")) {
+            val colonIdx = authority.lastIndexOf(':')
+            if (colonIdx > 0) {
+                val embeddedPort = authority.substring(colonIdx + 1)
+                if (embeddedPort.isNotEmpty() && embeddedPort.all { it.isDigit() }) {
+                    val hostOnly = authority.substring(0, colonIdx) + pathSuffix
+                    val finalPort = cleanPort.ifBlank { embeddedPort }
+                    return composeClean(cleanScheme, hostOnly, finalPort)
+                }
+            }
+        }
+
+        return composeClean(cleanScheme, rawHost.trimEnd('/'), cleanPort)
+    }
+
+    private fun composeClean(scheme: String, hostWithOptionalPath: String, portDigits: String): String {
+        val trimmed = hostWithOptionalPath.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        val slashIdx = trimmed.indexOf('/')
+        val hostOnly = if (slashIdx >= 0) trimmed.substring(0, slashIdx) else trimmed
+        val pathSuffix = if (slashIdx >= 0) trimmed.substring(slashIdx) else ""
+        val portSegment = if (portDigits.isNotEmpty()) ":$portDigits" else ""
+        return "$scheme://$hostOnly$portSegment$pathSuffix".trimEnd('/')
+    }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
@@ -61,45 +184,46 @@ object ServerConnectionResolver {
     }
 
     /**
-     * Tries the Local LAN URL first with a crisp timeout, then seamlessly falls back to Tailscale.
+     * Tries the Local LAN URL first with a crisp timeout, then seamlessly falls back to Remote / Tailscale.
      */
     suspend fun resolveBestEndpoint(
         localUrlRaw: String,
         tailscaleUrlRaw: String,
         localTimeoutMs: Long = 1600L,
         tailscaleTimeoutMs: Long = 4500L,
+        preferRemoteFirst: Boolean = false,
     ): Result<ResolvedEndpoint> {
         val localUrl = normalizeUrl(localUrlRaw)
-        val tsUrl = normalizeUrl(tailscaleUrlRaw)
+        val remoteUrl = normalizeUrl(tailscaleUrlRaw)
 
-        if (localUrl.isEmpty() && tsUrl.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter a Local LAN or Tailscale Jellyfin URL."))
+        if (localUrl.isEmpty() && remoteUrl.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a Local LAN or Remote / Tailscale Jellyfin URL."))
         }
 
-        var lastError = "Could not reach Jellyfin server."
-
-        if (localUrl.isNotEmpty()) {
-            val localRes = probeServer(localUrl, localTimeoutMs)
-            if (localRes.isSuccess) {
-                val (url, info) = localRes.getOrThrow()
-                return Result.success(ResolvedEndpoint(url, ConnectionKind.LOCAL, info))
-            }
-            lastError = "Local ($localUrl): ${localRes.exceptionOrNull()?.message ?: "unreachable"}"
+        val attempts = if (preferRemoteFirst) {
+            listOf(
+                Triple(remoteUrl, ConnectionKind.TAILSCALE, tailscaleTimeoutMs),
+                Triple(localUrl, ConnectionKind.LOCAL, localTimeoutMs),
+            )
+        } else {
+            listOf(
+                Triple(localUrl, ConnectionKind.LOCAL, localTimeoutMs),
+                Triple(remoteUrl, ConnectionKind.TAILSCALE, tailscaleTimeoutMs),
+            )
         }
 
-        if (tsUrl.isNotEmpty()) {
-            val tsRes = probeServer(tsUrl, tailscaleTimeoutMs)
-            if (tsRes.isSuccess) {
-                val (url, info) = tsRes.getOrThrow()
-                return Result.success(ResolvedEndpoint(url, ConnectionKind.TAILSCALE, info))
+        val errors = mutableListOf<String>()
+        for ((url, kind, timeout) in attempts) {
+            if (url.isEmpty()) continue
+            val res = probeServer(url, timeout)
+            if (res.isSuccess) {
+                val (resolvedUrl, info) = res.getOrThrow()
+                return Result.success(ResolvedEndpoint(resolvedUrl, kind, info))
             }
-            lastError = if (localUrl.isNotEmpty()) {
-                "Local unreachable; Tailscale ($tsUrl): ${tsRes.exceptionOrNull()?.message ?: "failed"}"
-            } else {
-                "Tailscale ($tsUrl): ${tsRes.exceptionOrNull()?.message ?: "failed"}"
-            }
+            val label = if (kind == ConnectionKind.LOCAL) "Home LAN" else "Remote"
+            errors.add("$label ($url): ${res.exceptionOrNull()?.message ?: "unreachable"}")
         }
 
-        return Result.failure(IllegalStateException(lastError))
+        return Result.failure(IllegalStateException(errors.joinToString("; ").ifBlank { "Could not reach Jellyfin server." }))
     }
 }
