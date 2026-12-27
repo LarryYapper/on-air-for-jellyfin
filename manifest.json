@@ -9,6 +9,30 @@
     "imageUrl": "https://raw.githubusercontent.com/LarryYapper/on-air-for-jellyfin/main/images/logo.png",
     "versions": [
       {
+        "version": "2.5.1.2",
+        "changelog": "On Air Watch Planner 2.5.1 for Jellyfin 12.x (.NET 10).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v2.5.1/on-air_2.5.1.2_jf12.zip",
+        "checksum": "dd27c8b49b15ba1a9588c3e84253a284",
+        "timestamp": "2026-12-27T21:43:42Z"
+      },
+      {
+        "version": "2.5.1.1",
+        "changelog": "On Air Watch Planner 2.5.1 for Jellyfin 10.11.x (.NET 9).",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v2.5.1/on-air_2.5.1.1_jf10.11.zip",
+        "checksum": "a0fce664e25feb3609cf98814215c4d2",
+        "timestamp": "2026-12-27T21:43:42Z"
+      },
+      {
+        "version": "2.5.1.0",
+        "changelog": "On Air Watch Planner 2.5.1 for Jellyfin 10.10.x (.NET 8).",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/LarryYapper/on-air-for-jellyfin/releases/download/v2.5.1/on-air_2.5.1.0_jf10.10.zip",
+        "checksum": "2b563db61fd9263b5773d2957c197a9f",
+        "timestamp": "2026-12-27T21:43:42Z"
+      },
+      {
         "version": "2.5.0.2",
         "changelog": "On Air Watch Planner 2.5.0 for Jellyfin 12.x (.NET 10).",
         "targetAbi": "12.0.0.0",
