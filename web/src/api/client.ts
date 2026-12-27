@@ -4,12 +4,14 @@ import type {
   AdminTmdbResponse,
   DayPlanItem,
   DayPlanResponse,
+  JellyfinLibraryView,
   LibraryMovieItem,
   LibraryShowSearchItem,
   MovieSortBy,
   MoviesPlanResponse,
   OnboardingApplyRequest,
   OnboardingDiscoveryResponse,
+  ShowSortBy,
   ShowStatus,
   UpsertShowRequest,
   UserPreferences,
@@ -246,6 +248,7 @@ const SEARCH_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedWeekPlan: CachedPlan<WeekPlanResponse> | null = null;
 let cachedMoviesPlan: CachedPlan<MoviesPlanResponse> | null = null;
+let cachedLibraryViews: { items: JellyfinLibraryView[]; fetchedAt: number } | null = null;
 const showSearchCache = new Map<string, { items: LibraryShowSearchItem[]; fetchedAt: number }>();
 const movieSearchCache = new Map<string, { items: LibraryMovieItem[]; fetchedAt: number }>();
 
@@ -360,14 +363,62 @@ export const onAirApi = {
     return res;
   },
 
-  async searchShows(query: string, limit = 25, signal?: AbortSignal): Promise<LibraryShowSearchItem[]> {
-    const key = `${query.trim().toLowerCase()}|${limit}`;
+  async getLibraryViews(force = false): Promise<JellyfinLibraryView[]> {
+    if (!force && cachedLibraryViews && Date.now() - cachedLibraryViews.fetchedAt < 2 * 60_000) {
+      return cachedLibraryViews.items;
+    }
+    const items = await requestJson<JellyfinLibraryView[]>('OnAir/Library/Views');
+    cachedLibraryViews = { items, fetchedAt: Date.now() };
+    return items;
+  },
+
+  async updateExcludedBrowseLibraries(excludedLibraryIds: string[]): Promise<JellyfinLibraryView[]> {
+    const items = await requestJson<JellyfinLibraryView[]>('OnAir/Library/ExcludedViews', {
+      method: 'PUT',
+      body: JSON.stringify({ excludedLibraryIds }),
+    });
+    cachedLibraryViews = { items, fetchedAt: Date.now() };
+    showSearchCache.clear();
+    movieSearchCache.clear();
+    return items;
+  },
+
+  async searchShows(
+    query: string,
+    limit = 25,
+    signalOrOpts?:
+      | AbortSignal
+      | {
+          unwatchedOnly?: boolean;
+          excludeTracked?: boolean;
+          sortBy?: ShowSortBy;
+          skip?: number;
+          signal?: AbortSignal;
+        },
+  ): Promise<LibraryShowSearchItem[]> {
+    const opts =
+      signalOrOpts && 'aborted' in signalOrOpts
+        ? { signal: signalOrOpts }
+        : (signalOrOpts ?? {});
+    const unwatchedOnly = Boolean(opts.unwatchedOnly);
+    const excludeTracked = Boolean(opts.excludeTracked);
+    const sortBy: ShowSortBy = opts.sortBy ?? (query.trim() ? 'name' : 'dateAdded');
+    const skip = Math.max(0, opts.skip ?? 0);
+
+    const key = `${query.trim().toLowerCase()}|${limit}|${skip}|${unwatchedOnly ? 'u' : 'a'}|${excludeTracked ? 'et' : 'it'}|${sortBy}`;
     const hit = showSearchCache.get(key);
     if (hit && Date.now() - hit.fetchedAt < SEARCH_CACHE_TTL_MS) {
       return hit.items;
     }
     const params = new URLSearchParams({ query, limit: String(limit) });
-    const items = await requestJson<LibraryShowSearchItem[]>(`OnAir/Library/Shows?${params.toString()}`, { signal });
+    if (unwatchedOnly) params.set('unwatchedOnly', 'true');
+    if (excludeTracked) params.set('excludeTracked', 'true');
+    if (sortBy) params.set('sortBy', sortBy);
+    if (skip > 0) params.set('skip', String(skip));
+
+    const items = await requestJson<LibraryShowSearchItem[]>(`OnAir/Library/Shows?${params.toString()}`, {
+      signal: opts.signal,
+    });
     showSearchCache.set(key, { items, fetchedAt: Date.now() });
     trimSearchCache(showSearchCache);
     return items;

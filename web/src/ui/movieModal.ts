@@ -32,6 +32,7 @@ import type {
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
 import { createClearableSearchBar, createModeSwitcher, createPosterElement, el, ICONS } from './dom';
+import { createLibraryFilterButton } from './libraryFilter';
 
 export interface MovieModalCallbacks {
   onMoviesMutated: () => void;
@@ -336,14 +337,18 @@ export class MovieModalController {
     return null;
   }
 
-  private async ensureBrowseLoaded(reset = false): Promise<void> {
+  private async ensureBrowseLoaded(mode: 'initial' | 'reset' | 'more' = 'initial'): Promise<void> {
     if (this.browseLoading) return;
-    if (this.browseLoaded && !reset) return;
+    if (mode === 'initial' && this.browseLoaded) return;
     this.browseLoading = true;
-    const skip = reset ? 0 : this.browseMovies.length;
-    if (reset) {
+    const isReset = mode === 'reset';
+    const skip = isReset ? 0 : this.browseMovies.length;
+    if (isReset) {
       this.browseMovies = [];
       this.browseHasMore = false;
+    }
+    if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
+      this.renderShelfOnly();
     }
     try {
       const page = await onAirApi.searchMovies('', BROWSE_PAGE_SIZE, {
@@ -352,19 +357,25 @@ export class MovieModalController {
         sortBy: this.browseSortBy,
         skip,
       });
-      this.browseMovies = reset ? page : [...this.browseMovies, ...page];
+      if (isReset) {
+        this.browseMovies = page;
+      } else {
+        const seen = new Set(this.browseMovies.map((m) => m.movieId));
+        const fresh = page.filter((m) => !seen.has(m.movieId));
+        this.browseMovies = [...this.browseMovies, ...fresh];
+      }
       this.browseHasMore = page.length === BROWSE_PAGE_SIZE;
       this.browseLoaded = true;
       if (this.data) {
         preloadMoviesPlanArtwork(this.data, page);
       }
-      if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
-        this.renderShelfOnly();
-      }
     } catch {
       // Non-fatal.
     } finally {
       this.browseLoading = false;
+      if (this.managedDialog && this.shelfMode === 'browse' && !this.searchQuery.trim()) {
+        this.renderShelfOnly();
+      }
     }
   }
 
@@ -801,8 +812,20 @@ export class MovieModalController {
         } else {
           this.browseLoaded = false;
           this.populateShelf(container, data);
-          void this.ensureBrowseLoaded(true);
+          void this.ensureBrowseLoaded('reset');
         }
+      });
+
+      const libFilterBtn = createLibraryFilterButton({
+        kind: 'movies',
+        onChanged: () => {
+          if (isSearching) {
+            void this.runMovieSearch(this.searchQuery);
+          } else {
+            this.browseLoaded = false;
+            void this.ensureBrowseLoaded('reset');
+          }
+        },
       });
 
       const sortSel = document.createElement('select');
@@ -827,11 +850,11 @@ export class MovieModalController {
         } else {
           this.browseLoaded = false;
           this.populateShelf(container, data);
-          void this.ensureBrowseLoaded(true);
+          void this.ensureBrowseLoaded('reset');
         }
       });
 
-      controls.append(unwatchedBtn, sortSel);
+      controls.append(unwatchedBtn, libFilterBtn, sortSel);
       return controls;
     };
 
@@ -944,7 +967,7 @@ export class MovieModalController {
         moreBtn.type = 'button';
         moreBtn.disabled = this.browseLoading;
         moreBtn.addEventListener('click', () => {
-          void this.ensureBrowseLoaded(false);
+          void this.ensureBrowseLoaded('more');
         });
         moreWrap.appendChild(moreBtn);
         scroll.appendChild(moreWrap);

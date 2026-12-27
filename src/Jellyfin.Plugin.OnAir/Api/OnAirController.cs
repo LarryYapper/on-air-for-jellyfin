@@ -362,11 +362,51 @@ public sealed class OnAirController : ControllerBase
         return CamelOk(result);
     }
 
+    [HttpGet("Library/Views")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> GetLibraryViews(CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var views = await _service.GetLibraryViewsAsync(user, cancellationToken).ConfigureAwait(false);
+        return CamelOk(views);
+    }
+
+    [HttpPut("Library/ExcludedViews")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> UpdateExcludedBrowseLibraries(CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var request = await ReadJsonBodyAsync<UpdateExcludedLibrariesRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
+        }
+
+        var views = await _service.UpdateExcludedBrowseLibrariesAsync(
+            user,
+            request.ExcludedLibraryIds ?? new List<Guid>(),
+            cancellationToken).ConfigureAwait(false);
+        return CamelOk(views);
+    }
+
     [HttpGet("Library/Shows")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult> SearchShows(
         [FromQuery] string? query,
         [FromQuery] int limit = 30,
+        [FromQuery] bool unwatchedOnly = false,
+        [FromQuery] string? sortBy = null,
+        [FromQuery] int skip = 0,
+        [FromQuery] bool excludeTracked = false,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetCurrentUser(out var user))
@@ -374,7 +414,15 @@ public sealed class OnAirController : ControllerBase
             return Unauthorized();
         }
 
-        var results = await _service.SearchShowsAsync(user, query, limit, cancellationToken).ConfigureAwait(false);
+        var results = await _service.SearchShowsAsync(
+            user,
+            query,
+            limit,
+            unwatchedOnly,
+            sortBy,
+            skip,
+            excludeTracked,
+            cancellationToken).ConfigureAwait(false);
         return CamelOk(results);
     }
 

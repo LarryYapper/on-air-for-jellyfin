@@ -19,6 +19,7 @@ import { formatDuration } from '../core/time';
 import type {
   IsoWeekday,
   LibraryShowSearchItem,
+  ShowSortBy,
   TrackedShowView,
   UnassignedWatchingShow,
   UpsertShowRequest,
@@ -28,6 +29,7 @@ import type {
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
 import { createClearableSearchBar, createModeSwitcher, createPosterElement, el, ICONS } from './dom';
 import { renderInspectorPanel } from './inspectorPanel';
+import { createLibraryFilterButton } from './libraryFilter';
 import { renderListView } from './listView';
 import { clearActiveDragPayload, renderMatrixView, serializeDragPayload } from './matrixView';
 import { renderSettingsView } from './settingsView';
@@ -41,7 +43,9 @@ export interface PlannerModalCallbacks {
   onResetPlan?: () => Promise<void>;
 }
 
-type ModalTab = 'week' | 'list' | 'waiting' | 'settings';
+type ModalTab = 'week' | 'list' | 'browse' | 'waiting' | 'settings';
+
+const SHOW_BROWSE_PAGE_SIZE = 48;
 
 export class PlannerModalController {
   private managedDialog: ManagedDialog | null = null;
@@ -55,6 +59,17 @@ export class PlannerModalController {
   private searchOpen = false;
   private searchTimer: number | null = null;
   private searchAbort: AbortController | null = null;
+  // TV Shows Browse Library state
+  private browseShows: LibraryShowSearchItem[] = [];
+  private browseQuery = '';
+  private browseUnwatchedOnly = true;
+  private browseExcludeTracked = true;
+  private browseSortBy: ShowSortBy = 'dateAdded';
+  private browseLoading = false;
+  private browseLoaded = false;
+  private browseHasMore = false;
+  private browseSearchTimer: number | null = null;
+  private browseAbort: AbortController | null = null;
   private mutationSeq = 0;
   private mutationChain: Promise<void> = Promise.resolve();
   private transientNotice: string | null = null;
@@ -283,8 +298,9 @@ export class PlannerModalController {
 
     const weekTab = this.makeTabButton('week', 'Week');
     const listTab = this.makeTabButton('list', 'List');
+    const browseTab = this.makeTabButton('browse', 'Browse');
     const waitingTab = this.makeWaitingTabButton(plan.waitingShows.length, plan.hasWaitingNewSeason);
-    const tabButtons = [weekTab, listTab, waitingTab];
+    const tabButtons = [weekTab, listTab, browseTab, waitingTab];
 
     tabs.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -296,7 +312,7 @@ export class PlannerModalController {
       tabButtons[nextIdx].click();
     });
 
-    tabs.append(weekTab, listTab, waitingTab);
+    tabs.append(weekTab, listTab, browseTab, waitingTab);
     header.append(titleWrap, modeSwitcher, divider, tabs);
 
     // Inline library search field with 1-click clear button (Week & List tabs)
@@ -436,6 +452,11 @@ export class PlannerModalController {
           },
         }),
       );
+    } else if (this.activeTab === 'browse') {
+      if (!this.browseLoaded && !this.browseLoading) {
+        void this.ensureShowBrowseLoaded('initial');
+      }
+      mainPane.appendChild(this.renderShowBrowseView(plan));
     } else if (this.activeTab === 'waiting') {
       mainPane.appendChild(
         renderWaitingView(plan.waitingShows, plan.tmdbConfigured, {
@@ -479,7 +500,7 @@ export class PlannerModalController {
     workspace.appendChild(mainPane);
 
     // Flush hairline docked Right Rail: either Show Inspector OR Unassigned Shows drag-and-drop shelf!
-    if (selectedShow && (this.activeTab === 'week' || this.activeTab === 'list')) {
+    if (selectedShow && (this.activeTab === 'week' || this.activeTab === 'list' || this.activeTab === 'browse')) {
       workspace.appendChild(
         renderInspectorPanel(selectedShow, this.selectedDay, {
           onClose: () => {
@@ -565,6 +586,269 @@ export class PlannerModalController {
     if (nextMain && prevMainScroll > 0) nextMain.scrollTop = prevMainScroll;
     const nextInsp = dialog.querySelector<HTMLElement>('.onair-inspector-body');
     if (nextInsp && prevInspScroll > 0) nextInsp.scrollTop = prevInspScroll;
+  }
+
+  private async ensureShowBrowseLoaded(mode: 'initial' | 'reset' | 'more' = 'initial'): Promise<void> {
+    if (this.browseLoading) return;
+    if (mode === 'initial' && this.browseLoaded) return;
+    this.browseAbort?.abort();
+    const ctrl = new AbortController();
+    this.browseAbort = ctrl;
+    this.browseLoading = true;
+    const isReset = mode === 'reset' || mode === 'initial';
+    const skip = isReset ? 0 : this.browseShows.length;
+    if (isReset) {
+      this.browseShows = [];
+      this.browseHasMore = false;
+    }
+    if (this.managedDialog && this.activeTab === 'browse') {
+      this.render();
+    }
+    try {
+      const trimmed = this.browseQuery.trim();
+      const page = await onAirApi.searchShows(trimmed, SHOW_BROWSE_PAGE_SIZE, {
+        unwatchedOnly: this.browseUnwatchedOnly,
+        excludeTracked: !trimmed && this.browseExcludeTracked,
+        sortBy: this.browseSortBy,
+        skip,
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted) return;
+      if (isReset) {
+        this.browseShows = page;
+      } else {
+        const seen = new Set(this.browseShows.map((s) => s.seriesId));
+        const fresh = page.filter((s) => !seen.has(s.seriesId));
+        this.browseShows = [...this.browseShows, ...fresh];
+      }
+      this.browseHasMore = page.length === SHOW_BROWSE_PAGE_SIZE;
+      this.browseLoaded = true;
+    } catch {
+      // Non-fatal / aborted.
+    } finally {
+      if (this.browseAbort === ctrl) {
+        this.browseLoading = false;
+        if (this.managedDialog && this.activeTab === 'browse') {
+          this.render();
+        }
+      }
+    }
+  }
+
+  private renderShowBrowseView(plan: WeekPlanResponse): HTMLElement {
+    const wrap = el('div', 'onair-show-browse-wrap');
+
+    const toolbar = el('div', 'onair-show-browse-toolbar');
+    const { root: searchRoot } = createClearableSearchBar({
+      className: 'onair-show-browse-search',
+      placeholder: 'Filter TV library…',
+      ariaLabel: 'Filter Jellyfin TV show library',
+      value: this.browseQuery,
+      onInput: (val) => {
+        this.browseQuery = val;
+        if (this.browseSearchTimer !== null) window.clearTimeout(this.browseSearchTimer);
+        this.browseSearchTimer = window.setTimeout(() => {
+          this.browseLoaded = false;
+          void this.ensureShowBrowseLoaded('reset');
+        }, 180);
+      },
+      onClear: () => {
+        this.browseQuery = '';
+        this.browseLoaded = false;
+        void this.ensureShowBrowseLoaded('reset');
+      },
+    });
+
+    const controls = el('div', 'onair-movie-shelf-controls');
+
+    const unwatchedBtn = el(
+      'button',
+      `onair-movie-filter-pill ${this.browseUnwatchedOnly ? 'is-active' : ''}`,
+      this.browseUnwatchedOnly ? 'Unwatched only ✓' : 'Unwatched only',
+    );
+    unwatchedBtn.type = 'button';
+    unwatchedBtn.setAttribute('aria-pressed', String(this.browseUnwatchedOnly));
+    unwatchedBtn.addEventListener('click', () => {
+      this.browseUnwatchedOnly = !this.browseUnwatchedOnly;
+      this.browseLoaded = false;
+      void this.ensureShowBrowseLoaded('reset');
+    });
+
+    const hideTrackedBtn = el(
+      'button',
+      `onair-movie-filter-pill ${this.browseExcludeTracked ? 'is-active' : ''}`,
+      this.browseExcludeTracked ? 'Hide tracked ✓' : 'Hide tracked',
+    );
+    hideTrackedBtn.type = 'button';
+    hideTrackedBtn.setAttribute('aria-pressed', String(this.browseExcludeTracked));
+    hideTrackedBtn.addEventListener('click', () => {
+      this.browseExcludeTracked = !this.browseExcludeTracked;
+      this.browseLoaded = false;
+      void this.ensureShowBrowseLoaded('reset');
+    });
+
+    const libFilterBtn = createLibraryFilterButton({
+      kind: 'tvshows',
+      onChanged: () => {
+        this.browseLoaded = false;
+        void this.ensureShowBrowseLoaded('reset');
+      },
+    });
+
+    const sortSel = document.createElement('select');
+    sortSel.className = 'onair-movie-sort-select';
+    sortSel.setAttribute('aria-label', 'Sort TV shows by');
+    for (const opt of [
+      { value: 'dateAdded' as ShowSortBy, label: 'Latest added' },
+      { value: 'name' as ShowSortBy, label: 'A – Z' },
+      { value: 'year' as ShowSortBy, label: 'Release year' },
+    ]) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = this.browseSortBy === opt.value;
+      sortSel.appendChild(o);
+    }
+    sortSel.addEventListener('change', () => {
+      this.browseSortBy = sortSel.value as ShowSortBy;
+      this.browseLoaded = false;
+      void this.ensureShowBrowseLoaded('reset');
+    });
+
+    controls.append(unwatchedBtn, hideTrackedBtn, libFilterBtn, sortSel);
+    toolbar.append(searchRoot, controls);
+    wrap.appendChild(toolbar);
+
+    const trackedIds = new Set<string>([
+      ...plan.activeShows.map((s) => s.seriesId),
+      ...plan.waitingShows.map((s) => s.seriesId),
+    ]);
+
+    const visibleShows = this.browseQuery.trim()
+      ? this.browseShows
+      : this.browseShows.filter((s) => !this.browseExcludeTracked || !trackedIds.has(s.seriesId));
+
+    if (this.browseLoading && visibleShows.length === 0) {
+      wrap.appendChild(el('div', 'onair-movie-empty', 'Loading TV show library…'));
+      return wrap;
+    }
+
+    if (visibleShows.length === 0) {
+      wrap.appendChild(
+        el(
+          'div',
+          'onair-movie-empty',
+          this.browseQuery.trim()
+            ? 'No matching TV shows found in your selected libraries.'
+            : 'No TV shows found matching your current filters. Adjust Unwatched, Hide tracked, or Libraries above.',
+        ),
+      );
+      return wrap;
+    }
+
+    const grid = el('div', 'onair-movie-grid onair-show-browse-grid');
+    for (const show of visibleShows) {
+      const isTracked = trackedIds.has(show.seriesId) || show.isTracked;
+      const card = el('div', `onair-movie-card${this.selectedSeriesId === show.seriesId ? ' is-selected' : ''}`);
+
+      const poster = createPosterElement(
+        show.seriesId,
+        show.imageTag,
+        show.title,
+        'onair-movie-card-poster',
+        180,
+      );
+
+      const info = el('div', 'onair-movie-card-info');
+      const titleEl = el('div', 'onair-movie-card-title', show.title);
+      titleEl.title = show.title;
+
+      const metaParts: string[] = [];
+      if (show.productionYear) metaParts.push(String(show.productionYear));
+      if (show.defaultRuntimeMinutes > 0) metaParts.push(`${formatDuration(show.defaultRuntimeMinutes)}/ep`);
+      if (show.seriesStatus) metaParts.push(show.seriesStatus);
+      const metaEl = el('div', 'onair-movie-card-meta', metaParts.join(' · '));
+
+      const actRow = el('div', 'onair-movie-card-actions');
+      if (isTracked) {
+        const openBtn = el('button', 'onair-btn-quiet onair-btn-xs', 'Scheduled ✓');
+        openBtn.type = 'button';
+        openBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.selectedSeriesId = show.seriesId;
+          this.selectedDay = null;
+          this.render();
+        });
+        actRow.appendChild(openBtn);
+      } else {
+        const trackBtn = el('button', 'onair-btn-primary onair-btn-xs', '+ Track');
+        trackBtn.type = 'button';
+        trackBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void this.handleTrackFromBrowse(show);
+        });
+        actRow.appendChild(trackBtn);
+      }
+
+      info.append(titleEl, metaEl, actRow);
+      card.append(poster, info);
+      card.addEventListener('click', () => {
+        if (isTracked) {
+          this.selectedSeriesId = show.seriesId;
+          this.selectedDay = null;
+          this.render();
+        } else {
+          void this.handleTrackFromBrowse(show);
+        }
+      });
+      grid.appendChild(card);
+    }
+
+    wrap.appendChild(grid);
+
+    if (this.browseHasMore) {
+      const moreWrap = el('div', 'onair-movie-load-more-wrap');
+      const moreBtn = el(
+        'button',
+        'onair-btn-quiet onair-movie-load-more',
+        this.browseLoading ? 'Loading…' : 'Load more shows',
+      );
+      moreBtn.type = 'button';
+      moreBtn.disabled = this.browseLoading;
+      moreBtn.addEventListener('click', () => {
+        void this.ensureShowBrowseLoaded('more');
+      });
+      moreWrap.appendChild(moreBtn);
+      wrap.appendChild(moreWrap);
+    }
+
+    return wrap;
+  }
+
+  private async handleTrackFromBrowse(show: LibraryShowSearchItem): Promise<void> {
+    if (!this.plan) return;
+    const defaultWeekday = (this.plan.currentIsoWeekday || 1) as IsoWeekday;
+    const req: UpsertShowRequest = {
+      mode: 'library',
+      status: 'active',
+      weekdays: [defaultWeekday],
+      weekdayTimeSlots: { [defaultWeekday]: ['evening'] },
+      preferredTimeOfDay: 'evening',
+      airOffsetDays: this.plan.preferences.defaultAirOffsetDays ?? 0,
+      runtimeOverrideMinutes: null,
+    };
+    this.sessionAddedIds.add(show.seriesId);
+    this.selectedSeriesId = show.seriesId;
+    this.selectedDay = defaultWeekday;
+    await this.handleUpsertShow(show.seriesId, req, {
+      title: show.title,
+      name: show.name,
+      imageTag: show.imageTag,
+      productionYear: show.productionYear,
+      defaultRuntimeMinutes: show.defaultRuntimeMinutes,
+      seriesStatus: show.seriesStatus,
+      isEnded: show.isEnded,
+    });
   }
 
   private makeTabButton(tab: ModalTab, label: string): HTMLButtonElement {

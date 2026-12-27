@@ -445,24 +445,124 @@ public sealed class JellyfinLibraryAdapter
     }
 
     /// <summary>
-    /// Searches the user's accessible Jellyfin TV series library.
+    /// Returns the user's Jellyfin TV &amp; Movie media libraries (CollectionFolders) with permanent browse-exclusion flags.
+    /// </summary>
+    public List<JellyfinLibraryViewDto> GetUserMediaLibraries(JellyfinUser user, WatchPlanData plan)
+    {
+        var excludedSet = (plan.Preferences?.ExcludedBrowseLibraryIds ?? new List<Guid>()).ToHashSet();
+        var root = _libraryManager.GetUserRootFolder();
+        var children = root.GetChildren(user, true);
+        var views = new List<JellyfinLibraryViewDto>();
+
+        foreach (var folder in children.OfType<Folder>())
+        {
+            var rawType = (folder as CollectionFolder)?.CollectionType?.ToString()?.Trim().ToLowerInvariant();
+            string? normalizedType = rawType switch
+            {
+                "movies" => "movies",
+                "tvshows" => "tvshows",
+                null or "" or "mixed" => "mixed",
+                _ => null
+            };
+
+            if (normalizedType is null)
+            {
+                continue;
+            }
+
+            views.Add(new JellyfinLibraryViewDto
+            {
+                Id = folder.Id,
+                Name = folder.Name ?? "Library",
+                CollectionType = normalizedType,
+                Excluded = excludedSet.Contains(folder.Id)
+            });
+        }
+
+        views.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        return views;
+    }
+
+    /// <summary>
+    /// Returns the included library folder IDs to pass as AncestorIds when the user has permanently excluded
+    /// one or more Jellyfin libraries from Browse Library. Returns null when no libraries are excluded (unrestricted).
+    /// </summary>
+    private Guid[]? ResolveIncludedLibraryAncestorIds(JellyfinUser user, WatchPlanData plan, string kind)
+    {
+        var excluded = plan.Preferences?.ExcludedBrowseLibraryIds;
+        if (excluded is null || excluded.Count == 0)
+        {
+            return null;
+        }
+
+        var views = GetUserMediaLibraries(user, plan)
+            .Where(v => v.CollectionType == kind || v.CollectionType == "mixed")
+            .ToList();
+
+        if (views.Count == 0 || views.All(v => !v.Excluded))
+        {
+            return null;
+        }
+
+        return views.Where(v => !v.Excluded).Select(v => v.Id).ToArray();
+    }
+
+    /// <summary>
+    /// Searches or browses the user's accessible Jellyfin TV series library with optional
+    /// unwatched filtering, sorting (latest added, A-Z, release year), pagination,
+    /// tracked exclusion, and permanent Jellyfin library filtering.
     /// </summary>
     public List<LibraryShowSearchItemDto> SearchSeries(
         JellyfinUser user,
         string? query,
         int limit,
-        WatchPlanData plan)
+        WatchPlanData plan,
+        bool unwatchedOnly = false,
+        string? sortBy = null,
+        int skip = 0,
+        bool excludeTracked = false)
     {
         var clampedLimit = Math.Clamp(limit, 1, 100);
+        var clampedSkip = Math.Max(0, skip);
         var trimmed = query?.Trim();
+
+        var includedAncestors = ResolveIncludedLibraryAncestorIds(user, plan, "tvshows");
+        if (includedAncestors is not null && includedAncestors.Length == 0)
+        {
+            return new List<LibraryShowSearchItemDto>();
+        }
+
+        var sortMode = (sortBy ?? string.Empty).Trim().ToLowerInvariant();
+        (ItemSortBy, JellyfinSortOrder)[] orderBy = sortMode switch
+        {
+            "dateadded" or "latest" or "datecreated" =>
+            [
+                (ItemSortBy.DateCreated, JellyfinSortOrder.Descending),
+                (ItemSortBy.SortName, JellyfinSortOrder.Ascending)
+            ],
+            "year" or "release" =>
+            [
+                (ItemSortBy.ProductionYear, JellyfinSortOrder.Descending),
+                (ItemSortBy.SortName, JellyfinSortOrder.Ascending)
+            ],
+            _ => [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
+        };
+
+        var trackedIds = excludeTracked
+            ? plan.Shows.Select(s => s.SeriesId).Where(id => id != Guid.Empty).Distinct().ToArray()
+            : Array.Empty<Guid>();
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             IncludeItemTypes = [BaseItemKind.Series],
             Recursive = true,
             SearchTerm = string.IsNullOrEmpty(trimmed) ? null : trimmed,
+            IsPlayed = unwatchedOnly ? false : null,
+            ExcludeItemIds = trackedIds,
+            AncestorIds = includedAncestors ?? Array.Empty<Guid>(),
+            StartIndex = clampedSkip > 0 ? clampedSkip : null,
             Limit = clampedLimit,
-            OrderBy = [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
+            OrderBy = orderBy
         });
 
         var trackedById = plan.Shows.ToDictionary(s => s.SeriesId, s => s);
@@ -472,6 +572,7 @@ public sealed class JellyfinLibraryAdapter
         foreach (var series in items.OfType<Series>())
         {
             trackedById.TryGetValue(series.Id, out var tracked);
+            var userData = _userDataManager.GetUserData(user, series);
             var title = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(series.OriginalTitle)
                 ? series.OriginalTitle!
                 : (series.Name ?? "Unknown Series");
@@ -488,6 +589,8 @@ public sealed class JellyfinLibraryAdapter
                 ImageTag = GetImageTag(series, ImageType.Primary),
                 SeriesStatus = statusStr,
                 IsEnded = SeriesStatusHelper.IsEnded(statusStr),
+                IsPlayed = userData?.Played == true,
+                DateCreatedUtc = series.DateCreated == default ? null : DateTime.SpecifyKind(series.DateCreated, DateTimeKind.Utc),
                 IsTracked = tracked is not null,
                 TrackedStatus = tracked?.Status
             });
@@ -598,6 +701,12 @@ public sealed class JellyfinLibraryAdapter
             _ => [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
         };
 
+        var includedAncestors = ResolveIncludedLibraryAncestorIds(user, plan, "movies");
+        if (includedAncestors is not null && includedAncestors.Length == 0)
+        {
+            return new List<LibraryMovieItemDto>();
+        }
+
         var plannedIds = excludePlanned ? GetPlannedMovieIds(plan, localToday) : null;
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
@@ -607,6 +716,7 @@ public sealed class JellyfinLibraryAdapter
             SearchTerm = string.IsNullOrEmpty(trimmed) ? null : trimmed,
             IsPlayed = unwatchedOnly ? false : null,
             ExcludeItemIds = plannedIds is { Count: > 0 } ? plannedIds.ToArray() : Array.Empty<Guid>(),
+            AncestorIds = includedAncestors ?? Array.Empty<Guid>(),
             StartIndex = clampedSkip > 0 ? clampedSkip : null,
             Limit = clampedLimit,
             OrderBy = orderBy

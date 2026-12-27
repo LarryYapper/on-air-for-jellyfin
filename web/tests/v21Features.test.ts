@@ -505,8 +505,8 @@ describe('On Air v2.1 UX improvements', () => {
       const pBtns = Array.from(plannerHeader.querySelectorAll<HTMLButtonElement>('.onair-mode-switch-btn'));
       expect(pBtns.map((b) => b.textContent)).toEqual(['TV Shows', 'Movies']);
       expect(pBtns[0].classList.contains('is-active')).toBe(true);
-      // Sub-tabs preserved
-      expect(plannerHeader.querySelectorAll('.onair-modal-tabs .onair-tab-btn')).toHaveLength(3);
+      // Sub-tabs preserved (Week, List, Browse, Waiting)
+      expect(plannerHeader.querySelectorAll('.onair-modal-tabs .onair-tab-btn')).toHaveLength(4);
       // Far-right cryptic movie icon removed
       expect(plannerHeader.querySelector('button[aria-label="Open Evening Movie Picker"]')).toBeNull();
 

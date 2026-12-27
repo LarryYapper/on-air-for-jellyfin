@@ -219,6 +219,15 @@ export interface UpsertShowRequest {
   constrainAiringWeekdays?: boolean;
 }
 
+export type ShowSortBy = 'dateAdded' | 'name' | 'year';
+
+export interface JellyfinLibraryView {
+  id: string;
+  name: string;
+  collectionType: 'movies' | 'tvshows' | 'mixed';
+  excluded: boolean;
+}
+
 export interface LibraryShowSearchItem {
   seriesId: string;
   title: string;
@@ -229,6 +238,8 @@ export interface LibraryShowSearchItem {
   imageTag?: string | null;
   seriesStatus?: string | null;
   isEnded?: boolean;
+  isPlayed?: boolean;
+  dateCreatedUtc?: string | null;
   isTracked: boolean;
   trackedStatus?: ShowStatus | null;
 }

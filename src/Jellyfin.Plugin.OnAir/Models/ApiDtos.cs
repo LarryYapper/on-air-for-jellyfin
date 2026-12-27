@@ -387,9 +387,32 @@ public sealed class LibraryShowSearchItemDto
 
     public bool IsEnded { get; set; }
 
+    public bool IsPlayed { get; set; }
+
+    public DateTime? DateCreatedUtc { get; set; }
+
     public bool IsTracked { get; set; }
 
     public ShowStatus? TrackedStatus { get; set; }
+}
+
+public sealed class JellyfinLibraryViewDto
+{
+    public Guid Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// "movies", "tvshows", or "mixed".
+    /// </summary>
+    public string CollectionType { get; set; } = "mixed";
+
+    public bool Excluded { get; set; }
+}
+
+public sealed class UpdateExcludedLibrariesRequestDto
+{
+    public List<Guid> ExcludedLibraryIds { get; set; } = new();
 }
 
 public sealed class UnassignedWatchingShowDto

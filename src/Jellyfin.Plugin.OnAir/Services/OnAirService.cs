@@ -830,14 +830,43 @@ public sealed class OnAirService
             .ConfigureAwait(false);
     }
 
+    public async Task<List<JellyfinLibraryViewDto>> GetLibraryViewsAsync(
+        JellyfinUser user,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        return _library.GetUserMediaLibraries(user, plan);
+    }
+
+    public async Task<List<JellyfinLibraryViewDto>> UpdateExcludedBrowseLibrariesAsync(
+        JellyfinUser user,
+        IEnumerable<Guid> excludedLibraryIds,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = await _store.UpdateAsync(user.Id, data =>
+        {
+            data.Preferences ??= new UserPreferences();
+            data.Preferences.ExcludedBrowseLibraryIds = excludedLibraryIds
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .ToList();
+        }, cancellationToken).ConfigureAwait(false);
+
+        return _library.GetUserMediaLibraries(user, plan);
+    }
+
     public async Task<List<LibraryShowSearchItemDto>> SearchShowsAsync(
         JellyfinUser user,
         string? query,
         int limit,
+        bool unwatchedOnly = false,
+        string? sortBy = null,
+        int skip = 0,
+        bool excludeTracked = false,
         CancellationToken cancellationToken = default)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        return _library.SearchSeries(user, query, limit, plan);
+        return _library.SearchSeries(user, query, limit, plan, unwatchedOnly, sortBy, skip, excludeTracked);
     }
 
     public async Task<List<LibraryMovieItemDto>> SearchMoviesAsync(

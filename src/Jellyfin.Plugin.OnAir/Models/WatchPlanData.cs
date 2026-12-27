@@ -384,11 +384,20 @@ public sealed class UserPreferences
 
     public bool SetupDismissed { get; set; }
 
+    /// <summary>
+    /// Jellyfin media library (CollectionFolder) IDs permanently excluded from Browse Library (TV Shows &amp; Movies).
+    /// </summary>
+    public List<Guid> ExcludedBrowseLibraryIds { get; set; } = new();
+
     public void Normalize()
     {
         SlotBudgets ??= new SlotBudgetPreferences();
         DailyBudgets ??= new DailyBudgetPreferences();
         TimeWindows ??= new TimeWindowPreferences();
+        ExcludedBrowseLibraryIds = (ExcludedBrowseLibraryIds ?? new List<Guid>())
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
 
         SlotBudgets.Morning = Math.Clamp(SlotBudgets.Morning, 10, 480);
         SlotBudgets.Afternoon = Math.Clamp(SlotBudgets.Afternoon, 10, 480);
