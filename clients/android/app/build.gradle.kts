@@ -103,7 +103,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
-    implementation("dev.jdtech.mpv:libmpv:1.1.0")
+    implementation("dev.jdtech.mpv:libmpv:0.5.1")
 
     // Networking, JSON, Images, Persistence
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
