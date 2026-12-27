@@ -4,6 +4,7 @@ import type {
   DiscoveredJellyfinServer,
   ExternalLaunchRequest,
   ExternalPlaybackStoppedEvent,
+  PictureInPictureResult,
   UpdateDownloadProgressEvent,
   UpdateDownloadRequest,
 } from './types';
@@ -42,6 +43,7 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
   const stoppedListeners = new Set<(evt: ExternalPlaybackStoppedEvent) => void>();
   const updateProgressListeners = new Set<(evt: UpdateDownloadProgressEvent) => void>();
   const fullscreenListeners = new Set<(evt: { fullscreen: boolean }) => void>();
+  const pipListeners = new Set<(evt: { enabled: boolean }) => void>();
 
   webview.addEventListener('message', (ev) => {
     let msg: IncomingHostMessage;
@@ -94,6 +96,15 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
             // Isolate listener errors.
           }
         }
+      } else if (msg.event === 'pipChanged') {
+        const payload = msg.payload as { enabled: boolean };
+        for (const listener of pipListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // Isolate listener errors.
+          }
+        }
       }
     }
   });
@@ -123,6 +134,9 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
       ),
     setFullscreen: (fullscreen: boolean) =>
       invoke<{ fullscreen: boolean }>('setFullscreen', { fullscreen }),
+    setPictureInPicture: (enabled: boolean, aspectRatio?: number) =>
+      invoke<PictureInPictureResult>('setPictureInPicture', { enabled, aspectRatio }),
+    startWindowDrag: () => invoke<void>('startWindowDrag'),
     getAppVersion: () => invoke<{ version: string }>('getAppVersion'),
     openExternalUrl: (url: string) => invoke<void>('openExternalUrl', { url }),
     downloadAndInstallUpdate: (req: UpdateDownloadRequest) =>
@@ -143,6 +157,12 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
       fullscreenListeners.add(handler);
       return () => {
         fullscreenListeners.delete(handler);
+      };
+    },
+    onPipChanged: (handler) => {
+      pipListeners.add(handler);
+      return () => {
+        pipListeners.delete(handler);
       };
     },
   };

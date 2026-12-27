@@ -37,7 +37,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -93,6 +95,8 @@ import dev.onair.ui.NewSeasonAlertBanner
 import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirUiState
 import dev.onair.ui.SettingsScreen
+import dev.onair.ui.UserAvatarCircle
+import dev.onair.ui.UserAvatarTopBarButton
 import dev.onair.ui.WeekPlannerView
 import dev.onair.ui.theme.ConnectionPill
 import dev.onair.ui.theme.DayPartEmblem
@@ -138,6 +142,8 @@ fun PhoneHomeScreen(
     onToggleMovieWatched: (movieId: String, played: Boolean) -> Unit,
     onUpdatePlayback: (PlaybackMode, String, String) -> Unit,
     onOpenPlayerWizard: () -> Unit,
+    onSwitchUserProfile: (profileKey: String) -> Unit,
+    onAddUser: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (String, String) -> Unit,
     onSignOut: () -> Unit,
@@ -148,6 +154,7 @@ fun PhoneHomeScreen(
     var detailItem by remember { mutableStateOf<DayPlanItem?>(null) }
     var movieSheetTarget by remember { mutableStateOf<SelectedMovieSheetTarget?>(null) }
     var weekShowSheetTarget by remember { mutableStateOf<WeekGridEntryItem?>(null) }
+    var showProfileSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = OnAirColors.Obsidian,
@@ -172,8 +179,24 @@ fun PhoneHomeScreen(
                         profileSlot = state.session.activeProfileSlot,
                     )
                 }
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = OnAirColors.Cream)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = OnAirColors.Cream)
+                    }
+                    val avatarUrl = JellyfinApiClient.userAvatarUrl(
+                        baseUrl = state.session.activeUrl,
+                        userId = state.session.userId,
+                        imageTag = state.session.primaryImageTag,
+                    )
+                    UserAvatarTopBarButton(
+                        avatarUrl = avatarUrl,
+                        displayName = state.session.username.ifBlank { "User" },
+                        isTv = false,
+                        onClick = { showProfileSheet = true },
+                    )
                 }
             }
         },
@@ -307,6 +330,8 @@ fun PhoneHomeScreen(
                     state = state,
                     onUpdatePlayback = onUpdatePlayback,
                     onOpenPlayerWizard = onOpenPlayerWizard,
+                    onSwitchUserProfile = onSwitchUserProfile,
+                    onAddUser = onAddUser,
                     onSwitchServerProfile = onSwitchServerProfile,
                     onUpdateServerUrls = onUpdateServerUrls,
                     onSignOut = onSignOut,
@@ -333,6 +358,29 @@ fun PhoneHomeScreen(
                 onToggleWatched = {
                     detailItem = null
                     onToggleWatched(openItem)
+                },
+            )
+        }
+    }
+
+    if (showProfileSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showProfileSheet = false },
+            containerColor = OnAirColors.Surface,
+        ) {
+            PhoneProfileSwitcherSheet(
+                state = state,
+                onSwitchUser = { key ->
+                    showProfileSheet = false
+                    onSwitchUserProfile(key)
+                },
+                onAddUser = {
+                    showProfileSheet = false
+                    onAddUser()
+                },
+                onSignOut = {
+                    showProfileSheet = false
+                    onSignOut()
                 },
             )
         }
@@ -367,6 +415,7 @@ fun PhoneHomeScreen(
             ?: state.scheduledMovies.firstOrNull { it.movieId == movieTarget.movieId }?.isPlayed
             ?: state.watchlistMovies.firstOrNull { it.movieId == movieTarget.movieId }?.isPlayed
             ?: movieTarget.isPlayed
+        val isSaving = movieTarget.movieId in state.mutatingMovieIds
 
         ModalBottomSheet(
             onDismissRequest = { movieSheetTarget = null },
@@ -377,6 +426,7 @@ fun PhoneHomeScreen(
                 movie = movieTarget.copy(isPlayed = isPlayedNow),
                 scheduledDates = scheduledDatesForMovie,
                 inWatchlist = inWatchlist,
+                isSaving = isSaving,
                 onWatchNow = {
                     movieSheetTarget = null
                     onPlayItem(movieTarget.movieId, null, movieTarget.title)
@@ -1263,11 +1313,150 @@ private fun PhoneWeekShowSheet(
 }
 
 @Composable
+private fun PhoneProfileSwitcherSheet(
+    state: OnAirUiState,
+    onSwitchUser: (profileKey: String) -> Unit,
+    onAddUser: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val saved = state.session.savedUsers
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Switch Profile",
+            color = OnAirColors.Cream,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "Tap any saved Jellyfin user to switch instantly.",
+            color = OnAirColors.Muted,
+            fontSize = 12.sp,
+        )
+
+        if (saved.isEmpty()) {
+            val activeAvatar = JellyfinApiClient.userAvatarUrl(
+                baseUrl = state.session.activeUrl,
+                userId = state.session.userId,
+                imageTag = state.session.primaryImageTag,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OnAirColors.Terracotta.copy(alpha = 0.14f))
+                    .border(1.dp, OnAirColors.Terracotta.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                UserAvatarCircle(avatarUrl = activeAvatar, displayName = state.session.username.ifBlank { "User" }, size = 40.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(state.session.username.ifBlank { "Jellyfin User" }, color = OnAirColors.Cream, fontWeight = FontWeight.SemiBold)
+                    Text(state.session.serverName.ifBlank { "Jellyfin" }, color = OnAirColors.Muted, fontSize = 12.sp)
+                }
+                Text("Active", color = OnAirColors.SageGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            saved.forEach { prof ->
+                val isCurrent = prof.resolvedId().equals(state.session.activeUserKey, ignoreCase = true)
+                val avatarUrl = JellyfinApiClient.userAvatarUrl(
+                    baseUrl = prof.primaryUrlForDisplay(),
+                    userId = prof.userId,
+                    imageTag = prof.primaryImageTag,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isCurrent) OnAirColors.Terracotta.copy(alpha = 0.14f) else OnAirColors.Obsidian.copy(alpha = 0.7f))
+                        .border(
+                            1.dp,
+                            if (isCurrent) OnAirColors.Terracotta.copy(alpha = 0.75f) else OnAirColors.Border,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onSwitchUser(prof.resolvedId()) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    UserAvatarCircle(
+                        avatarUrl = avatarUrl,
+                        displayName = prof.username.ifBlank { "User" },
+                        size = 40.dp,
+                        borderColor = if (isCurrent) OnAirColors.Terracotta else OnAirColors.Border,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = prof.username.ifBlank { "Jellyfin User" },
+                            color = OnAirColors.Cream,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = prof.displayServerName(),
+                            color = OnAirColors.Muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = if (isCurrent) "Active" else "Switch",
+                        color = if (isCurrent) OnAirColors.SageGreen else OnAirColors.Amber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(
+                                (if (isCurrent) OnAirColors.SageGreen else OnAirColors.Amber).copy(alpha = 0.16f),
+                                RoundedCornerShape(999.dp),
+                            )
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = onAddUser,
+                colors = ButtonDefaults.buttonColors(containerColor = OnAirColors.Terracotta),
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier.weight(1.2f),
+            ) {
+                Icon(Icons.Default.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("+ Add User", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.Logout, contentDescription = null, tint = OnAirColors.Cream, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sign Out", color = OnAirColors.Cream, fontSize = 13.sp)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
 private fun PhoneMovieScheduleSheet(
     baseUrl: String,
     movie: SelectedMovieSheetTarget,
     scheduledDates: List<String>,
     inWatchlist: Boolean,
+    isSaving: Boolean,
     onWatchNow: () -> Unit,
     onScheduleDate: (String) -> Unit,
     onUnscheduleDate: (String) -> Unit,
@@ -1321,18 +1510,26 @@ private fun PhoneMovieScheduleSheet(
             }
         }
 
-        // 1-Tap Quick Schedule Buttons
-        Text("PLAN EVENING MOVIE", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+        // 1-Tap Quick Schedule Buttons (debounced while in-flight to prevent multi-day duplicates)
+        Text(
+            text = if (isSaving) "SAVING SCHEDULE…" else "PLAN EVENING MOVIE",
+            color = if (isSaving) OnAirColors.Amber else OnAirColors.Muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+        )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OnAirFocusableButton(
                 label = "Tonight",
                 selected = today in scheduledDates,
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
                 onClick = { onScheduleDate(today) },
             )
             OnAirFocusableButton(
                 label = "Tomorrow",
                 selected = tomorrow in scheduledDates,
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
                 onClick = { onScheduleDate(tomorrow) },
             )
@@ -1341,12 +1538,14 @@ private fun PhoneMovieScheduleSheet(
             OnAirFocusableButton(
                 label = "Next Friday",
                 selected = nextFri in scheduledDates,
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
                 onClick = { onScheduleDate(nextFri) },
             )
             OnAirFocusableButton(
                 label = "Next Saturday",
                 selected = nextSat in scheduledDates,
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
                 onClick = { onScheduleDate(nextSat) },
             )
@@ -1361,7 +1560,9 @@ private fun PhoneMovieScheduleSheet(
                     label = if (isPlanned) "✓ $label" else label,
                     selected = isPlanned,
                     onClick = {
-                        if (isPlanned) onUnscheduleDate(isoDate) else onScheduleDate(isoDate)
+                        if (!isSaving) {
+                            if (isPlanned) onUnscheduleDate(isoDate) else onScheduleDate(isoDate)
+                        }
                     },
                 )
             }
@@ -1371,7 +1572,7 @@ private fun PhoneMovieScheduleSheet(
         if (scheduledDates.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(scheduledDates) { isoDate ->
-                    OutlinedButton(onClick = { onUnscheduleDate(isoDate) }) {
+                    OutlinedButton(enabled = !isSaving, onClick = { onUnscheduleDate(isoDate) }) {
                         Text(
                             "Unschedule ${MovieDateHelpers.formatShortMovieDate(isoDate)}",
                             color = Color(0xFFFFB8AD),

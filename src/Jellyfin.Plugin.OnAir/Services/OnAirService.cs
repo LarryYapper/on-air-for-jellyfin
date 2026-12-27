@@ -910,27 +910,47 @@ public sealed class OnAirService
     {
         var plan = await _store.UpdateAsync(user.Id, data =>
         {
-            // Prune expired dates older than yesterday to keep JSON tidy while preserving all future dates indefinitely.
-            data.ScheduledMovies.RemoveAll(m => m.Date < localToday.AddDays(-1));
-
-            var existing = data.ScheduledMovies.FirstOrDefault(m => m.MovieId == movieId && m.Date == targetDate);
-            if (existing is not null)
-            {
-                existing.PauseEveningTvOverride = pauseEveningTvOverride;
-            }
-            else
-            {
-                data.ScheduledMovies.Add(new ScheduledMovie
-                {
-                    MovieId = movieId,
-                    Date = targetDate,
-                    PauseEveningTvOverride = pauseEveningTvOverride,
-                    AddedAtUtc = DateTime.UtcNow
-                });
-            }
+            ApplyScheduleMovieToPlan(data, movieId, targetDate, localToday, pauseEveningTvOverride);
         }, cancellationToken).ConfigureAwait(false);
 
         return BuildMoviesPlanResponse(user, plan, localToday);
+    }
+
+    /// <summary>
+    /// Pure mutation helper applied by ScheduleMovieAsync (exposed for unit testing).
+    /// Ensures a movie can only be scheduled once at a time (rescheduling cleanly moves it instead of duplicating).
+    /// </summary>
+    public static void ApplyScheduleMovieToPlan(
+        WatchPlanData data,
+        Guid movieId,
+        DateOnly targetDate,
+        DateOnly localToday,
+        bool? pauseEveningTvOverride = null,
+        DateTime? utcNow = null)
+    {
+        if (movieId == Guid.Empty)
+        {
+            return;
+        }
+
+        data.ScheduledMovies ??= new List<ScheduledMovie>();
+
+        // Prune expired dates older than yesterday to keep JSON tidy while preserving all future dates indefinitely.
+        data.ScheduledMovies.RemoveAll(m => m.Date < localToday.AddDays(-1));
+
+        var existingSameDate = data.ScheduledMovies.FirstOrDefault(m => m.MovieId == movieId && m.Date == targetDate);
+        var addedAtUtc = existingSameDate?.AddedAtUtc ?? (utcNow ?? DateTime.UtcNow);
+
+        // Remove any prior entries for this movie across all dates (and any same-date duplicates) before adding the target date.
+        data.ScheduledMovies.RemoveAll(m => m.MovieId == movieId);
+
+        data.ScheduledMovies.Add(new ScheduledMovie
+        {
+            MovieId = movieId,
+            Date = targetDate,
+            PauseEveningTvOverride = pauseEveningTvOverride,
+            AddedAtUtc = addedAtUtc
+        });
     }
 
     public async Task<MoviesPlanResponseDto> UnscheduleMovieAsync(

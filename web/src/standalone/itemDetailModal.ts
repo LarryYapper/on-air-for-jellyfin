@@ -5,14 +5,13 @@ import { createPosterElement, dayPartIcon, el, ICONS } from '../ui/dom';
 import {
   formatTimeClock,
   prefetchPlaybackPlan,
-  setItemPlayedStatus,
   TICKS_PER_SECOND,
 } from './playback';
 import type { DesktopPlayerPreferences, StandaloneSession } from './types';
 
 export interface ItemDetailCallbacks {
   onPlay: (itemId: string, opts?: { startPositionTicks?: number; forceExternal?: boolean }) => void;
-  onWatchedToggled: () => void;
+  onToggleWatched: (item: DayPlanItem, nextPlayed: boolean) => void;
 }
 
 export class ItemDetailModal {
@@ -171,21 +170,17 @@ export class ItemDetailModal {
         actions.appendChild(extBtn);
       }
 
+      // Instant 0ms Mark Watched / Unwatched — closes immediately and mutates optimistically!
       const watchToggleBtn = el(
         'button',
         'onair-btn-quiet',
         item.isCompleted ? 'Mark Unwatched' : 'Mark Watched',
       );
       watchToggleBtn.type = 'button';
-      watchToggleBtn.addEventListener('click', async () => {
-        watchToggleBtn.disabled = true;
-        try {
-          await setItemPlayedStatus(session, item.itemId, !item.isCompleted);
-          this.close();
-          this.callbacks.onWatchedToggled();
-        } catch {
-          watchToggleBtn.disabled = false;
-        }
+      watchToggleBtn.addEventListener('click', () => {
+        const nextPlayed = !item.isCompleted;
+        this.close();
+        this.callbacks.onToggleWatched(item, nextPlayed);
       });
       actions.appendChild(watchToggleBtn);
     } else {

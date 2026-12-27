@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using OnAir.Desktop.Services;
 
 namespace OnAir.Desktop;
 
@@ -12,13 +13,31 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        using var appMutex = new Mutex(initiallyOwned: false, name: AppMutexName);
-        TryRegisterForRestart();
+        using var appMutex = new Mutex(initiallyOwned: true, name: AppMutexName, out var createdNew);
+        if (!createdNew)
+        {
+            SingleInstanceService.TrySignalExistingInstance();
+            return;
+        }
 
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        try
+        {
+            TryRegisterForRestart();
 
-        GC.KeepAlive(appMutex);
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm());
+        }
+        finally
+        {
+            try
+            {
+                appMutex.ReleaseMutex();
+            }
+            catch
+            {
+                // Ignore if mutex was already released.
+            }
+        }
     }
 
     private static void TryRegisterForRestart()

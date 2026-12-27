@@ -440,29 +440,88 @@
     pointer-events: none;
   }
 
-  .onair-done-badge {
+  .onair-done-badge,
+  .onair-watch-toggle-btn {
     position: absolute;
     inset-block-start: 7px;
     inset-inline-end: 7px;
-    width: 21px;
-    height: 21px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
-    background: var(--onair-green);
-    color: #0e1613;
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 0;
+    z-index: 3;
+  }
+
+  .onair-done-badge {
+    background: var(--onair-green);
+    color: #0e1613;
+  }
+
+  .onair-watch-toggle-btn {
+    border: 1px solid rgba(244, 240, 230, 0.34);
+    background: rgba(16, 18, 17, 0.84);
+    color: var(--onair-ivory);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+    transition: opacity 130ms ease-out, transform 130ms ease-out, background 130ms ease-out, border-color 130ms ease-out, color 130ms ease-out;
+  }
+
+  .onair-home-card-poster:hover .onair-watch-toggle-btn,
+  .onair-home-card-poster:focus-within .onair-watch-toggle-btn,
+  .onair-watch-toggle-btn:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .onair-watch-toggle-btn:hover {
+    background: var(--onair-green);
+    border-color: var(--onair-green);
+    color: #0e1613;
+    transform: scale(1.08);
+  }
+
+  .onair-watch-toggle-btn.is-watched {
+    opacity: 1;
+    pointer-events: auto;
+    background: var(--onair-green);
+    border-color: var(--onair-green);
+    color: #0e1613;
+  }
+
+  .onair-watch-toggle-btn.is-watched:hover {
+    background: #80c4ac;
+    border-color: var(--onair-ivory);
+    box-shadow: 0 0 0 2px rgba(244, 240, 230, 0.35), 0 3px 10px rgba(0, 0, 0, 0.5);
+    transform: scale(1.08);
+  }
+
+  @media (hover: none) {
+    .onair-watch-toggle-btn {
+      opacity: 0.9;
+      pointer-events: auto;
+    }
   }
 
   .onair-airing-pip {
     position: absolute;
-    inset-block-start: 9px;
-    inset-inline-end: 9px;
+    inset-block-end: 8px;
+    inset-inline-end: 8px;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--onair-accent);
     box-shadow: 0 0 0 2px rgba(23, 25, 24, 0.86);
+    pointer-events: none;
+  }
+
+  .onair-airing-pip[hidden],
+  .onair-card-progress[hidden] {
+    display: none;
   }
 
   .onair-upcoming-pill {
@@ -648,14 +707,12 @@
     }
   }
 
-  dialog.onair-planner-modal {
-    width: min(97vw, 1024px);
-    height: min(95vh, 620px);
-  }
-
+  dialog.onair-planner-modal,
   dialog.onair-movie-modal {
-    width: min(97vw, 1024px);
-    height: min(95vh, 620px);
+    width: min(1560px, calc(100vw - 24px));
+    height: min(940px, calc(100vh - 24px));
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
   }
 
   .onair-modal-loading {
@@ -1070,9 +1127,9 @@
   .onair-matrix-grid {
     flex: 1 1 auto;
     display: grid;
-    grid-template-columns: 62px repeat(3, minmax(0, 1fr));
-    grid-template-rows: 30px repeat(7, minmax(68px, 1fr));
-    min-height: 506px;
+    grid-template-columns: 70px repeat(3, minmax(0, 1fr));
+    grid-template-rows: 32px repeat(7, minmax(84px, 1fr));
+    min-height: 620px;
     background: var(--onair-grid-bg);
   }
 
@@ -1228,7 +1285,7 @@
   .onair-cell-tiles {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 7px;
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
@@ -1239,12 +1296,13 @@
     display: none;
   }
 
-  /* Crisp cinema-still poster tiles inside the editorial grid */
+  /* Crisp cinema-still poster tiles inside the editorial grid — scaled generously for desktop */
   .onair-poster-tile {
     position: relative;
     flex: 0 0 auto;
-    width: 36px;
-    height: 52px;
+    width: clamp(50px, min(4.6vw, 6.2vh), 76px);
+    aspect-ratio: 2 / 3;
+    height: auto;
     border-radius: var(--onair-radius-poster);
     overflow: hidden;
     cursor: grab;
@@ -1368,8 +1426,8 @@
   .onair-tile-remove-btn,
   .onair-tile-dup-handle {
     position: absolute;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: 2px;
     border: 0;
     padding: 0;
@@ -1454,8 +1512,8 @@
 
   /* ---------- Flush Hairline Docked Right Inspector ---------- */
   .onair-inspector {
-    flex: 0 0 284px;
-    width: 284px;
+    flex: 0 0 clamp(284px, 21vw, 324px);
+    width: clamp(284px, 21vw, 324px);
     background: var(--onair-inspector-bg);
     border-inline-start: 1px solid var(--onair-border);
     display: flex;
@@ -4659,8 +4717,8 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 8px 7px 9px;
-    min-height: 132px;
+    padding: 9px 8px 10px;
+    min-height: 156px;
     border-inline-end: 1px solid var(--onair-hairline);
     transition: background 120ms ease-out;
     contain: layout style paint;
@@ -4731,7 +4789,7 @@
 
   .onair-movie-cal-empty {
     width: 100%;
-    min-height: 76px;
+    min-height: 92px;
     border-radius: var(--onair-radius-sm);
     border: 1px dashed rgba(244, 240, 230, 0.12);
     background: transparent;
@@ -4754,11 +4812,11 @@
 
   .onair-movie-cal-item {
     position: relative;
-    width: 52px;
+    width: auto;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     cursor: grab;
     user-select: none;
     -webkit-user-select: none;
@@ -4775,8 +4833,9 @@
   }
 
   .onair-movie-cal-poster {
-    width: 50px;
-    height: 74px;
+    width: clamp(58px, 4.6vw, 78px);
+    aspect-ratio: 2 / 3;
+    height: auto;
     border-radius: var(--onair-radius-poster);
     object-fit: cover;
     border: 1.5px solid color-mix(in oklab, var(--onair-amber) 70%, transparent);
@@ -5043,8 +5102,8 @@
   }
 
   .onair-mcard-poster {
-    width: 46px;
-    height: 68px;
+    width: 54px;
+    height: 80px;
     border-radius: var(--onair-radius-poster);
     object-fit: cover;
     flex-shrink: 0;

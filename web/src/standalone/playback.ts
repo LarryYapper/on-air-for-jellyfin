@@ -1,8 +1,43 @@
+import type { DayPlanItem, DayPlanResponse } from '../core/types';
 import { buildJellyfinAuthHeader } from './connection';
 import type { StandaloneSession } from './types';
 
 export const TICKS_PER_SECOND = 10_000_000;
 export const PLAYBACK_PREFETCH_TTL_MS = 20_000;
+
+/**
+ * Pure 0ms optimistic update for marking a DayPlan item watched or unwatched.
+ * Updates both Today and Tomorrow lists if the item appears, clearing resume ticks when marked watched.
+ */
+export function applyOptimisticWatchedToggle(
+  plan: DayPlanResponse,
+  itemId: string,
+  played: boolean,
+): DayPlanResponse {
+  const patchList = (items: DayPlanItem[]): DayPlanItem[] =>
+    items.map((item) =>
+      item.itemId === itemId
+        ? {
+            ...item,
+            isCompleted: played,
+            playbackPositionTicks: played ? 0 : item.playbackPositionTicks,
+            playbackProgressPercent: played ? 0 : item.playbackProgressPercent,
+          }
+        : item,
+    );
+
+  return {
+    ...plan,
+    today: {
+      ...plan.today,
+      items: patchList(plan.today.items),
+    },
+    tomorrow: {
+      ...plan.tomorrow,
+      items: patchList(plan.tomorrow.items),
+    },
+  };
+}
 
 export interface MediaTrackInfo {
   index: number;

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.onair.BuildConfig
 import dev.onair.data.ConnectionKind
+import dev.onair.data.JellyfinApiClient
 import dev.onair.data.PlaybackMode
 import dev.onair.data.ServerConnectionResolver
 import dev.onair.data.ServerProfile
@@ -57,6 +58,8 @@ fun SettingsScreen(
     state: OnAirUiState,
     onUpdatePlayback: (mode: PlaybackMode, preferredClientId: String, externalPackage: String) -> Unit,
     onOpenPlayerWizard: () -> Unit,
+    onSwitchUserProfile: (profileKey: String) -> Unit,
+    onAddUser: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (localUrl: String, remoteUrl: String) -> Unit,
     onSignOut: () -> Unit,
@@ -300,9 +303,99 @@ fun SettingsScreen(
             }
         }
 
-        // --- 3. Jellyfin Server Connection (Single Clean Card: Home URL + Remote URL) ---
+        // --- 3. User Profiles & Jellyfin Server Connection ---
         Spacer(Modifier.height(4.dp))
-        SectionHeader("Server Connection")
+        SectionHeader("Profiles & Server Connection")
+
+        // Saved User Profiles Card (1-tap switching with Jellyfin avatars)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
+                .border(1.dp, OnAirColors.Border, RoundedCornerShape(12.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    val activeAvatar = JellyfinApiClient.userAvatarUrl(
+                        baseUrl = state.session.activeUrl,
+                        userId = state.session.userId,
+                        imageTag = state.session.primaryImageTag,
+                    )
+                    UserAvatarCircle(
+                        avatarUrl = activeAvatar,
+                        displayName = state.session.username.ifBlank { "User" },
+                        size = 40.dp,
+                        borderColor = OnAirColors.Terracotta,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = state.session.username.ifBlank { "Jellyfin User" },
+                            color = OnAirColors.Cream,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "${state.session.savedUsers.size.coerceAtLeast(1)} saved profile(s) · ${state.session.serverName.ifBlank { "Jellyfin" }}",
+                            color = OnAirColors.Muted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                OnAirFocusableButton(
+                    label = "+ Add User",
+                    isTv = isTv,
+                    onClick = onAddUser,
+                )
+            }
+
+            if (state.session.savedUsers.size > 1) {
+                state.session.savedUsers.forEach { prof ->
+                    val isCurrent = prof.resolvedId().equals(state.session.activeUserKey, ignoreCase = true)
+                    val profAvatar = JellyfinApiClient.userAvatarUrl(
+                        baseUrl = prof.primaryUrlForDisplay(),
+                        userId = prof.userId,
+                        imageTag = prof.primaryImageTag,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) OnAirColors.Terracotta.copy(alpha = 0.14f) else OnAirColors.Obsidian.copy(alpha = 0.6f))
+                            .border(
+                                1.dp,
+                                if (isCurrent) OnAirColors.Terracotta.copy(alpha = 0.7f) else OnAirColors.Border,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable(enabled = !isCurrent) { onSwitchUserProfile(prof.resolvedId()) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        UserAvatarCircle(avatarUrl = profAvatar, displayName = prof.username, size = 32.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(prof.username.ifBlank { "User" }, color = OnAirColors.Cream, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(prof.displayServerName(), color = OnAirColors.Muted, fontSize = 11.sp)
+                        }
+                        Text(
+                            text = if (isCurrent) "Active" else "Switch",
+                            color = if (isCurrent) OnAirColors.SageGreen else OnAirColors.Amber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
 
         // Only show server switcher cards if the user actually configured a second Jellyfin server
         if (hasSecondServer) {

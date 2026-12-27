@@ -10,6 +10,24 @@ namespace OnAir.Desktop;
 public sealed class MainForm : Form
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int WmNcHitTest = 0x0084;
+    private const int WmNcLButtonDown = 0x00A1;
+    private const int WmSizing = 0x0214;
+
+    private const int HtCaption = 2;
+    private const int HtLeft = 10;
+    private const int HtRight = 11;
+    private const int HtTop = 12;
+    private const int HtTopLeft = 13;
+    private const int HtTopRight = 14;
+    private const int HtBottom = 15;
+    private const int HtBottomLeft = 16;
+    private const int HtBottomRight = 17;
+
+    // Exposed outer border on MainForm during borderless PiP so WebView2's child HWND
+    // doesn't intercept mouse hover/drag on resize edges & corners.
+    private const int PipResizeBorderPx = 5;
+    private const int PipResizeGripPx = 10;
 
     private static readonly JsonSerializerOptions BridgeJsonOptions = new()
     {
@@ -19,11 +37,19 @@ public sealed class MainForm : Form
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     private readonly AppStateStore _stateStore = new();
     private readonly ExternalPlayerService _externalPlayers = new();
     private readonly UpdateService _updateService = new();
     private readonly ServerDiscoveryService _serverDiscovery = new();
+    private readonly SingleInstanceService _singleInstance = new();
     private readonly FullscreenStateHelper _fullscreen = new();
+    private readonly PipStateHelper _pip = new();
     private readonly WebView2 _webView = new();
     private readonly CancellationTokenSource _shutdownCts = new();
     private LocalStaticServer? _staticServer;
@@ -58,6 +84,8 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
 
         _externalPlayers.PlaybackStopped += OnExternalPlaybackStopped;
+        _singleInstance.ActivationRequested += OnActivationRequested;
+        _singleInstance.StartListening();
 
         HandleCreated += (_, _) => EnableDarkTitleBar();
         Load += async (_, _) => await InitializeAsync();
@@ -66,6 +94,118 @@ public sealed class MainForm : Form
             _shutdownCts.Cancel();
             PersistWindowBounds();
         };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+
+        if (_pip.IsPipActive && Width > 2 && Height > 2)
+        {
+            using var pen = new Pen(Color.FromArgb(64, 59, 54), 1f);
+            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (_pip.IsPipActive)
+        {
+            if (m.Msg == WmNcHitTest)
+            {
+                var hit = HitTestPipResizeBorder(m.LParam);
+                if (hit != 0)
+                {
+                    m.Result = (IntPtr)hit;
+                    return;
+                }
+            }
+            else if (m.Msg == WmSizing && m.LParam != IntPtr.Zero)
+            {
+                var rect = Marshal.PtrToStructure<NativeRect>(m.LParam);
+                var chrome = PipResizeBorderPx * 2;
+                PipStateHelper.AdjustRectToAspectRatio(
+                    ref rect,
+                    m.WParam.ToInt32(),
+                    _pip.AspectRatio,
+                    MinimumSize.Width,
+                    MinimumSize.Height,
+                    chromeWidth: chrome,
+                    chromeHeight: chrome);
+                Marshal.StructureToPtr(rect, m.LParam, fDeleteOld: false);
+                m.Result = (IntPtr)1;
+                return;
+            }
+        }
+
+        base.WndProc(ref m);
+    }
+
+    private int HitTestPipResizeBorder(IntPtr lParam)
+    {
+        var raw = lParam.ToInt64();
+        var screenX = unchecked((short)(raw & 0xFFFF));
+        var screenY = unchecked((short)((raw >> 16) & 0xFFFF));
+        var pt = PointToClient(new Point(screenX, screenY));
+
+        var onLeft = pt.X <= PipResizeGripPx;
+        var onRight = pt.X >= ClientSize.Width - PipResizeGripPx;
+        var onTop = pt.Y <= PipResizeGripPx;
+        var onBottom = pt.Y >= ClientSize.Height - PipResizeGripPx;
+
+        if (onTop && onLeft) return HtTopLeft;
+        if (onTop && onRight) return HtTopRight;
+        if (onBottom && onLeft) return HtBottomLeft;
+        if (onBottom && onRight) return HtBottomRight;
+        if (onLeft) return HtLeft;
+        if (onRight) return HtRight;
+        if (onTop) return HtTop;
+        if (onBottom) return HtBottom;
+        return 0;
+    }
+
+    private void OnActivationRequested()
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+
+                if (!Visible)
+                {
+                    Show();
+                }
+
+                if (WindowState == FormWindowState.Minimized)
+                {
+                    WindowState = FormWindowState.Normal;
+                }
+
+                if (!_pip.IsPipActive)
+                {
+                    var prevTopMost = TopMost;
+                    TopMost = true;
+                    TopMost = prevTopMost;
+                }
+
+                BringToFront();
+                Activate();
+                Focus();
+            });
+        }
+        catch
+        {
+            // Ignore shutdown races.
+        }
     }
 
     private void ApplyWindowIcon()
@@ -169,6 +309,11 @@ public sealed class MainForm : Form
     {
         if (enter)
         {
+            if (_pip.IsPipActive)
+            {
+                ApplyPictureInPicture(enabled: false, aspectRatio: null);
+            }
+
             // Capture the active monitor bounds BEFORE mutating WindowState or FormBorderStyle.
             var screenBounds = Screen.FromControl(this).Bounds;
             var saved = _fullscreen.TryEnter(FormBorderStyle, WindowState, Bounds, RestoreBounds);
@@ -211,6 +356,118 @@ public sealed class MainForm : Form
         }
 
         return _fullscreen.IsFullscreen;
+    }
+
+    private PipStateDto ApplyPictureInPicture(bool enabled, double? aspectRatio)
+    {
+        var wasPip = _pip.IsPipActive;
+        var chrome = PipResizeBorderPx * 2;
+
+        if (enabled)
+        {
+            if (_fullscreen.IsFullscreen)
+            {
+                ApplyFullscreen(false);
+                PostEvent("fullscreenChanged", new { fullscreen = false });
+            }
+
+            var workingArea = Screen.FromControl(this).WorkingArea;
+            var clampedRatio = PipStateHelper.ClampAspectRatio(aspectRatio);
+            var minSize = PipStateHelper.ComputeMinimumPipSize(clampedRatio, chrome, chrome);
+            var entered = _pip.TryEnter(
+                FormBorderStyle,
+                WindowState,
+                Bounds,
+                RestoreBounds,
+                MinimumSize,
+                TopMost,
+                clampedRatio);
+
+            SuspendLayout();
+            try
+            {
+                if (entered is not null)
+                {
+                    WindowState = FormWindowState.Normal;
+                    FormBorderStyle = FormBorderStyle.None;
+                    Padding = new Padding(PipResizeBorderPx);
+                    MinimumSize = minSize;
+                    TopMost = true;
+                    Bounds = PipStateHelper.ComputeInitialPipBounds(workingArea, clampedRatio, chrome, chrome);
+                }
+                else
+                {
+                    // Already in PiP — live-update aspect ratio keeping current right/bottom anchor.
+                    MinimumSize = minSize;
+                    var rect = new NativeRect(Bounds.Left, Bounds.Top, Bounds.Right, Bounds.Bottom);
+                    PipStateHelper.AdjustRectToAspectRatio(
+                        ref rect,
+                        PipStateHelper.WmszTopLeft,
+                        clampedRatio,
+                        minSize.Width,
+                        minSize.Height,
+                        chromeWidth: chrome,
+                        chromeHeight: chrome);
+                    Bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                }
+            }
+            finally
+            {
+                ResumeLayout(performLayout: true);
+                Invalidate();
+            }
+        }
+        else
+        {
+            var restore = _pip.TryExit();
+            if (restore is not null)
+            {
+                SuspendLayout();
+                try
+                {
+                    TopMost = restore.TopMost;
+                    Padding = Padding.Empty;
+                    FormBorderStyle = restore.BorderStyle;
+                    MinimumSize = restore.MinimumSize;
+                    WindowState = FormWindowState.Normal;
+                    Bounds = restore.Bounds;
+                    if (restore.WindowState == FormWindowState.Maximized)
+                    {
+                        WindowState = FormWindowState.Maximized;
+                    }
+                }
+                finally
+                {
+                    ResumeLayout(performLayout: true);
+                    Invalidate();
+                }
+            }
+        }
+
+        if (wasPip != _pip.IsPipActive)
+        {
+            PostEvent("pipChanged", new { enabled = _pip.IsPipActive });
+        }
+
+        return new PipStateDto(_pip.IsPipActive, _pip.AspectRatio);
+    }
+
+    private void StartNativeWindowDrag()
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            ReleaseCapture();
+            SendMessage(Handle, WmNcLButtonDown, (IntPtr)HtCaption, IntPtr.Zero);
+        }
+        catch
+        {
+            // Safe no-op if capture cannot be acquired.
+        }
     }
 
     private static string? ResolveWebRootDirectory()
@@ -258,6 +515,14 @@ public sealed class MainForm : Form
             return;
         }
 
+        if (string.Equals(action, "startWindowDrag", StringComparison.Ordinal))
+        {
+            // Post response BEFORE entering Win32's modal drag loop so WebView2 resolves immediately.
+            PostResponse(requestId, ok: true, result: true);
+            BeginInvoke(StartNativeWindowDrag);
+            return;
+        }
+
         try
         {
             object? result = action switch
@@ -268,6 +533,7 @@ public sealed class MainForm : Form
                 "browseForPlayerExecutable" => BrowseForExecutable(),
                 "launchExternalPlayer" => LaunchExternalAction(payload),
                 "setFullscreen" => SetFullscreenAction(payload),
+                "setPictureInPicture" => SetPictureInPictureAction(payload),
                 "getAppVersion" => new AppVersionDto(UpdateService.GetCurrentAppVersion()),
                 "openExternalUrl" => OpenExternalUrlAction(payload),
                 _ => throw new NotSupportedException($"Unknown bridge action: {action}")
@@ -292,6 +558,24 @@ public sealed class MainForm : Form
 
         var actual = ApplyFullscreen(requested);
         return new { fullscreen = actual };
+    }
+
+    private PipStateDto SetPictureInPictureAction(JsonNode? payload)
+    {
+        var enabled = payload switch
+        {
+            JsonValue val when val.TryGetValue<bool>(out var b) => b,
+            JsonObject obj when obj["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var eb) => eb,
+            _ => !_pip.IsPipActive,
+        };
+
+        double? aspectRatio = null;
+        if (payload is JsonObject pObj && pObj["aspectRatio"] is JsonValue av && av.TryGetValue<double>(out var ar))
+        {
+            aspectRatio = ar;
+        }
+
+        return ApplyPictureInPicture(enabled, aspectRatio);
     }
 
     private object OpenExternalUrlAction(JsonNode? payload)
@@ -505,7 +789,8 @@ public sealed class MainForm : Form
 
     private void PersistWindowBounds()
     {
-        var persistable = _fullscreen.GetPersistableBounds(WindowState, Bounds, RestoreBounds);
+        var persistable = _pip.GetPersistableBounds()
+            ?? _fullscreen.GetPersistableBounds(WindowState, Bounds, RestoreBounds);
         _stateStore.SaveWindowBounds(persistable);
     }
 
@@ -515,6 +800,8 @@ public sealed class MainForm : Form
         {
             _shutdownCts.Cancel();
             _shutdownCts.Dispose();
+            _singleInstance.ActivationRequested -= OnActivationRequested;
+            _singleInstance.Dispose();
             _externalPlayers.PlaybackStopped -= OnExternalPlaybackStopped;
             _updateService.Dispose();
             _staticServer?.Dispose();

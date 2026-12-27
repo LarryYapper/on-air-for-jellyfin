@@ -17,7 +17,9 @@ import { HomeSectionController } from '../ui/homeSection';
 import { MovieModalController } from '../ui/movieModal';
 import { PlannerModalController } from '../ui/plannerModal';
 import { SetupWizardModalController } from '../ui/setupWizardModal';
+import { createUserAvatarElement } from './avatar';
 import {
+  fetchUserProfileInfo,
   installWindowApiClient,
   resolveBestServerUrl,
 } from './connection';
@@ -26,6 +28,7 @@ import { DesktopSettingsModal } from './desktopSettingsModal';
 import { ItemDetailModal } from './itemDetailModal';
 import { renderLoginView } from './loginView';
 import {
+  applyOptimisticWatchedToggle,
   clearPrefetchedPlaybackPlans,
   formatTimeClock,
   reportPlaybackStart,
@@ -33,6 +36,7 @@ import {
   requestPlaybackPlan,
   setItemPlayedStatus,
   TICKS_PER_SECOND,
+  type ResolvedPlaybackPlan,
 } from './playback';
 import { formatActivePlayerSummary } from './playerCatalog';
 import { IntegratedPlayerModal } from './playerModal';
@@ -52,6 +56,7 @@ import type {
   DetectedExternalPlayer,
   DiscoveredJellyfinServer,
   ExternalPlaybackStoppedEvent,
+  PublicJellyfinUser,
   SavedServerProfile,
   ServerProfileRole,
   StandaloneSession,
@@ -59,12 +64,27 @@ import type {
 } from './types';
 import { checkForAppUpdate, type UpdateCheckResult } from './updater';
 
+function makePreviewAvatarUri(bgHex: string, accentHex: string, initials: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgHex}"/><stop offset="100%" stop-color="${accentHex}"/></linearGradient></defs><rect width="80" height="80" rx="40" fill="url(#g)"/><text x="40" y="49" text-anchor="middle" fill="#f4f0e6" font-family="Segoe UI,system-ui,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const PREVIEW_AVATAR_FILIP = makePreviewAvatarUri('#c94a38', '#6b221a', 'F');
+const PREVIEW_AVATAR_ALEX = makePreviewAvatarUri('#3e7b63', '#1c4033', 'A');
+const PREVIEW_AVATAR_MAYA = makePreviewAvatarUri('#4b669c', '#223152', 'M');
+
 const PREVIEW_DISCOVERED_SERVERS: DiscoveredJellyfinServer[] = [
   {
     id: 'mock-lan-1',
     name: 'Home Theater Jellyfin',
     address: 'http://192.168.1.50:8096',
   },
+];
+
+const PREVIEW_PUBLIC_USERS: PublicJellyfinUser[] = [
+  { id: 'mock-user-1', name: 'Filip', primaryImageTag: PREVIEW_AVATAR_FILIP, hasPassword: true },
+  { id: 'mock-user-2', name: 'Alex', primaryImageTag: PREVIEW_AVATAR_ALEX, hasPassword: true },
+  { id: 'mock-user-3', name: 'Maya', primaryImageTag: PREVIEW_AVATAR_MAYA, hasPassword: false },
 ];
 
 const PREVIEW_DETECTED_PLAYERS: DetectedExternalPlayer[] = [
@@ -85,6 +105,34 @@ const PREVIEW_DETECTED_PLAYERS: DetectedExternalPlayer[] = [
     category: 'player',
   },
 ];
+
+const PREVIEW_PLAYER_PLAN: ResolvedPlaybackPlan = {
+  itemId: 'mock-ep-1',
+  mediaSourceId: 'mock-ms-1',
+  playSessionId: 'mock-ps-1',
+  title: 'Severance',
+  subtitle: 'S02E04 · Woe’s Hollow',
+  overview: '',
+  playMethod: 'DirectPlay',
+  isHls: false,
+  streamUrl: '',
+  directRawStreamUrl: '',
+  startPositionTicks: 11_400_000_000,
+  runTimeTicks: 31_800_000_000,
+  audioTracks: [
+    { index: 1, label: 'English 5.1', language: 'eng', codec: 'eac3', isDefault: true, isExternal: false },
+    { index: 2, label: 'Czech Stereo', language: 'ces', codec: 'aac', isDefault: false, isExternal: false },
+  ],
+  subtitleTracks: [
+    { index: 3, label: 'English (SDH)', language: 'eng', codec: 'subrip', isDefault: true, isExternal: false, vttUrl: 'about:blank' },
+    { index: 4, label: 'Czech', language: 'ces', codec: 'subrip', isDefault: false, isExternal: false, vttUrl: 'about:blank' },
+  ],
+  selectedAudioIndex: 1,
+  selectedSubtitleIndex: 3,
+  backdropUrl: null,
+  posterUrl: null,
+  isPlayed: false,
+};
 
 class OnAirStandaloneApp {
   private readonly root: HTMLElement;
@@ -135,8 +183,8 @@ class OnAirStandaloneApp {
       onPlay: (itemId, opts) => {
         void this.startPlayback(itemId, opts);
       },
-      onWatchedToggled: () => {
-        void this.refreshDayPlan(true);
+      onToggleWatched: (item, nextPlayed) => {
+        void this.handleOptimisticWatchedToggle(item, nextPlayed, true);
       },
     });
 
@@ -167,7 +215,11 @@ class OnAirStandaloneApp {
         await this.switchToServerProfile(profileId);
       },
       onAddServerProfile: () => {
-        this.showLogin({ allowCancel: Boolean(this.session), initialRole: 'remote' });
+        this.showLogin({
+          allowCancel: Boolean(this.session),
+          initialRole: 'remote',
+          mode: 'addServer',
+        });
       },
       onRemoveServerProfile: async (profileId) => {
         await this.removeSavedServer(profileId);
@@ -238,6 +290,9 @@ class OnAirStandaloneApp {
         await this.refreshDayPlan(true);
         this.showToast('Show restored to your weekly schedule.');
       },
+      onToggleItemWatched: (item, nextCompleted) => {
+        return this.handleOptimisticWatchedToggle(item, nextCompleted, false);
+      },
     });
   }
 
@@ -268,26 +323,74 @@ class OnAirStandaloneApp {
     this.activeServerId = state.activeServerId;
     this.playerModal.setSubtitleStyle(this.subtitleStyle);
 
-    // Optional preview modes via ?preview=mock | ?preview=login | ?preview=wizard for offline UI inspection.
+    // Optional preview modes via ?preview=mock | ?preview=login | ?preview=wizard | ?preview=player
     const params = new URLSearchParams(window.location.search);
     const preview = params.get('preview');
     if (preview === 'login') {
       this.isPreviewMode = true;
-      this.showLogin({ allowCancel: false });
+      this.showLogin({
+        allowCancel: false,
+        initialLocalUrl: 'http://192.168.1.50:8096',
+        mode: 'signIn',
+      });
       return;
     }
-    if (preview === 'mock' || preview === 'wizard') {
+    if (preview === 'mock' || preview === 'wizard' || preview === 'player') {
       this.isPreviewMode = true;
-      await this.bootMockPreview(preview === 'wizard');
+      await this.bootMockPreview(preview);
       return;
     }
 
     if (!state.session) {
-      this.showLogin({ allowCancel: false });
+      this.showLogin({ allowCancel: false, mode: 'signIn' });
       return;
     }
 
     await this.connectAndEnter(state.session);
+  }
+
+  private async handleOptimisticWatchedToggle(
+    item: DayPlanItem,
+    nextPlayed: boolean,
+    reRenderImmediately: boolean,
+  ): Promise<void> {
+    if (!this.session) return;
+    const prevPlan = this.latestDayPlan;
+
+    if (this.latestDayPlan) {
+      this.latestDayPlan = applyOptimisticWatchedToggle(
+        this.latestDayPlan,
+        item.itemId,
+        nextPlayed,
+      );
+      if (reRenderImmediately) {
+        this.renderWorkspace();
+      } else {
+        // Also keep the desktop Up Next hero banner in sync in 0ms!
+        this.renderWorkspace();
+      }
+    }
+
+    this.showToast(
+      nextPlayed ? `Marked "${item.title}" as watched` : `Marked "${item.title}" as unwatched`,
+    );
+
+    if (this.isPreviewMode) {
+      return;
+    }
+
+    try {
+      await setItemPlayedStatus(this.session, item.itemId, nextPlayed);
+      // Quietly refresh DayPlan in background so Next Up episode advances cleanly.
+      void this.refreshDayPlan(true);
+    } catch (err) {
+      if (prevPlan) {
+        this.latestDayPlan = prevPlan;
+        this.renderWorkspace();
+      }
+      this.showToast(err instanceof Error ? err.message : 'Could not update watched status.');
+      throw err;
+    }
   }
 
   private async connectAndEnter(targetSession: StandaloneSession): Promise<void> {
@@ -318,7 +421,11 @@ class OnAirStandaloneApp {
   private syncActiveProfileSession(session: StandaloneSession): void {
     const active = findServerProfile(this.servers, this.activeServerId);
     if (active) {
-      this.servers = upsertServerProfile(this.servers, { ...active, session });
+      this.servers = upsertServerProfile(this.servers, {
+        ...active,
+        primaryImageTag: session.primaryImageTag ?? active.primaryImageTag ?? null,
+        session,
+      });
       return;
     }
     const role: ServerProfileRole = session.localUrl ? 'home' : 'remote';
@@ -326,16 +433,52 @@ class OnAirStandaloneApp {
       id: createServerProfileId(session, role),
       label: session.serverName || (role === 'home' ? 'Home Server' : 'Remote Server'),
       role,
+      primaryImageTag: session.primaryImageTag ?? null,
       session,
     };
     this.servers = upsertServerProfile(this.servers, created);
     this.activeServerId = created.id;
   }
 
-  private async bootMockPreview(openWizard = false): Promise<void> {
+  private async syncUserAvatarInBackground(): Promise<void> {
+    if (!this.session || this.isPreviewMode) return;
+    const targetSession = this.session;
+    try {
+      const info = await fetchUserProfileInfo(
+        targetSession.activeUrl,
+        targetSession.userId,
+        targetSession.accessToken,
+        targetSession.deviceId,
+      );
+      if (
+        !this.session ||
+        this.session.userId !== targetSession.userId ||
+        this.session.serverId !== targetSession.serverId
+      ) {
+        return;
+      }
+
+      const nextName = info.name || this.session.username;
+      const nextTag = info.primaryImageTag ?? null;
+      if (nextName !== this.session.username || nextTag !== (this.session.primaryImageTag ?? null)) {
+        this.session = {
+          ...this.session,
+          username: nextName,
+          primaryImageTag: nextTag,
+        };
+        this.syncActiveProfileSession(this.session);
+        await this.persist();
+        this.renderWorkspace();
+      }
+    } catch {
+      // Non-fatal: fallback initials avatar remains clean.
+    }
+  }
+
+  private async bootMockPreview(mode: 'mock' | 'wizard' | 'player'): Promise<void> {
     const { installMockJellyfinEnvironment } = await import('../preview/mockServer');
     installMockJellyfinEnvironment();
-    const homeSession: StandaloneSession = {
+    const filipHome: StandaloneSession = {
       localUrl: 'http://192.168.1.50:8096',
       tailscaleUrl: 'http://100.84.12.9:8096',
       activeUrl: 'http://192.168.1.50:8096',
@@ -346,6 +489,14 @@ class OnAirStandaloneApp {
       username: 'Filip',
       accessToken: 'mock-token',
       deviceId: this.deviceId,
+      primaryImageTag: PREVIEW_AVATAR_FILIP,
+    };
+    const alexHome: StandaloneSession = {
+      ...filipHome,
+      userId: 'mock-user-2',
+      username: 'Alex',
+      accessToken: 'mock-token-alex',
+      primaryImageTag: PREVIEW_AVATAR_ALEX,
     };
     const remoteSession: StandaloneSession = {
       localUrl: '',
@@ -354,20 +505,46 @@ class OnAirStandaloneApp {
       connectionKind: 'tailscale',
       serverId: 'mock-server-2',
       serverName: 'Remote Cloud Jellyfin',
-      userId: 'mock-user-2',
-      username: 'Filip',
+      userId: 'mock-user-3',
+      username: 'Maya',
       accessToken: 'mock-token-2',
       deviceId: this.deviceId,
+      primaryImageTag: PREVIEW_AVATAR_MAYA,
     };
     this.servers = [
-      { id: 'home-mock', label: 'Home Server', role: 'home', session: homeSession },
-      { id: 'remote-mock', label: 'Remote Server', role: 'remote', session: remoteSession },
+      {
+        id: 'mock-server-1:mock-user-1',
+        label: 'Home Server',
+        role: 'home',
+        primaryImageTag: PREVIEW_AVATAR_FILIP,
+        session: filipHome,
+      },
+      {
+        id: 'mock-server-1:mock-user-2',
+        label: 'Home Server',
+        role: 'home',
+        primaryImageTag: PREVIEW_AVATAR_ALEX,
+        session: alexHome,
+      },
+      {
+        id: 'mock-server-2:mock-user-3',
+        label: 'Remote Server',
+        role: 'remote',
+        primaryImageTag: PREVIEW_AVATAR_MAYA,
+        session: remoteSession,
+      },
     ];
-    this.activeServerId = 'home-mock';
-    this.session = homeSession;
+    this.activeServerId = 'mock-server-1:mock-user-1';
+    this.session = filipHome;
     await this.enterWorkspace();
-    if (openWizard) {
+    if (mode === 'wizard') {
       await this.openPlayerSetupWizard();
+    } else if (mode === 'player') {
+      await this.playerModal.play(filipHome, PREVIEW_PLAYER_PLAN.itemId, {
+        subtitleStyle: this.subtitleStyle,
+        mockPlan: PREVIEW_PLAYER_PLAN,
+        previewCornerStatus: 'Loading subtitles…',
+      });
     }
   }
 
@@ -402,21 +579,58 @@ class OnAirStandaloneApp {
     });
   }
 
-  private showLogin(opts?: { allowCancel?: boolean; initialRole?: ServerProfileRole }): void {
+  private showLogin(opts?: {
+    allowCancel?: boolean;
+    initialRole?: ServerProfileRole;
+    initialLocalUrl?: string;
+    initialTailscaleUrl?: string;
+    initialLabel?: string;
+    mode?: 'signIn' | 'addUser' | 'addServer';
+  }): void {
     this.cleanupWorkspaceListeners?.();
     this.cleanupWorkspaceListeners = null;
     this.stopLoginPolling?.();
-    document.title = opts?.allowCancel ? 'Add Server | On Air' : 'Sign In | On Air';
+
+    const mode = opts?.mode ?? (opts?.allowCancel ? 'addServer' : 'signIn');
+    document.title =
+      mode === 'addUser'
+        ? 'Switch / Add User | On Air'
+        : mode === 'addServer'
+          ? 'Add Server | On Air'
+          : 'Sign In | On Air';
+
+    const activeProfile = findServerProfile(this.servers, this.activeServerId);
+    const prefillLocal =
+      opts?.initialLocalUrl !== undefined
+        ? opts.initialLocalUrl
+        : mode === 'addUser'
+          ? (this.session?.localUrl ?? '')
+          : mode === 'addServer'
+            ? ''
+            : (this.session?.localUrl ?? '');
+    const prefillRemote =
+      opts?.initialTailscaleUrl !== undefined
+        ? opts.initialTailscaleUrl
+        : mode === 'addUser'
+          ? (this.session?.tailscaleUrl ?? '')
+          : mode === 'addServer'
+            ? ''
+            : (this.session?.tailscaleUrl ?? '');
 
     this.stopLoginPolling = renderLoginView(this.root, {
       deviceId: this.deviceId,
-      initialLocalUrl: opts?.allowCancel ? '' : (this.session?.localUrl ?? ''),
-      initialTailscaleUrl: opts?.allowCancel ? '' : (this.session?.tailscaleUrl ?? ''),
-      initialRole: opts?.initialRole ?? 'home',
+      initialLocalUrl: prefillLocal,
+      initialTailscaleUrl: prefillRemote,
+      initialRole: opts?.initialRole ?? (mode === 'addUser' ? (activeProfile?.role ?? 'home') : 'home'),
+      initialLabel: opts?.initialLabel ?? (mode === 'addUser' ? activeProfile?.label : undefined),
+      mode,
       savedServers: this.servers,
       allowCancel: Boolean(opts?.allowCancel && this.session),
       discoverServersOverride: this.isPreviewMode
         ? async () => PREVIEW_DISCOVERED_SERVERS
+        : undefined,
+      fetchPublicUsersOverride: this.isPreviewMode
+        ? async () => PREVIEW_PUBLIC_USERS
         : undefined,
       onCancel: () => {
         if (this.session) {
@@ -434,6 +648,7 @@ class OnAirStandaloneApp {
           id: createServerProfileId(session, role),
           label,
           role,
+          primaryImageTag: session.primaryImageTag ?? null,
           session,
         };
         this.servers = upsertServerProfile(this.servers, profile);
@@ -441,7 +656,7 @@ class OnAirStandaloneApp {
           this.servers.find(
             (s) =>
               s.id === profile.id ||
-              (s.role === role &&
+              (Boolean(s.session.serverId) &&
                 s.session.serverId === session.serverId &&
                 s.session.userId === session.userId),
           ) ?? profile;
@@ -463,8 +678,16 @@ class OnAirStandaloneApp {
     this.latestDayPlan = null;
     onAirApi.invalidateCaches();
     clearPrefetchedPlaybackPlans();
+
+    if (this.isPreviewMode) {
+      this.session = profile.session;
+      await this.enterWorkspace();
+      this.showToast(`Switched to ${profile.session.username} (${profile.label})`);
+      return;
+    }
+
     await this.connectAndEnter(profile.session);
-    this.showToast(`Switched to ${profile.label}`);
+    this.showToast(`Switched to ${profile.session.username} (${profile.label})`);
   }
 
   private async removeSavedServer(profileId: string): Promise<void> {
@@ -481,7 +704,7 @@ class OnAirStandaloneApp {
     }
     await this.persist();
     this.renderWorkspace();
-    this.showToast('Server profile removed.');
+    this.showToast('Profile removed.');
   }
 
   private renderConnecting(session: StandaloneSession): void {
@@ -496,7 +719,7 @@ class OnAirStandaloneApp {
       el(
         'p',
         'onair-login-sub',
-        `Connecting to ${session.serverName || 'Jellyfin'} (checking Home LAN → Remote)…`,
+        `Connecting as ${session.username} to ${session.serverName || 'Jellyfin'} (checking Home LAN → Remote)…`,
       ),
     );
     this.root.appendChild(box);
@@ -523,7 +746,11 @@ class OnAirStandaloneApp {
 
     const otherServer = this.servers.find((s) => s.id !== this.activeServerId);
     if (otherServer) {
-      const switchBtn = el('button', 'onair-btn-quiet', `Switch to ${otherServer.label}`);
+      const switchBtn = el(
+        'button',
+        'onair-btn-quiet',
+        `Switch to ${otherServer.session.username} (${otherServer.label})`,
+      );
       switchBtn.type = 'button';
       switchBtn.addEventListener('click', () => void this.switchToServerProfile(otherServer.id));
       actions.appendChild(switchBtn);
@@ -531,7 +758,7 @@ class OnAirStandaloneApp {
 
     const signInBtn = el('button', 'onair-btn-quiet', 'Change Server / Sign In');
     signInBtn.type = 'button';
-    signInBtn.addEventListener('click', () => this.showLogin({ allowCancel: false }));
+    signInBtn.addEventListener('click', () => this.showLogin({ allowCancel: false, mode: 'signIn' }));
     actions.append(retryBtn, signInBtn);
 
     box.append(brand, el('p', 'onair-login-sub', reason), actions);
@@ -543,7 +770,10 @@ class OnAirStandaloneApp {
     this.renderWorkspace();
     await this.refreshDayPlan(true);
 
-    // Show the Windows Player Setup Wizard once after first sign-in (focused on reliable external players).
+    // Sync active Jellyfin user's profile picture in background.
+    void this.syncUserAvatarInBackground();
+
+    // Show the Windows Player Setup Wizard once after first sign-in.
     if (!this.playerSetupCompleted && !this.isPreviewMode) {
       window.setTimeout(() => {
         if (!this.playerSetupCompleted && this.session) {
@@ -552,7 +782,7 @@ class OnAirStandaloneApp {
       }, 220);
     }
 
-    // Background prefetch WeekPlan & MoviesPlan + preload all artwork into browser cache so tab/modal switches are instant.
+    // Background prefetch WeekPlan & MoviesPlan + preload artwork gently.
     window.setTimeout(() => {
       void onAirApi
         .getWeekPlan()
@@ -596,7 +826,7 @@ class OnAirStandaloneApp {
       const msg = err instanceof Error ? err.message : 'Failed to load watch plan.';
       if (msg.includes('HTTP 401')) {
         this.showToast('Session expired — please sign in again.');
-        this.showLogin({ allowCancel: false });
+        this.showLogin({ allowCancel: false, mode: 'signIn' });
         return;
       }
       this.showToast(msg);
@@ -657,7 +887,6 @@ class OnAirStandaloneApp {
     switcherMenu.hidden = true;
     switcherMenu.setAttribute('role', 'region');
     switcherMenu.setAttribute('aria-label', 'Switch Jellyfin server');
-
     switcherMenu.appendChild(el('div', 'onair-switcher-heading', 'Servers'));
 
     for (const srv of this.servers) {
@@ -678,7 +907,7 @@ class OnAirStandaloneApp {
         item.appendChild(el('span', 'onair-switcher-check', '✓'));
       }
       item.addEventListener('click', () => {
-        closeSwitcher();
+        closeAllTopPopovers();
         if (!isCur) {
           void this.switchToServerProfile(srv.id);
         }
@@ -686,63 +915,27 @@ class OnAirStandaloneApp {
       switcherMenu.appendChild(item);
     }
 
-    const divider = document.createElement('hr');
-    divider.className = 'onair-switcher-divider';
-    divider.setAttribute('aria-hidden', 'true');
-    switcherMenu.appendChild(divider);
+    const srvDivider = document.createElement('hr');
+    srvDivider.className = 'onair-switcher-divider';
+    srvDivider.setAttribute('aria-hidden', 'true');
+    switcherMenu.appendChild(srvDivider);
 
-    const addBtn = el('button', 'onair-switcher-action', '+ Add Server (Home / Remote)');
-    addBtn.type = 'button';
-    addBtn.addEventListener('click', () => {
-      closeSwitcher();
-      this.showLogin({ allowCancel: true, initialRole: 'remote' });
+    const addSrvBtn = el('button', 'onair-switcher-action', '+ Add Server (Home / Remote)');
+    addSrvBtn.type = 'button';
+    addSrvBtn.addEventListener('click', () => {
+      closeAllTopPopovers();
+      this.showLogin({ allowCancel: true, initialRole: 'remote', mode: 'addServer' });
     });
 
     const manageBtn = el('button', 'onair-switcher-action', 'Manage Server URLs…');
     manageBtn.type = 'button';
     manageBtn.addEventListener('click', () => {
-      closeSwitcher();
+      closeAllTopPopovers();
       this.openSettings('servers');
     });
 
-    switcherMenu.append(addBtn, manageBtn);
+    switcherMenu.append(addSrvBtn, manageBtn);
     switcherWrap.append(switcherBtn, switcherMenu);
-
-    const closeSwitcher = () => {
-      switcherMenu.hidden = true;
-      switcherMenu.classList.remove('is-open');
-      switcherBtn.setAttribute('aria-expanded', 'false');
-    };
-
-    switcherBtn.addEventListener('click', () => {
-      const willOpen = switcherMenu.hidden;
-      if (willOpen) {
-        switcherMenu.hidden = false;
-        switcherMenu.classList.add('is-open');
-        switcherBtn.setAttribute('aria-expanded', 'true');
-      } else {
-        closeSwitcher();
-      }
-    });
-
-    const onDocPointer = (e: PointerEvent) => {
-      if (switcherMenu.hidden) return;
-      const target = e.target as Node | null;
-      if (target && switcherWrap.contains(target)) return;
-      closeSwitcher();
-    };
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !switcherMenu.hidden) {
-        closeSwitcher();
-        switcherBtn.focus();
-      }
-    };
-    document.addEventListener('pointerdown', onDocPointer);
-    document.addEventListener('keydown', onDocKey);
-    this.cleanupWorkspaceListeners = () => {
-      document.removeEventListener('pointerdown', onDocPointer);
-      document.removeEventListener('keydown', onDocKey);
-    };
 
     leftBrand.append(brandTitle, switcherWrap);
 
@@ -781,13 +974,162 @@ class OnAirStandaloneApp {
     refreshBtn.textContent = 'Refresh';
     refreshBtn.addEventListener('click', () => void this.refreshDayPlan(true));
 
-    const settingsBtn = el('button', 'onair-desk-nav-btn');
-    settingsBtn.type = 'button';
-    settingsBtn.append(ICONS.settings(), el('span', '', this.session.username));
-    settingsBtn.title = 'Player, Servers & Updates';
-    settingsBtn.addEventListener('click', () => this.openSettings());
+    // User Profile Switcher button (circular Jellyfin avatar + username + chevron) & popover
+    const profileWrap = el('div', 'onair-profile-switcher-wrap');
+    const profileBtn = el('button', 'onair-desk-nav-btn onair-profile-switcher-btn');
+    profileBtn.type = 'button';
+    profileBtn.setAttribute('aria-expanded', 'false');
+    profileBtn.title = `Signed in as ${this.session.username} — switch profile or open settings`;
 
-    nav.append(plannerBtn, moviesBtn, refreshBtn, settingsBtn);
+    const topAvatar = createUserAvatarElement(
+      this.session.activeUrl,
+      this.session.userId,
+      this.session.username,
+      activeProfile?.primaryImageTag ?? this.session.primaryImageTag,
+      'is-sm',
+    );
+    profileBtn.append(
+      topAvatar,
+      el('span', 'onair-profile-switcher-name', this.session.username),
+      el('span', 'onair-conn-pill-caret', '▾'),
+    );
+
+    const profileMenu = el('div', 'onair-profile-switcher-popover');
+    profileMenu.hidden = true;
+    profileMenu.setAttribute('role', 'region');
+    profileMenu.setAttribute('aria-label', 'Switch user profile');
+    profileMenu.appendChild(el('div', 'onair-switcher-heading', 'Switch User'));
+
+    for (const prof of this.servers) {
+      const isCur = prof.id === this.activeServerId;
+      const row = el('button', `onair-switcher-item${isCur ? ' is-active' : ''}`);
+      row.type = 'button';
+
+      const avatar = createUserAvatarElement(
+        prof.session.activeUrl,
+        prof.session.userId,
+        prof.session.username,
+        prof.primaryImageTag ?? prof.session.primaryImageTag,
+        'is-md',
+      );
+
+      const info = el('span', 'onair-switcher-item-info');
+      info.append(
+        el('span', 'onair-switcher-item-label', prof.session.username),
+        el(
+          'span',
+          'onair-switcher-item-sub',
+          `${prof.label} · ${prof.session.connectionKind === 'local' ? 'Local LAN' : 'Remote'}`,
+        ),
+      );
+
+      row.append(avatar, info);
+      if (isCur) {
+        row.appendChild(el('span', 'onair-switcher-check', '✓'));
+      }
+      row.addEventListener('click', () => {
+        closeAllTopPopovers();
+        if (!isCur) {
+          void this.switchToServerProfile(prof.id);
+        }
+      });
+      profileMenu.appendChild(row);
+    }
+
+    const profDivider = document.createElement('hr');
+    profDivider.className = 'onair-switcher-divider';
+    profDivider.setAttribute('aria-hidden', 'true');
+    profileMenu.appendChild(profDivider);
+
+    const addUserBtn = el('button', 'onair-switcher-action', '+ Add / Switch User');
+    addUserBtn.type = 'button';
+    addUserBtn.addEventListener('click', () => {
+      closeAllTopPopovers();
+      this.showLogin({
+        allowCancel: true,
+        mode: 'addUser',
+        initialLocalUrl: this.session?.localUrl ?? '',
+        initialTailscaleUrl: this.session?.tailscaleUrl ?? '',
+        initialRole: activeProfile?.role ?? 'home',
+        initialLabel: activeProfile?.label,
+      });
+    });
+
+    const openSettingsBtn = el('button', 'onair-switcher-action onair-switcher-action-icon');
+    openSettingsBtn.type = 'button';
+    openSettingsBtn.append(ICONS.settings(), el('span', '', 'Player & Server Settings'));
+    openSettingsBtn.addEventListener('click', () => {
+      closeAllTopPopovers();
+      this.openSettings();
+    });
+
+    const signOutAction = el(
+      'button',
+      'onair-switcher-action onair-btn-muted-danger',
+      `Sign Out (${this.session.username})`,
+    );
+    signOutAction.type = 'button';
+    signOutAction.addEventListener('click', () => {
+      closeAllTopPopovers();
+      void this.signOut();
+    });
+
+    profileMenu.append(addUserBtn, openSettingsBtn, signOutAction);
+    profileWrap.append(profileBtn, profileMenu);
+
+    const closeAllTopPopovers = () => {
+      switcherMenu.hidden = true;
+      switcherMenu.classList.remove('is-open');
+      switcherBtn.setAttribute('aria-expanded', 'false');
+      profileMenu.hidden = true;
+      profileMenu.classList.remove('is-open');
+      profileBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    switcherBtn.addEventListener('click', () => {
+      const willOpen = switcherMenu.hidden;
+      closeAllTopPopovers();
+      if (willOpen) {
+        switcherMenu.hidden = false;
+        switcherMenu.classList.add('is-open');
+        switcherBtn.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    profileBtn.addEventListener('click', () => {
+      const willOpen = profileMenu.hidden;
+      closeAllTopPopovers();
+      if (willOpen) {
+        profileMenu.hidden = false;
+        profileMenu.classList.add('is-open');
+        profileBtn.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    const onDocPointer = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (switcherWrap.contains(target) || profileWrap.contains(target)) return;
+      if (!switcherMenu.hidden || !profileMenu.hidden) {
+        closeAllTopPopovers();
+      }
+    };
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (!switcherMenu.hidden || !profileMenu.hidden)) {
+        const wasProfile = !profileMenu.hidden;
+        closeAllTopPopovers();
+        if (wasProfile) profileBtn.focus();
+        else switcherBtn.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onDocPointer);
+    document.addEventListener('keydown', onDocKey);
+    this.cleanupWorkspaceListeners = () => {
+      document.removeEventListener('pointerdown', onDocPointer);
+      document.removeEventListener('keydown', onDocKey);
+    };
+
+    nav.append(plannerBtn, moviesBtn, refreshBtn, profileWrap);
     header.append(leftBrand, nav);
 
     const main = el('main', 'onair-desktop-main');
@@ -1006,7 +1348,7 @@ class OnAirStandaloneApp {
     onAirApi.invalidateCaches();
     clearPrefetchedPlaybackPlans();
     await this.persist();
-    this.showLogin({ allowCancel: false });
+    this.showLogin({ allowCancel: false, mode: 'signIn' });
   }
 
   private showToast(message: string): void {

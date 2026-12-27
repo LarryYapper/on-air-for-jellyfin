@@ -38,6 +38,23 @@ type PopoverKind = 'audio' | 'subtitles' | 'speed';
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
+/**
+ * Computes a clamped aspect ratio (`0.5`..`3.0`) for fixed-ratio Picture-in-Picture,
+ * falling back cleanly to `16 / 9` when video dimensions are not yet known.
+ */
+export function computeVideoAspectRatio(videoWidth: number, videoHeight: number): number {
+  if (
+    Number.isFinite(videoWidth) &&
+    Number.isFinite(videoHeight) &&
+    videoWidth > 0 &&
+    videoHeight > 0
+  ) {
+    const ratio = videoWidth / videoHeight;
+    return Math.max(0.5, Math.min(3.0, ratio));
+  }
+  return 16 / 9;
+}
+
 function makeSvg(size: number, children: string, fill = 'none', strokeWidth = 1.9): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -56,6 +73,7 @@ function makeSvg(size: number, children: string, fill = 'none', strokeWidth = 1.
 
 const PLAYER_ICONS = {
   back: () => makeSvg(18, '<path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/>'),
+  close: (size = 16) => makeSvg(size, '<path d="M18 6L6 18"/><path d="M6 6l12 12"/>'),
   play: (size = 20) =>
     makeSvg(size, '<path d="M7.5 5.25a1 1 0 0 1 1.52-.85l10.2 6.75a1 1 0 0 1 0 1.7l-10.2 6.75A1 1 0 0 1 7.5 18.75z"/>', 'currentColor'),
   pause: (size = 20) =>
@@ -85,6 +103,16 @@ const PLAYER_ICONS = {
     ),
   speed: () =>
     makeSvg(18, '<path d="M12 14l4-4"/><path d="M4.6 17a8.5 8.5 0 1 1 14.8 0"/><circle cx="12" cy="14" r="1.4" fill="currentColor" stroke="none"/>'),
+  pipEnter: () =>
+    makeSvg(
+      19,
+      '<rect x="2.5" y="4.5" width="19" height="15" rx="2.2"/><rect x="11.5" y="11" width="7.5" height="5.5" rx="1.2" fill="currentColor" stroke="none"/>',
+    ),
+  pipExit: () =>
+    makeSvg(
+      19,
+      '<rect x="2.5" y="4.5" width="19" height="15" rx="2.2"/><path d="M14 14L8 8"/><path d="M8 12.5V8h4.5"/>',
+    ),
   fullscreenEnter: () =>
     makeSvg(19, '<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>'),
   fullscreenExit: () =>
@@ -107,12 +135,18 @@ export class IntegratedPlayerModal {
   private fsChangeHandler: (() => void) | null = null;
   private docPointerHandler: ((e: PointerEvent) => void) | null = null;
   private unsubHostFs: (() => void) | null = null;
+  private unsubHostPip: (() => void) | null = null;
   private isClosing = false;
   private isFullscreen = false;
+  private isPip = false;
   private activePopover: PopoverKind | null = null;
   private fsBtnRef: HTMLButtonElement | null = null;
+  private pipBtnRef: HTMLButtonElement | null = null;
+  private pipPlayBtnRef: HTMLButtonElement | null = null;
   private spinnerOverlay: HTMLElement | null = null;
   private spinnerTextEl: HTMLElement | null = null;
+  private cornerStatusPill: HTMLElement | null = null;
+  private cornerStatusTextEl: HTMLElement | null = null;
   private closePopoversFn: (() => void) | null = null;
 
   constructor(callbacks: PlayerModalCallbacks) {
@@ -129,12 +163,18 @@ export class IntegratedPlayerModal {
   public async play(
     session: StandaloneSession,
     itemId: string,
-    opts?: { startPositionTicks?: number; subtitleStyle?: SubtitleStylePreferences },
+    opts?: {
+      startPositionTicks?: number;
+      subtitleStyle?: SubtitleStylePreferences;
+      mockPlan?: ResolvedPlaybackPlan;
+      previewCornerStatus?: string;
+    },
   ): Promise<void> {
     this.closeInternal(false);
     this.session = session;
     this.isClosing = false;
     this.isFullscreen = Boolean(document.fullscreenElement);
+    this.isPip = false;
     if (opts?.subtitleStyle) {
       this.subtitleStyle = { ...opts.subtitleStyle };
     }
@@ -164,6 +204,10 @@ export class IntegratedPlayerModal {
         this.closePopoversFn();
         return;
       }
+      if (this.isPip) {
+        void this.setPipState(false);
+        return;
+      }
       if (this.isFullscreen) {
         void this.setFullscreenState(false);
         return;
@@ -178,6 +222,13 @@ export class IntegratedPlayerModal {
       });
     }
 
+    if (window.__onAirDesktop?.onPipChanged) {
+      this.unsubHostPip = window.__onAirDesktop.onPipChanged((evt) => {
+        this.isPip = Boolean(evt.enabled);
+        this.syncPipUi();
+      });
+    }
+
     this.fsChangeHandler = () => {
       if (!window.__onAirDesktop?.isNativeDesktop) {
         this.isFullscreen = Boolean(document.fullscreenElement);
@@ -187,12 +238,18 @@ export class IntegratedPlayerModal {
     document.addEventListener('fullscreenchange', this.fsChangeHandler);
 
     try {
-      const plan = await requestPlaybackPlan(session, itemId, {
-        startPositionTicks: opts?.startPositionTicks,
-      });
+      const plan =
+        opts?.mockPlan ??
+        (await requestPlaybackPlan(session, itemId, {
+          startPositionTicks: opts?.startPositionTicks,
+        }));
       if (this.isClosing || this.dialog !== dialog) return;
       this.currentPlan = plan;
-      this.mountPlayerUi(stage, plan);
+      this.mountPlayerUi(stage, plan, Boolean(opts?.mockPlan));
+      if (opts?.previewCornerStatus) {
+        this.setLoadingState(false);
+        this.setCornerStatus(true, opts.previewCornerStatus);
+      }
     } catch (err) {
       if (this.isClosing || this.dialog !== dialog) return;
       stage.replaceChildren();
@@ -219,6 +276,17 @@ export class IntegratedPlayerModal {
     return { overlay, label };
   }
 
+  private createCornerStatusPill(): { pill: HTMLElement; label: HTMLElement } {
+    const pill = el('div', 'onair-player-status-pill');
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+    const miniSpin = el('span', 'onair-mini-spinner');
+    miniSpin.setAttribute('aria-hidden', 'true');
+    const label = el('span', 'onair-player-status-pill-text', 'Loading subtitles…');
+    pill.append(miniSpin, label);
+    return { pill, label };
+  }
+
   private setLoadingState(visible: boolean, message?: string): void {
     if (!this.spinnerOverlay) return;
     if (message && this.spinnerTextEl) {
@@ -227,7 +295,19 @@ export class IntegratedPlayerModal {
     this.spinnerOverlay.classList.toggle('is-visible', visible);
   }
 
+  private setCornerStatus(visible: boolean, message?: string): void {
+    if (!this.cornerStatusPill) return;
+    if (message && this.cornerStatusTextEl) {
+      this.cornerStatusTextEl.textContent = message;
+    }
+    this.cornerStatusPill.classList.toggle('is-visible', visible);
+  }
+
   private async setFullscreenState(enter: boolean): Promise<void> {
+    if (enter && this.isPip) {
+      await this.setPipState(false);
+    }
+
     if (window.__onAirDesktop?.isNativeDesktop && window.__onAirDesktop.setFullscreen) {
       try {
         const res = await window.__onAirDesktop.setFullscreen(enter);
@@ -253,6 +333,48 @@ export class IntegratedPlayerModal {
     this.syncFullscreenButton();
   }
 
+  private async setPipState(enter: boolean): Promise<void> {
+    if (enter) {
+      this.closePopoversFn?.();
+    }
+
+    if (window.__onAirDesktop?.isNativeDesktop && window.__onAirDesktop.setPictureInPicture) {
+      const ratio = computeVideoAspectRatio(
+        this.video?.videoWidth ?? 0,
+        this.video?.videoHeight ?? 0,
+      );
+      try {
+        const res = await window.__onAirDesktop.setPictureInPicture(enter, ratio);
+        this.isPip = Boolean(res?.enabled ?? enter);
+        if (this.isPip) {
+          this.isFullscreen = false;
+          this.syncFullscreenButton();
+        }
+      } catch {
+        this.isPip = false;
+      }
+      this.syncPipUi();
+      return;
+    }
+
+    // Browser Document/Video Picture-in-Picture fallback when outside native Windows host.
+    const vid = this.video as (HTMLVideoElement & {
+      requestPictureInPicture?: () => Promise<unknown>;
+    }) | null;
+    try {
+      if (!enter && document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        this.isPip = false;
+      } else if (enter && vid?.requestPictureInPicture) {
+        await vid.requestPictureInPicture();
+        this.isPip = true;
+      }
+    } catch {
+      this.isPip = Boolean(document.pictureInPictureElement);
+    }
+    this.syncPipUi();
+  }
+
   private syncFullscreenButton(): void {
     this.stage?.classList.toggle('is-fullscreen', this.isFullscreen);
     if (!this.fsBtnRef) return;
@@ -264,7 +386,27 @@ export class IntegratedPlayerModal {
     this.fsBtnRef.title = this.isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)';
   }
 
-  private mountPlayerUi(stage: HTMLElement, plan: ResolvedPlaybackPlan): void {
+  private syncPipUi(): void {
+    this.stage?.classList.toggle('is-pip-mode', this.isPip);
+    if (this.isPip) {
+      this.closePopoversFn?.();
+    }
+    if (!this.pipBtnRef) return;
+    this.pipBtnRef.replaceChildren(this.isPip ? PLAYER_ICONS.pipExit() : PLAYER_ICONS.pipEnter());
+    this.pipBtnRef.setAttribute(
+      'aria-label',
+      this.isPip ? 'Exit Picture-in-Picture' : 'Enter Picture-in-Picture',
+    );
+    this.pipBtnRef.setAttribute('aria-pressed', String(this.isPip));
+    this.pipBtnRef.classList.toggle('is-active-feature', this.isPip);
+    this.pipBtnRef.title = this.isPip ? 'Exit Picture-in-Picture (P)' : 'Picture-in-Picture (P)';
+  }
+
+  private mountPlayerUi(
+    stage: HTMLElement,
+    plan: ResolvedPlaybackPlan,
+    isMockPreview = false,
+  ): void {
     if (this.docPointerHandler) {
       document.removeEventListener('pointerdown', this.docPointerHandler);
       this.docPointerHandler = null;
@@ -307,11 +449,56 @@ export class IntegratedPlayerModal {
       video.appendChild(track);
     }
 
-    // Centered cinema loading/buffering overlay
+    // Centered cinema spinner ONLY for initial stream start & video buffering
     const { overlay, label } = this.createSpinnerOverlay('Starting stream…');
     this.spinnerOverlay = overlay;
     this.spinnerTextEl = label;
-    this.setLoadingState(true, 'Starting stream…');
+    this.setLoadingState(!isMockPreview, 'Starting stream…');
+
+    // Bottom-right unobtrusive floating pill for subtitle loading & audio track switching
+    const { pill: cornerPill, label: cornerLabel } = this.createCornerStatusPill();
+    this.cornerStatusPill = cornerPill;
+    this.cornerStatusTextEl = cornerLabel;
+
+    // Minimal hover-only PiP overlay (shown ONLY when stage.is-pip-mode is active)
+    const pipOverlay = el('div', 'onair-pip-overlay');
+    const pipDragSurface = el('div', 'onair-pip-drag-surface');
+    pipDragSurface.title = 'Drag to move floating window';
+    pipDragSurface.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest('button')) return;
+      void window.__onAirDesktop?.startWindowDrag?.();
+    });
+
+    const pipControls = el('div', 'onair-pip-controls');
+    const pipPlayBtn = el('button', 'onair-pip-btn is-primary');
+    pipPlayBtn.type = 'button';
+    pipPlayBtn.setAttribute('aria-label', 'Pause');
+    pipPlayBtn.appendChild(PLAYER_ICONS.pause(16));
+    this.pipPlayBtnRef = pipPlayBtn;
+
+    const pipExitBtn = el('button', 'onair-pip-btn');
+    pipExitBtn.type = 'button';
+    pipExitBtn.setAttribute('aria-label', 'Return to full window');
+    pipExitBtn.title = 'Return to full window (P)';
+    pipExitBtn.appendChild(PLAYER_ICONS.pipExit());
+    pipExitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.setPipState(false);
+    });
+
+    const pipCloseBtn = el('button', 'onair-pip-btn');
+    pipCloseBtn.type = 'button';
+    pipCloseBtn.setAttribute('aria-label', 'Close player');
+    pipCloseBtn.title = 'Close player';
+    pipCloseBtn.appendChild(PLAYER_ICONS.close(15));
+    pipCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.close();
+    });
+
+    pipControls.append(pipPlayBtn, pipExitBtn, pipCloseBtn);
+    pipOverlay.append(pipDragSurface, pipControls);
 
     // Top HUD
     const topHud = el('div', 'onair-player-hud-top');
@@ -416,7 +603,7 @@ export class IntegratedPlayerModal {
       this.sendProgress();
     });
 
-    // Volume cluster (dynamic mute icon + smooth compact slider)
+    // Volume cluster
     const volCluster = el('div', 'onair-player-vol-cluster');
     const muteBtn = el('button', 'onair-cinema-icon-btn');
     muteBtn.type = 'button';
@@ -465,7 +652,7 @@ export class IntegratedPlayerModal {
 
     leftCtrls.append(playPauseBtn, skipBackBtn, skipFwdBtn, volCluster);
 
-    // Popover registry (only one open at a time, stays tethered above right controls)
+    // Popover registry
     const popovers = new Map<PopoverKind, { trigger: HTMLButtonElement; panel: HTMLElement }>();
 
     const closeAllPopovers = () => {
@@ -569,7 +756,7 @@ export class IntegratedPlayerModal {
       subBtn.type = 'button';
       subBtn.setAttribute('aria-label', 'Subtitles and caption styling');
       subBtn.setAttribute('aria-expanded', 'false');
-      subBtn.title = 'Subtitles & Style';
+      subBtn.title = 'Subtitles & Style (C)';
       subBtn.appendChild(PLAYER_ICONS.subtitles());
 
       const subPanel = el('div', 'onair-player-popover onair-player-sub-popover');
@@ -604,7 +791,6 @@ export class IntegratedPlayerModal {
       tracksTabBtn.addEventListener('click', () => switchSubTab('tracks'));
       styleTabBtn.addEventListener('click', () => switchSubTab('style'));
 
-      // Populate subtitle track items
       const subList = el('div', 'onair-player-popover-list');
       const trackButtons = new Map<string, HTMLButtonElement>();
 
@@ -636,21 +822,20 @@ export class IntegratedPlayerModal {
           }
         }
 
+        // Show subtle bottom-right pill (NOT center spinner) while subtitles load!
         if (showLoadFeedback && matchingTrackEl && matchingTrackEl.readyState < 2) {
-          this.setLoadingState(true, 'Loading subtitles…');
+          this.setCornerStatus(true, 'Loading subtitles…');
           let done = false;
           const finish = () => {
             if (done) return;
             done = true;
-            if (!video.paused && video.readyState >= 3) {
-              this.setLoadingState(false);
-            } else if (video.readyState >= 2) {
-              this.setLoadingState(false);
-            }
+            this.setCornerStatus(false);
           };
           matchingTrackEl.addEventListener('load', finish, { once: true });
           matchingTrackEl.addEventListener('error', finish, { once: true });
           window.setTimeout(finish, 2400);
+        } else if (wanted === 'off') {
+          this.setCornerStatus(false);
         }
       };
 
@@ -686,7 +871,6 @@ export class IntegratedPlayerModal {
         );
       }
 
-      // Apply initial subtitle track selection
       const initialSubKey =
         plan.selectedSubtitleIndex !== null &&
         vttSubs.some((s) => s.index === plan.selectedSubtitleIndex)
@@ -694,7 +878,7 @@ export class IntegratedPlayerModal {
           : 'off';
       window.setTimeout(() => applySubtitleSelection(initialSubKey, false), 120);
 
-      // Populate Subtitle Style editor + live preview
+      // Subtitle Style editor + live stroked preview
       const previewBox = el('div', 'onair-sub-style-preview');
       const previewSample = el('span', 'onair-sub-style-sample', 'The broadcast begins tonight.');
       previewBox.appendChild(previewSample);
@@ -908,7 +1092,17 @@ export class IntegratedPlayerModal {
       popovers.set('speed', { trigger: speedBtn, panel: speedPanel });
     }
 
-    // 4. Fullscreen icon button
+    // 4. Picture-in-Picture (PiP) icon button right next to Fullscreen
+    const pipBtn = el('button', 'onair-cinema-icon-btn onair-cinema-pip-btn');
+    pipBtn.type = 'button';
+    this.pipBtnRef = pipBtn;
+    this.syncPipUi();
+    pipBtn.addEventListener('click', () => {
+      void this.setPipState(!this.isPip);
+    });
+    rightCtrls.appendChild(pipBtn);
+
+    // 5. Fullscreen icon button
     const fsBtn = el('button', 'onair-cinema-icon-btn');
     fsBtn.type = 'button';
     this.fsBtnRef = fsBtn;
@@ -921,7 +1115,7 @@ export class IntegratedPlayerModal {
     controlsRow.append(leftCtrls, rightCtrls);
     bottomHud.append(scrubRow, controlsRow);
 
-    stage.append(video, overlay, topHud, bottomHud);
+    stage.append(video, overlay, cornerPill, pipOverlay, topHud, bottomHud);
 
     const togglePlay = () => {
       if (this.activePopover) {
@@ -936,14 +1130,32 @@ export class IntegratedPlayerModal {
     };
 
     playPauseBtn.addEventListener('click', togglePlay);
-    video.addEventListener('click', togglePlay);
+    pipPlayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      togglePlay();
+    });
+    video.addEventListener('click', () => {
+      if (!this.isPip) {
+        togglePlay();
+      }
+    });
     video.addEventListener('dblclick', () => {
-      void this.setFullscreenState(!this.isFullscreen);
+      if (this.isPip) {
+        void this.setPipState(false);
+      } else {
+        void this.setFullscreenState(!this.isFullscreen);
+      }
     });
 
     const syncPlayIcon = (playing: boolean) => {
       playPauseBtn.replaceChildren(playing ? PLAYER_ICONS.pause(20) : PLAYER_ICONS.play(20));
       playPauseBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      if (this.pipPlayBtnRef) {
+        this.pipPlayBtnRef.replaceChildren(
+          playing ? PLAYER_ICONS.pause(16) : PLAYER_ICONS.play(16),
+        );
+        this.pipPlayBtnRef.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      }
     };
 
     video.addEventListener('play', () => {
@@ -1043,6 +1255,10 @@ export class IntegratedPlayerModal {
           e.preventDefault();
           void this.setFullscreenState(!this.isFullscreen);
           break;
+        case 'p':
+          e.preventDefault();
+          void this.setPipState(!this.isPip);
+          break;
         case 'm':
           e.preventDefault();
           video.muted = !video.muted;
@@ -1051,12 +1267,16 @@ export class IntegratedPlayerModal {
           break;
         case 'c':
           e.preventDefault();
-          togglePopover('subtitles');
+          if (!this.isPip) {
+            togglePopover('subtitles');
+          }
           break;
         case 'escape':
           e.preventDefault();
           if (this.activePopover) {
             closeAllPopovers();
+          } else if (this.isPip) {
+            void this.setPipState(false);
           } else if (this.isFullscreen) {
             void this.setFullscreenState(false);
           } else {
@@ -1067,16 +1287,15 @@ export class IntegratedPlayerModal {
     };
     window.addEventListener('keydown', this.keyHandler);
 
-    // Attach media stream (optimized hls.js or Direct Play native)
-    this.attachStream(video, plan);
-
-    // Report playback start & periodic heartbeat every 10s
-    if (this.session) {
-      void reportPlaybackStart(this.session, plan, plan.startPositionTicks);
-      if (this.progressTimer !== null) {
-        window.clearInterval(this.progressTimer);
+    if (!isMockPreview) {
+      this.attachStream(video, plan);
+      if (this.session) {
+        void reportPlaybackStart(this.session, plan, plan.startPositionTicks);
+        if (this.progressTimer !== null) {
+          window.clearInterval(this.progressTimer);
+        }
+        this.progressTimer = window.setInterval(() => this.sendProgress(), 10_000);
       }
-      this.progressTimer = window.setInterval(() => this.sendProgress(), 10_000);
     }
   }
 
@@ -1124,7 +1343,8 @@ export class IntegratedPlayerModal {
   ): Promise<void> {
     if (!this.session || !this.currentPlan) return;
     const oldPlan = this.currentPlan;
-    this.setLoadingState(true, 'Switching audio track…');
+    // Unobtrusive bottom-right pill instead of blocking center of screen!
+    this.setCornerStatus(true, 'Switching audio track…');
     this.destroyHls();
     try {
       const nextPlan = await requestPlaybackPlan(this.session, oldPlan.itemId, {
@@ -1137,7 +1357,7 @@ export class IntegratedPlayerModal {
       this.currentPlan = nextPlan;
       this.mountPlayerUi(stage, nextPlan);
     } catch {
-      this.setLoadingState(false);
+      this.setCornerStatus(false);
     }
   }
 
@@ -1186,7 +1406,7 @@ export class IntegratedPlayerModal {
     }
   }
 
-  private closeInternal(exitFullscreen: boolean): void {
+  private closeInternal(exitWindowModes: boolean): void {
     this.clearHudTimer();
     if (this.progressTimer !== null) {
       window.clearInterval(this.progressTimer);
@@ -1206,19 +1426,34 @@ export class IntegratedPlayerModal {
     }
     this.unsubHostFs?.();
     this.unsubHostFs = null;
+    this.unsubHostPip?.();
+    this.unsubHostPip = null;
 
-    if (exitFullscreen) {
+    if (exitWindowModes) {
+      if (this.isPip) {
+        if (window.__onAirDesktop?.setPictureInPicture) {
+          void window.__onAirDesktop.setPictureInPicture(false).catch(() => {});
+        } else if (document.pictureInPictureElement) {
+          void document.exitPictureInPicture().catch(() => {});
+        }
+      }
       if (this.isFullscreen && window.__onAirDesktop?.setFullscreen) {
         void window.__onAirDesktop.setFullscreen(false).catch(() => {});
       } else if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
       }
     }
+
     this.isFullscreen = false;
+    this.isPip = false;
     this.activePopover = null;
     this.fsBtnRef = null;
+    this.pipBtnRef = null;
+    this.pipPlayBtnRef = null;
     this.spinnerOverlay = null;
     this.spinnerTextEl = null;
+    this.cornerStatusPill = null;
+    this.cornerStatusTextEl = null;
     this.closePopoversFn = null;
     this.stage = null;
 

@@ -334,6 +334,90 @@ fun TvOverlayToast(
 }
 
 /**
+ * Circular Jellyfin user profile avatar with Coil `AsyncImage` and warm obsidian/terracotta initials fallback.
+ */
+@Composable
+fun UserAvatarCircle(
+    avatarUrl: String?,
+    displayName: String,
+    size: Dp = 36.dp,
+    borderColor: Color = OnAirColors.Border,
+    borderWidth: Dp = 1.5.dp,
+    modifier: Modifier = Modifier,
+) {
+    val initials = remember(displayName) {
+        val parts = displayName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        when {
+            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
+            parts.size == 1 -> parts[0].take(2).uppercase()
+            else -> "?"
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(OnAirColors.FocusFill)
+            .border(borderWidth, borderColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initials,
+            color = OnAirColors.Cream,
+            fontSize = (size.value * 0.36f).sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/**
+ * Focusable circular User Profile Switcher button for Phone & TV top bars.
+ */
+@Composable
+fun UserAvatarTopBarButton(
+    avatarUrl: String?,
+    displayName: String,
+    isTv: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = if (isTv) 40.dp else 34.dp,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused && isTv) 1.12f else 1f,
+        label = "avatarTopScale",
+    )
+
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .clip(CircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        UserAvatarCircle(
+            avatarUrl = avatarUrl,
+            displayName = displayName,
+            size = size,
+            borderColor = if (focused) OnAirColors.Terracotta else OnAirColors.Terracotta.copy(alpha = 0.55f),
+            borderWidth = if (focused) 2.5.dp else 1.5.dp,
+        )
+    }
+}
+
+/**
  * Unmistakable TV-friendly text input wrapper with bright 3dp terracotta focus border & `▸` label prefix.
  */
 @Composable

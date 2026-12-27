@@ -1,13 +1,16 @@
 import { el, ICONS } from '../ui/dom';
+import { createUserAvatarElement } from './avatar';
 import {
   authenticateByName,
   authenticateWithQuickConnect,
+  fetchPublicUsers,
   initiateQuickConnect,
   pollQuickConnect,
   resolveBestServerUrl,
 } from './connection';
 import type {
   DiscoveredJellyfinServer,
+  PublicJellyfinUser,
   SavedServerProfile,
   ServerProfileRole,
   StandaloneSession,
@@ -25,9 +28,12 @@ export interface LoginViewOptions {
   initialLocalUrl?: string;
   initialTailscaleUrl?: string;
   initialRole?: ServerProfileRole;
+  initialLabel?: string;
+  mode?: 'signIn' | 'addUser' | 'addServer';
   savedServers?: SavedServerProfile[];
   allowCancel?: boolean;
   discoverServersOverride?: () => Promise<DiscoveredJellyfinServer[]>;
+  fetchPublicUsersOverride?: (baseUrl: string) => Promise<PublicJellyfinUser[]>;
   onCancel?: () => void;
   onSelectSavedServer?: (profileId: string) => void;
   onAuthenticated: (payload: LoginAuthenticatedPayload) => void;
@@ -39,6 +45,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   let authMode: 'password' | 'quickConnect' = 'password';
   let selectedRole: ServerProfileRole = options.initialRole ?? 'home';
   let pollTimer: number | null = null;
+  let publicUsersDebounce: number | null = null;
   let activeSecret: string | null = null;
   let activeQcBaseUrl: string | null = null;
   let disposed = false;
@@ -48,6 +55,10 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     if (pollTimer !== null) {
       window.clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (publicUsersDebounce !== null) {
+      window.clearTimeout(publicUsersDebounce);
+      publicUsersDebounce = null;
     }
     activeSecret = null;
     activeQcBaseUrl = null;
@@ -74,28 +85,30 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   lamp.setAttribute('aria-hidden', 'true');
   const heading = el('h1', 'onair-login-title');
   heading.append(lamp, el('span', 'onair-home-title-text', 'On Air'));
-  brand.append(
-    heading,
-    el(
-      'p',
-      'onair-login-sub',
-      options.allowCancel
+  const subCopy =
+    options.mode === 'addUser'
+      ? 'Sign in with another Jellyfin user profile on this server (or pick one below).'
+      : options.allowCancel
         ? 'Add a Home (Local LAN) or Remote (Tailscale / Public) Jellyfin server profile.'
-        : 'Connect to your Jellyfin server over Local LAN, Tailscale, or public HTTPS.',
-    ),
-  );
+        : 'Connect to your Jellyfin server over Local LAN, Tailscale, or public HTTPS.';
+  brand.append(heading, el('p', 'onair-login-sub', subCopy));
 
-  // Quick-switch existing saved servers if any exist
+  // Quick-switch existing saved user profiles with circular Jellyfin avatars
   if (options.savedServers && options.savedServers.length > 0 && options.onSelectSavedServer) {
     const savedBox = el('div', 'onair-login-saved-box');
-    savedBox.appendChild(el('span', 'onair-field-hint', 'Saved servers:'));
+    savedBox.appendChild(el('span', 'onair-field-hint', 'Saved profiles:'));
     const chips = el('div', 'onair-login-saved-chips');
     for (const srv of options.savedServers) {
       const chip = el('button', 'onair-login-saved-chip');
       chip.type = 'button';
-      const dot = el('span', `onair-server-dot is-${srv.role}`);
-      dot.setAttribute('aria-hidden', 'true');
-      chip.append(dot, el('span', '', `${srv.label} (${srv.session.username})`));
+      const avatar = createUserAvatarElement(
+        srv.session.activeUrl,
+        srv.session.userId,
+        srv.session.username,
+        srv.primaryImageTag ?? srv.session.primaryImageTag,
+        'is-xs',
+      );
+      chip.append(avatar, el('span', '', `${srv.session.username} · ${srv.label}`));
       chip.addEventListener('click', () => {
         stopPolling();
         options.onSelectSavedServer?.(srv.id);
@@ -133,9 +146,75 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   labelInput.type = 'text';
   labelInput.autocomplete = 'off';
   labelInput.placeholder = 'Profile name (optional)';
+  if (options.initialLabel) {
+    labelInput.value = options.initialLabel;
+  }
   labelWrap.append(labelTitle, labelInput);
 
   profileRow.append(roleGroup, labelWrap);
+
+  // Public Users avatar strip (populated from /Users/Public when server URL is set)
+  const publicUsersBox = el('div', 'onair-public-users-box is-hidden');
+  const publicUsersHeader = el('div', 'onair-public-users-header');
+  publicUsersHeader.appendChild(el('span', 'onair-field-hint', 'Select a Jellyfin user:'));
+  const publicUsersStrip = el('div', 'onair-public-users-strip');
+  publicUsersBox.append(publicUsersHeader, publicUsersStrip);
+
+  let lastPublicUsersBase = '';
+
+  const loadPublicUsersFor = async (baseUrl: string) => {
+    if (!baseUrl || baseUrl === lastPublicUsersBase) return;
+    lastPublicUsersBase = baseUrl;
+    const loader = options.fetchPublicUsersOverride ?? fetchPublicUsers;
+    try {
+      const users = await loader(baseUrl);
+      if (disposed) return;
+      publicUsersStrip.replaceChildren();
+      if (!users || users.length === 0) {
+        publicUsersBox.classList.add('is-hidden');
+        return;
+      }
+
+      for (const user of users) {
+        const cardBtn = el('button', 'onair-public-user-card');
+        cardBtn.type = 'button';
+        const avatar = createUserAvatarElement(baseUrl, user.id, user.name, user.primaryImageTag, 'is-md');
+        cardBtn.append(avatar, el('span', 'onair-public-user-name', user.name));
+        cardBtn.addEventListener('click', () => {
+          setMode('password');
+          userInput.value = user.name;
+          publicUsersStrip
+            .querySelectorAll('.onair-public-user-card')
+            .forEach((n) => n.classList.remove('is-selected'));
+          cardBtn.classList.add('is-selected');
+          if (user.hasPassword) {
+            passInput.focus();
+          } else {
+            passInput.value = '';
+            submitBtn.focus();
+          }
+        });
+        publicUsersStrip.appendChild(cardBtn);
+      }
+      publicUsersBox.classList.remove('is-hidden');
+    } catch {
+      if (!disposed) {
+        publicUsersBox.classList.add('is-hidden');
+      }
+    }
+  };
+
+  const schedulePublicUsersLookup = () => {
+    if (publicUsersDebounce !== null) {
+      window.clearTimeout(publicUsersDebounce);
+    }
+    publicUsersDebounce = window.setTimeout(() => {
+      const candidate = localPicker.getUrl() || remotePicker.getUrl();
+      if (candidate) {
+        void loadPublicUsersFor(candidate);
+      }
+    }, 550);
+  };
 
   // Structured URL pickers: BOTH Home (Local LAN) and Remote (Tailscale / Public) stay preserved on the same form.
   const localPicker = createServerUrlPicker({
@@ -145,6 +224,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     initialUrl: options.initialLocalUrl,
     hostPlaceholder: '192.168.1.50',
     defaultProtocol: 'http',
+    onChange: () => schedulePublicUsersLookup(),
   });
 
   const remotePicker = createServerUrlPicker({
@@ -154,6 +234,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     initialUrl: options.initialTailscaleUrl,
     hostPlaceholder: '100.x.y.z or jf.example.com',
     defaultProtocol: 'http',
+    onChange: () => schedulePublicUsersLookup(),
   });
 
   // Auto-Discovered Local Servers strip (Jellyfin UDP 7359 via Windows host bridge)
@@ -161,7 +242,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     options.discoverServersOverride || window.__onAirDesktop?.discoverLocalServers,
   );
   const discoveryBox = el('div', 'onair-discovery-box');
-  if (!canDiscover) {
+  if (!canDiscover || options.mode === 'addUser') {
     discoveryBox.classList.add('is-hidden');
   }
 
@@ -219,7 +300,6 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
           itemBtn.append(badge, textCol, useTag);
 
           itemBtn.addEventListener('click', () => {
-            // Auto-fill Home URL picker cleanly WITHOUT touching Remote / Tailscale URL!
             localPicker.setUrl(srv.address);
             if (!labelInput.value.trim() && srv.name) {
               labelInput.value = srv.name;
@@ -230,6 +310,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
               .querySelectorAll('.onair-discovery-item')
               .forEach((n) => n.classList.remove('is-selected'));
             itemBtn.classList.add('is-selected');
+            void loadPublicUsersFor(srv.address);
           });
           discoveryBody.appendChild(itemBtn);
         }
@@ -439,6 +520,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
           username: auth.username,
           accessToken: auth.accessToken,
           deviceId: options.deviceId,
+          primaryImageTag: auth.primaryImageTag,
         },
       });
     } catch (err) {
@@ -508,6 +590,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
                 username: auth.username,
                 accessToken: auth.accessToken,
                 deviceId: options.deviceId,
+                primaryImageTag: auth.primaryImageTag,
               },
             });
           }
@@ -527,6 +610,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     profileRow,
     localPicker.root,
     remotePicker.root,
+    publicUsersBox,
     modeTabs,
     pwdSection,
     qcSection,
@@ -536,8 +620,14 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   main.appendChild(card);
   container.appendChild(main);
 
-  if (canDiscover) {
+  if (canDiscover && options.mode !== 'addUser') {
     void runDiscovery();
+  }
+
+  // Immediately fetch /Users/Public when server URLs are prefilled (e.g., "+ Add / Switch User").
+  const initialCandidate = localPicker.getUrl() || remotePicker.getUrl();
+  if (initialCandidate) {
+    void loadPublicUsersFor(initialCandidate);
   }
 
   return stopPolling;

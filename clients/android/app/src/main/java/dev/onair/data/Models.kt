@@ -89,12 +89,20 @@ data class ServerProfile(
     val userId: String = "",
     val username: String = "",
     val accessToken: String = "",
+    val primaryImageTag: String? = null,
 ) {
     val isConfigured: Boolean
         get() = localUrl.isNotBlank() || remoteUrl.isNotBlank() || activeUrl.isNotBlank()
 
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && userId.isNotBlank() && isConfigured
+
+    val profileKey: String
+        get() = if (userId.isBlank()) "" else SavedUserProfile.buildKey(
+            serverId = serverId,
+            fallbackUrl = activeUrl.ifBlank { localUrl.ifBlank { remoteUrl } },
+            userId = userId,
+        )
 
     fun displayTitle(): String = serverName.ifBlank {
         when (slot) {
@@ -112,6 +120,42 @@ data class ServerProfile(
     }
 }
 
+@Serializable
+data class SavedUserProfile(
+    val id: String = "",
+    val slot: ServerProfileSlot = ServerProfileSlot.HOME,
+    val serverId: String = "",
+    val serverName: String = "",
+    val localUrl: String = "",
+    val remoteUrl: String = "",
+    val activeUrl: String = "",
+    val connectionKind: ConnectionKind = ConnectionKind.LOCAL,
+    val userId: String = "",
+    val username: String = "",
+    val accessToken: String = "",
+    val primaryImageTag: String? = null,
+) {
+    val isAuthenticated: Boolean
+        get() = accessToken.isNotBlank() && userId.isNotBlank() && (localUrl.isNotBlank() || remoteUrl.isNotBlank() || activeUrl.isNotBlank())
+
+    fun resolvedId(): String = id.ifBlank {
+        buildKey(serverId, activeUrl.ifBlank { localUrl.ifBlank { remoteUrl } }, userId)
+    }
+
+    fun displayServerName(): String = serverName.ifBlank {
+        if (slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server"
+    }
+
+    fun primaryUrlForDisplay(): String = activeUrl.ifBlank { localUrl.ifBlank { remoteUrl } }
+
+    companion object {
+        fun buildKey(serverId: String, fallbackUrl: String, userId: String): String {
+            val srv = serverId.trim().ifBlank { fallbackUrl.trim().trimEnd('/').lowercase() }
+            return "$srv:${userId.trim()}"
+        }
+    }
+}
+
 data class SessionState(
     val localUrl: String = "",
     val tailscaleUrl: String = "",
@@ -122,6 +166,7 @@ data class SessionState(
     val userId: String = "",
     val username: String = "",
     val accessToken: String = "",
+    val primaryImageTag: String? = null,
     val deviceId: String = "",
     val playbackMode: PlaybackMode = PlaybackMode.INTEGRATED,
     val playbackModeConfigured: Boolean = false,
@@ -131,10 +176,27 @@ data class SessionState(
     val activeProfileSlot: ServerProfileSlot = ServerProfileSlot.HOME,
     val homeProfile: ServerProfile = ServerProfile(slot = ServerProfileSlot.HOME, label = "Home Server"),
     val remoteProfile: ServerProfile = ServerProfile(slot = ServerProfileSlot.REMOTE, label = "Remote Server"),
+    val savedUsers: List<SavedUserProfile> = emptyList(),
     val subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs(),
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && userId.isNotBlank() && (localUrl.isNotBlank() || tailscaleUrl.isNotBlank() || activeUrl.isNotBlank())
+
+    val activeUserKey: String
+        get() = if (userId.isBlank()) "" else SavedUserProfile.buildKey(
+            serverId = serverId,
+            fallbackUrl = activeUrl.ifBlank { localUrl.ifBlank { tailscaleUrl } },
+            userId = userId,
+        )
+
+    /** Aliases for ergonomic profile switching across UI callers. */
+    val activeProfileKey: String get() = activeUserKey
+    val savedProfiles: List<SavedUserProfile> get() = savedUsers
+
+    fun switchToUserProfile(profileKey: String): SessionState = switchToSavedUser(profileKey)
+    fun removeUserProfile(profileKey: String): SessionState = removeSavedUser(profileKey)
+    fun upsertUserProfile(profile: ServerProfile): SessionState =
+        if (profile.isAuthenticated) upsertSavedUser(profile.toSavedUserProfile()) else this
 
     fun profileFor(slot: ServerProfileSlot): ServerProfile = when (slot) {
         ServerProfileSlot.HOME -> homeProfile
@@ -150,7 +212,8 @@ data class SessionState(
     }
 
     /**
-     * Updates one profile slot and, if that slot is active, mirrors its fields onto the top-level SessionState.
+     * Updates one profile slot and, if that slot is active, mirrors its fields onto the top-level SessionState
+     * and upserts the authenticated user into [savedUsers].
      */
     fun withUpdatedProfile(slot: ServerProfileSlot, profile: ServerProfile): SessionState {
         val normalized = profile.copy(
@@ -161,18 +224,92 @@ data class SessionState(
             ServerProfileSlot.HOME -> copy(homeProfile = normalized)
             ServerProfileSlot.REMOTE -> copy(remoteProfile = normalized)
         }
-        return if (activeProfileSlot == slot) {
+        val mirrored = if (activeProfileSlot == slot) {
             withProfiles.mirrorProfile(normalized)
         } else {
             withProfiles
         }
+        return if (normalized.isAuthenticated) {
+            mirrored.upsertSavedUser(normalized.toSavedUserProfile())
+        } else {
+            mirrored
+        }
+    }
+
+    /**
+     * Inserts or updates a saved user profile keyed by `${serverId}:${userId}` so multiple users
+     * on the same Jellyfin server (and across different servers) coexist cleanly.
+     */
+    fun upsertSavedUser(profile: SavedUserProfile): SessionState {
+        if (!profile.isAuthenticated) return this
+        val key = profile.resolvedId()
+        val normalized = profile.copy(id = key)
+        val existingIdx = savedUsers.indexOfFirst { it.resolvedId().equals(key, ignoreCase = true) }
+        val nextList = if (existingIdx >= 0) {
+            savedUsers.toMutableList().apply { set(existingIdx, normalized) }
+        } else {
+            savedUsers + normalized
+        }
+        return copy(savedUsers = nextList)
+    }
+
+    /**
+     * Switches to any saved user profile (same server or different server) in 1 tap without losing other users.
+     */
+    fun switchToSavedUser(profileKey: String): SessionState {
+        val synced = syncActiveIntoProfile()
+        val target = synced.savedUsers.firstOrNull { it.resolvedId().equals(profileKey, ignoreCase = true) }
+            ?: return synced
+        val asServerProfile = ServerProfile(
+            slot = target.slot,
+            label = if (target.slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
+            localUrl = target.localUrl,
+            remoteUrl = target.remoteUrl,
+            activeUrl = target.activeUrl,
+            connectionKind = target.connectionKind,
+            serverId = target.serverId,
+            serverName = target.serverName,
+            userId = target.userId,
+            username = target.username,
+            accessToken = target.accessToken,
+            primaryImageTag = target.primaryImageTag,
+        )
+        return synced
+            .copy(activeProfileSlot = target.slot)
+            .withUpdatedProfile(target.slot, asServerProfile)
+    }
+
+    /**
+     * Removes a saved user profile; if it was the currently active user, clears active auth while preserving server URLs.
+     */
+    fun removeSavedUser(profileKey: String): SessionState {
+        val nextList = savedUsers.filterNot { it.resolvedId().equals(profileKey, ignoreCase = true) }
+        val base = copy(savedUsers = nextList)
+        return if (activeUserKey.equals(profileKey, ignoreCase = true)) {
+            val cleared = base.activeProfile().copy(
+                userId = "",
+                username = "",
+                accessToken = "",
+                primaryImageTag = null,
+            )
+            base.withUpdatedProfile(base.activeProfileSlot, cleared)
+        } else {
+            base
+        }
+    }
+
+    /**
+     * Updates the active user's synced Jellyfin avatar tag across top-level state, active slot, and [savedUsers].
+     */
+    fun withUpdatedPrimaryImageTag(tag: String?): SessionState {
+        val updatedProfile = activeProfile().copy(primaryImageTag = tag)
+        return withUpdatedProfile(activeProfileSlot, updatedProfile)
     }
 
     /**
      * Switches the active server profile slot (Home <-> Remote) without losing the other profile's URLs or credentials.
      */
     fun switchToProfile(slot: ServerProfileSlot): SessionState {
-        // First capture any active top-level edits back into the current slot so nothing is lost.
         val syncedCurrent = syncActiveIntoProfile()
         val target = syncedCurrent.profileFor(slot)
         return syncedCurrent
@@ -193,10 +330,16 @@ data class SessionState(
             userId = userId,
             username = username,
             accessToken = accessToken,
+            primaryImageTag = primaryImageTag,
         )
-        return when (activeProfileSlot) {
+        val updatedSlots = when (activeProfileSlot) {
             ServerProfileSlot.HOME -> copy(homeProfile = currentProfile)
             ServerProfileSlot.REMOTE -> copy(remoteProfile = currentProfile)
+        }
+        return if (currentProfile.isAuthenticated) {
+            updatedSlots.upsertSavedUser(currentProfile.toSavedUserProfile())
+        } else {
+            updatedSlots
         }
     }
 
@@ -210,6 +353,22 @@ data class SessionState(
         userId = profile.userId,
         username = profile.username,
         accessToken = profile.accessToken,
+        primaryImageTag = profile.primaryImageTag,
+    )
+
+    private fun ServerProfile.toSavedUserProfile(): SavedUserProfile = SavedUserProfile(
+        id = SavedUserProfile.buildKey(serverId, activeUrl.ifBlank { localUrl.ifBlank { remoteUrl } }, userId),
+        slot = slot,
+        serverId = serverId,
+        serverName = serverName,
+        localUrl = localUrl,
+        remoteUrl = remoteUrl,
+        activeUrl = activeUrl,
+        connectionKind = connectionKind,
+        userId = userId,
+        username = username,
+        accessToken = accessToken,
+        primaryImageTag = primaryImageTag,
     )
 }
 
@@ -453,6 +612,15 @@ data class AuthResponse(
 data class AuthUser(
     @SerialName("Id") val id: String = "",
     @SerialName("Name") val name: String = "",
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
+)
+
+@Serializable
+data class PublicUserDto(
+    @SerialName("Id") val id: String = "",
+    @SerialName("Name") val name: String = "",
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
+    @SerialName("HasPassword") val hasPassword: Boolean = true,
 )
 
 @Serializable

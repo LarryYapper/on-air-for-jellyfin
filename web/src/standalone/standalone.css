@@ -2287,3 +2287,280 @@ dialog::backdrop {
   border-top: 1px solid rgba(244, 240, 230, 0.09);
   background: #161512;
 }
+
+/* ── v2.3 Circular Jellyfin User Avatars & Profile Switcher ── */
+.onair-user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: none;
+  background: linear-gradient(135deg, #c94a38 0%, #7d2a1f 100%);
+  border: 1px solid rgba(244, 240, 230, 0.22);
+  color: #f4f0e6;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.onair-user-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.onair-user-avatar.is-xs {
+  width: 20px;
+  height: 20px;
+  font-size: 9.5px;
+}
+
+.onair-user-avatar.is-sm {
+  width: 24px;
+  height: 24px;
+  font-size: 10.5px;
+}
+
+.onair-user-avatar.is-md {
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+}
+
+.onair-user-avatar.is-lg {
+  width: 44px;
+  height: 44px;
+  font-size: 16px;
+}
+
+.onair-user-avatar-initials {
+  letter-spacing: 0.02em;
+}
+
+.onair-profile-switcher-wrap {
+  position: relative;
+}
+
+.onair-profile-switcher-btn {
+  padding: 0 11px 0 6px;
+  border-radius: 999px;
+  gap: 8px;
+}
+
+.onair-profile-switcher-name {
+  font-weight: 600;
+  max-width: 120px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onair-profile-switcher-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 270px;
+  max-width: 330px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #1d1b17;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.68);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 45;
+}
+
+.onair-profile-switcher-popover[hidden] {
+  display: none;
+}
+
+.onair-switcher-action-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Public Users Avatar Strip on Login / Add User */
+.onair-public-users-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(244, 240, 230, 0.03);
+  border: 1px solid rgba(244, 240, 230, 0.09);
+}
+
+.onair-public-users-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.onair-public-user-card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 72px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 240, 230, 0.11);
+  background: #141311;
+  color: #f4f0e6;
+  cursor: pointer;
+  flex: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.onair-public-user-card:hover,
+.onair-public-user-card.is-selected {
+  border-color: #e05a47;
+  background: rgba(224, 90, 71, 0.14);
+}
+
+.onair-public-user-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 76px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── v2.3 Bottom-Right Unobtrusive Subtitle / Audio Loading Pill ── */
+.onair-player-status-pill {
+  position: absolute;
+  right: 22px;
+  bottom: 88px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(18, 17, 14, 0.88);
+  border: 1px solid rgba(244, 240, 230, 0.16);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  color: #f4f0e6;
+  font-size: 12.5px;
+  font-weight: 550;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.onair-player-status-pill.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.onair-mini-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(244, 240, 230, 0.2);
+  border-top-color: #e05a47;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .onair-mini-spinner {
+    animation: onair-cinema-spin 0.8s linear infinite;
+  }
+}
+
+/* ── v2.3 Minimal Hover-Only Picture-in-Picture (PiP) Overlay ── */
+.onair-pip-overlay {
+  display: none;
+}
+
+.onair-player-stage.is-pip-mode {
+  cursor: grab;
+}
+
+.onair-player-stage.is-pip-mode .onair-player-hud-top,
+.onair-player-stage.is-pip-mode .onair-player-hud-bottom,
+.onair-player-stage.is-pip-mode .onair-player-popover {
+  display: none !important;
+}
+
+.onair-player-stage.is-pip-mode .onair-player-status-pill {
+  right: 12px;
+  bottom: 12px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.onair-player-stage.is-pip-mode .onair-pip-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  opacity: 0;
+  transition: opacity 150ms ease;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.48) 0%,
+    transparent 35%,
+    transparent 65%,
+    rgba(0, 0, 0, 0.56) 100%
+  );
+}
+
+.onair-player-stage.is-pip-mode:hover .onair-pip-overlay,
+.onair-player-stage.is-pip-mode:focus-within .onair-pip-overlay {
+  opacity: 1;
+}
+
+.onair-pip-drag-surface {
+  flex: 1;
+  width: 100%;
+  cursor: move;
+}
+
+.onair-pip-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.onair-pip-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(244, 240, 230, 0.22);
+  background: rgba(18, 17, 14, 0.82);
+  color: #f4f0e6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.onair-pip-btn:hover {
+  background: rgba(244, 240, 230, 0.2);
+  transform: scale(1.06);
+}
+
+.onair-pip-btn.is-primary {
+  background: #e05a47;
+  border-color: transparent;
+  color: #fff;
+}
+
+.onair-pip-btn.is-primary:hover {
+  background: #eb6855;
+}

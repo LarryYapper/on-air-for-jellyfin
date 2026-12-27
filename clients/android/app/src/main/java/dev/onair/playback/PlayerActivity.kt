@@ -132,6 +132,7 @@ class PlayerActivity : ComponentActivity() {
     private val isPlayingState = mutableStateOf(false)
     private val isBufferingState = mutableStateOf(true)
     private val statusOverlayTextState = mutableStateOf<String?>("Connecting to Jellyfin…")
+    private val trackStatusTextState = mutableStateOf<String?>(null)
     private val positionMsState = mutableLongStateOf(0L)
     private val durationMsState = mutableLongStateOf(0L)
     private val errorState = mutableStateOf<String?>(null)
@@ -162,6 +163,7 @@ class PlayerActivity : ComponentActivity() {
                     isPlaying = isPlayingState.value,
                     isBuffering = isBufferingState.value,
                     statusOverlayText = statusOverlayTextState.value,
+                    trackStatusText = trackStatusTextState.value,
                     positionMs = positionMsState.longValue,
                     durationMs = durationMsState.longValue,
                     subtitleStyle = subtitleStyleState.value,
@@ -174,29 +176,23 @@ class PlayerActivity : ComponentActivity() {
                         positionMsState.longValue = targetMs.coerceAtLeast(0L)
                     },
                     onSelectAudioTrack = { groupIndex, trackIndex ->
-                        statusOverlayTextState.value = "Switching audio track…"
-                        isBufferingState.value = true
+                        trackStatusTextState.value = "Switching audio track…"
                         applyTrackOverride(C.TRACK_TYPE_AUDIO, groupIndex, trackIndex)
                         lifecycleScope.launch {
-                            delay(800L)
-                            if (exoPlayer?.playbackState == Player.STATE_READY) {
-                                isBufferingState.value = false
-                                statusOverlayTextState.value = null
-                            }
+                            delay(900L)
+                            trackStatusTextState.value = null
                         }
                     },
                     onSelectSubtitleTrack = { groupIndex, trackIndex ->
-                        statusOverlayTextState.value = if (groupIndex == null) "Turning off subtitles…" else "Switching subtitles…"
+                        trackStatusTextState.value = if (groupIndex == null) "Turning off subtitles…" else "Loading subtitles…"
                         if (groupIndex == null || trackIndex == null) {
                             disableSubtitles()
                         } else {
                             applyTrackOverride(C.TRACK_TYPE_TEXT, groupIndex, trackIndex)
                         }
                         lifecycleScope.launch {
-                            delay(650L)
-                            if (exoPlayer?.playbackState == Player.STATE_READY) {
-                                statusOverlayTextState.value = null
-                            }
+                            delay(900L)
+                            trackStatusTextState.value = null
                         }
                     },
                     onUpdateSubtitleStyle = { nextStyle ->
@@ -537,6 +533,7 @@ private fun PlayerScreen(
     isPlaying: Boolean,
     isBuffering: Boolean,
     statusOverlayText: String?,
+    trackStatusText: String?,
     positionMs: Long,
     durationMs: Long,
     subtitleStyle: SubtitleStylePrefs,
@@ -611,7 +608,7 @@ private fun PlayerScreen(
             },
         )
 
-        // Crisp Loading / Buffering & Track-Switch Spinner Overlay with Status Text
+        // Centered Loading / Buffering Spinner Overlay ONLY for initial stream start & video buffering
         if (isBuffering || !statusOverlayText.isNullOrBlank()) {
             Row(
                 modifier = Modifier
@@ -631,6 +628,37 @@ private fun PlayerScreen(
                     text = statusOverlayText ?: "Buffering…",
                     color = OnAirColors.Cream,
                     fontSize = if (isTv) 16.sp else 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // Unobtrusive Bottom-Right Floating Pill for Subtitle / Audio Track Loading
+        AnimatedVisibility(
+            visible = !trackStatusText.isNullOrBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = if (isTv) 36.dp else 24.dp, bottom = if (isTv) 104.dp else 92.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(Color(0xE0141311), RoundedCornerShape(999.dp))
+                    .border(1.dp, OnAirColors.Terracotta.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = OnAirColors.Terracotta,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = trackStatusText.orEmpty(),
+                    color = OnAirColors.Cream,
+                    fontSize = if (isTv) 13.sp else 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }

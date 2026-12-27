@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.2.0"
+    private const val CLIENT_VERSION = "2.3.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -58,6 +58,42 @@ object JellyfinApiClient {
     fun backdropUrl(baseUrl: String, itemId: String?, imageTag: String?, fillWidth: Int = 1280): String? {
         if (baseUrl.isBlank() || itemId.isNullOrBlank() || imageTag.isNullOrBlank()) return null
         return "${baseUrl.trimEnd('/')}/Items/${enc(itemId)}/Images/Backdrop/0?fillWidth=$fillWidth&quality=85&tag=${enc(imageTag)}"
+    }
+
+    fun userAvatarUrl(baseUrl: String, userId: String?, imageTag: String?, fillWidth: Int = 120): String? {
+        if (baseUrl.isBlank() || userId.isNullOrBlank() || imageTag.isNullOrBlank()) return null
+        return "${baseUrl.trimEnd('/')}/Users/${enc(userId)}/Images/Primary?tag=${enc(imageTag)}&fillWidth=$fillWidth&quality=90"
+    }
+
+    suspend fun getPublicUsers(
+        baseUrl: String,
+        deviceId: String = "onair-android",
+    ): Result<List<PublicUserDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalized = ServerConnectionResolver.normalizeUrl(baseUrl)
+            if (normalized.isEmpty()) error("Empty server URL")
+            val req = Request.Builder()
+                .url("$normalized/Users/Public")
+                .header("Accept", "application/json")
+                .header("Authorization", buildAuthHeader(deviceId))
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Public users error (HTTP ${res.code})")
+                json.decodeFromString(ListSerializer(PublicUserDto.serializer()), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getCurrentUserInfo(session: SessionState): Result<PublicUserDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!session.isAuthenticated) error("Not authenticated")
+            val req = authedRequest(session, "Users/${enc(session.userId)}").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("User profile error (HTTP ${res.code})")
+                json.decodeFromString(PublicUserDto.serializer(), res.body?.string().orEmpty())
+            }
+        }
     }
 
     suspend fun authenticateByName(

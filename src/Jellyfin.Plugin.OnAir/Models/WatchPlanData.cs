@@ -98,6 +98,30 @@ public sealed class WatchPlanData
             .Distinct()
             .ToList();
     }
+
+    /// <summary>
+    /// Deduplicates ScheduledMovies by MovieId so a movie can only be scheduled once at a time
+    /// (heals legacy multi-day duplicates by keeping the most recently added entry, breaking ties by earliest date).
+    /// </summary>
+    public void NormalizeScheduledMovies()
+    {
+        ScheduledMovies ??= new List<ScheduledMovie>();
+        if (ScheduledMovies.Count == 0)
+        {
+            return;
+        }
+
+        ScheduledMovies = ScheduledMovies
+            .Where(m => m is not null && m.MovieId != Guid.Empty)
+            .GroupBy(m => m.MovieId)
+            .Select(g => g
+                .OrderByDescending(m => m.AddedAtUtc)
+                .ThenBy(m => m.Date)
+                .First())
+            .OrderBy(m => m.Date)
+            .ThenBy(m => m.AddedAtUtc)
+            .ToList();
+    }
 }
 
 /// <summary>

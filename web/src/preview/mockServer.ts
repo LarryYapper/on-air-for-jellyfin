@@ -1167,11 +1167,33 @@ export function installMockJellyfinEnvironment(): void {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const url = new URL(rawUrl, window.location.origin);
 
+    const method = (init?.method ?? 'GET').toUpperCase();
+
+    // Support Jellyfin's PlayedItems endpoint in preview so top-right hover Mark Watched works live.
+    const playedMatch = url.pathname.match(/^\/Users\/[^/]+\/PlayedItems\/([^/]+)$/);
+    if (playedMatch && (method === 'POST' || method === 'DELETE')) {
+      const itemId = decodeURIComponent(playedMatch[1]);
+      const played = method === 'POST';
+      const movie = MOVIE_CATALOG.find((m) => m.id === itemId);
+      if (movie) {
+        movie.played = played;
+      } else {
+        const series = SERIES_CATALOG.find((s) => s.episodes.some((ep) => ep.id === itemId));
+        if (series) {
+          if (played) state.watchedTodaySeries.add(series.id);
+          else state.watchedTodaySeries.delete(series.id);
+        }
+      }
+      return new Response(JSON.stringify({ Played: played }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     if (!url.pathname.startsWith('/OnAir/')) {
       return nativeFetch(input, init);
     }
 
-    const method = (init?.method ?? 'GET').toUpperCase();
     const path = url.pathname.replace(/^\/OnAir\//, '');
     const body = init?.body ? JSON.parse(String(init.body)) : null;
 

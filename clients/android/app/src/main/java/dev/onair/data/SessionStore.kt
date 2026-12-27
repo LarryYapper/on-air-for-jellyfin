@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
@@ -38,6 +39,7 @@ class SessionStore(private val context: Context) {
         val ACTIVE_PROFILE_SLOT = stringPreferencesKey("active_profile_slot")
         val HOME_PROFILE_JSON = stringPreferencesKey("home_profile_json")
         val REMOTE_PROFILE_JSON = stringPreferencesKey("remote_profile_json")
+        val SAVED_USERS_JSON = stringPreferencesKey("saved_users_json")
         val SUBTITLE_STYLE_JSON = stringPreferencesKey("subtitle_style_json")
     }
 
@@ -87,6 +89,39 @@ class SessionStore(private val context: Context) {
             runCatching { json.decodeFromString(SubtitleStylePrefs.serializer(), raw) }.getOrNull()
         } ?: SubtitleStylePrefs()
 
+        val savedUsersRaw = p[Keys.SAVED_USERS_JSON]?.let { raw ->
+            runCatching { json.decodeFromString(ListSerializer(SavedUserProfile.serializer()), raw) }.getOrNull()
+        }
+
+        // Migrate any pre-v2.3 authenticated home/remote profiles into savedUsers on first load.
+        val initialSavedUsers = savedUsersRaw ?: buildList {
+            listOf(homeProfile, remoteProfile).filter { it.isAuthenticated }.forEach { prof ->
+                val key = SavedUserProfile.buildKey(
+                    prof.serverId,
+                    prof.activeUrl.ifBlank { prof.localUrl.ifBlank { prof.remoteUrl } },
+                    prof.userId,
+                )
+                if (none { it.resolvedId().equals(key, ignoreCase = true) }) {
+                    add(
+                        SavedUserProfile(
+                            id = key,
+                            slot = prof.slot,
+                            serverId = prof.serverId,
+                            serverName = prof.serverName,
+                            localUrl = prof.localUrl,
+                            remoteUrl = prof.remoteUrl,
+                            activeUrl = prof.activeUrl,
+                            connectionKind = prof.connectionKind,
+                            userId = prof.userId,
+                            username = prof.username,
+                            accessToken = prof.accessToken,
+                            primaryImageTag = prof.primaryImageTag,
+                        )
+                    )
+                }
+            }
+        }
+
         SessionState(
             localUrl = activeProfile.localUrl,
             tailscaleUrl = activeProfile.remoteUrl,
@@ -97,6 +132,7 @@ class SessionStore(private val context: Context) {
             userId = activeProfile.userId,
             username = activeProfile.username,
             accessToken = activeProfile.accessToken,
+            primaryImageTag = activeProfile.primaryImageTag,
             deviceId = p[Keys.DEVICE_ID].orEmpty(),
             playbackMode = runCatching {
                 PlaybackMode.valueOf(p[Keys.PLAYBACK_MODE] ?: PlaybackMode.INTEGRATED.name)
@@ -108,6 +144,7 @@ class SessionStore(private val context: Context) {
             activeProfileSlot = activeSlot,
             homeProfile = homeProfile,
             remoteProfile = remoteProfile,
+            savedUsers = initialSavedUsers,
             subtitleStyle = subtitleStyle,
         )
     }
@@ -142,6 +179,7 @@ class SessionStore(private val context: Context) {
             p[Keys.ACTIVE_PROFILE_SLOT] = synced.activeProfileSlot.name
             p[Keys.HOME_PROFILE_JSON] = json.encodeToString(ServerProfile.serializer(), synced.homeProfile)
             p[Keys.REMOTE_PROFILE_JSON] = json.encodeToString(ServerProfile.serializer(), synced.remoteProfile)
+            p[Keys.SAVED_USERS_JSON] = json.encodeToString(ListSerializer(SavedUserProfile.serializer()), synced.savedUsers)
             p[Keys.SUBTITLE_STYLE_JSON] = json.encodeToString(SubtitleStylePrefs.serializer(), synced.subtitleStyle)
         }
     }
@@ -154,11 +192,14 @@ class SessionStore(private val context: Context) {
 
     suspend fun clearAuthPreservingServerUrls() {
         val current = stateFlow.first()
-        val clearedProfile = current.activeProfile().copy(
+        val activeKey = current.activeUserKey
+        val withoutActive = if (activeKey.isNotBlank()) current.removeSavedUser(activeKey) else current
+        val clearedProfile = withoutActive.activeProfile().copy(
             userId = "",
             username = "",
             accessToken = "",
+            primaryImageTag = null,
         )
-        save(current.withUpdatedProfile(current.activeProfileSlot, clearedProfile))
+        save(withoutActive.withUpdatedProfile(withoutActive.activeProfileSlot, clearedProfile))
     }
 }

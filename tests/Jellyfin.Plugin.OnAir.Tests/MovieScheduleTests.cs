@@ -272,4 +272,43 @@ public sealed class MovieScheduleTests
         Assert.False(userData.Played);
         Assert.Equal(0, userData.PlaybackPositionTicks);
     }
+
+    [Fact]
+    public void ScheduleMovie_ReschedulingOrDoubleClickingTonight_NeverCreatesDuplicatesAcrossDays()
+    {
+        var movieA = Guid.NewGuid();
+        var movieB = Guid.NewGuid();
+        var tomorrow = Saturday.AddDays(1);
+        var nextFriday = Saturday.AddDays(6);
+        var t0 = new DateTime(2026, 12, 26, 18, 0, 0, DateTimeKind.Utc);
+
+        var plan = new WatchPlanData();
+
+        // Schedule Movie A for Tonight, then double-click Tonight -> still exactly 1 entry.
+        OnAirService.ApplyScheduleMovieToPlan(plan, movieA, Saturday, Saturday, pauseEveningTvOverride: null, utcNow: t0);
+        OnAirService.ApplyScheduleMovieToPlan(plan, movieA, Saturday, Saturday, pauseEveningTvOverride: true, utcNow: t0.AddSeconds(1));
+
+        var singleTonight = Assert.Single(plan.ScheduledMovies, m => m.MovieId == movieA);
+        Assert.Equal(Saturday, singleTonight.Date);
+        Assert.True(singleTonight.PauseEveningTvOverride);
+        Assert.Equal(t0, singleTonight.AddedAtUtc);
+
+        // Schedule Movie B for Tonight (should coexist cleanly alongside Movie A).
+        OnAirService.ApplyScheduleMovieToPlan(plan, movieB, Saturday, Saturday, pauseEveningTvOverride: null, utcNow: t0.AddSeconds(2));
+        Assert.Equal(2, plan.ScheduledMovies.Count);
+
+        // Re-schedule Movie A to Tomorrow, then to Next Friday -> Movie A moves cleanly, still only 1 entry!
+        OnAirService.ApplyScheduleMovieToPlan(plan, movieA, tomorrow, Saturday, pauseEveningTvOverride: false, utcNow: t0.AddMinutes(1));
+        var movedTomorrow = Assert.Single(plan.ScheduledMovies, m => m.MovieId == movieA);
+        Assert.Equal(tomorrow, movedTomorrow.Date);
+        Assert.False(movedTomorrow.PauseEveningTvOverride);
+
+        OnAirService.ApplyScheduleMovieToPlan(plan, movieA, nextFriday, Saturday, pauseEveningTvOverride: null, utcNow: t0.AddMinutes(2));
+        var movedFriday = Assert.Single(plan.ScheduledMovies, m => m.MovieId == movieA);
+        Assert.Equal(nextFriday, movedFriday.Date);
+
+        // Movie B remains untouched on Tonight.
+        var stillB = Assert.Single(plan.ScheduledMovies, m => m.MovieId == movieB);
+        Assert.Equal(Saturday, stillB.Date);
+    }
 }

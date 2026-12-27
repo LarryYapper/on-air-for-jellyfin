@@ -1,5 +1,6 @@
 package dev.onair.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,16 +55,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.onair.data.DiscoveredServer
+import dev.onair.data.JellyfinApiClient
+import dev.onair.data.PublicUserDto
+import dev.onair.data.SavedUserProfile
 import dev.onair.data.ServerConnectionResolver
 import dev.onair.data.ServerProfileSlot
 import dev.onair.ui.theme.OnAirBrandTitle
 import dev.onair.ui.theme.OnAirColors
 
 /**
- * Unified single-form Login screen (v2.2):
- * - Auto-discovers local Jellyfin servers via UDP 7359 on open (tapping fills Home URL).
- * - Shows BOTH Home URL (Local LAN) and optional Remote URL (Tailscale / Public) on the SAME form
- *   so switching tabs never loses typed addresses.
+ * Unified single-form Login screen (v2.3):
+ * - Auto-discovers local Jellyfin servers via UDP 7359 on open (tapping fills Home URL & loads public users).
+ * - Shows BOTH Home URL (Local LAN) and optional Remote URL (Tailscale / Public) on the SAME form.
+ * - Shows clickable Jellyfin public users with synced avatars when a server is known (or saved profiles for 1-tap switch).
  * - Quick Connect | Password authentication directly below.
  */
 @Composable
@@ -71,7 +75,10 @@ fun LoginScreen(
     isTv: Boolean,
     state: OnAirUiState,
     onDiscoverServers: () -> Unit,
+    onLoadPublicUsers: (localUrl: String, remoteUrl: String) -> Unit,
     onSelectProfileSlot: (ServerProfileSlot) -> Unit,
+    onSwitchUserProfile: (profileKey: String) -> Unit,
+    onCancelAddUser: () -> Unit,
     onSignInPassword: (slot: ServerProfileSlot, localUrl: String, remoteUrl: String, user: String, pass: String) -> Unit,
     onStartQuickConnect: (slot: ServerProfileSlot, localUrl: String, remoteUrl: String) -> Unit,
 ) {
@@ -80,20 +87,36 @@ fun LoginScreen(
     val otherSlot = state.session.otherSlot()
     val otherProfile = state.session.profileFor(otherSlot)
 
-    var localStructured by remember(activeSlot, profile.localUrl) {
-        mutableStateOf(ServerConnectionResolver.parseStructuredUrl(profile.localUrl))
+    var localStructured by remember(activeSlot, profile.localUrl, state.isAddingUser) {
+        mutableStateOf(ServerConnectionResolver.parseStructuredUrl(profile.localUrl.ifBlank { state.session.activeUrl }))
     }
-    var remoteStructured by remember(activeSlot, profile.remoteUrl) {
+    var remoteStructured by remember(activeSlot, profile.remoteUrl, state.isAddingUser) {
         mutableStateOf(ServerConnectionResolver.parseStructuredUrl(profile.remoteUrl))
     }
-    var username by rememberSaveable(activeSlot) { mutableStateOf(profile.username) }
+    var username by rememberSaveable(activeSlot, state.isAddingUser) {
+        mutableStateOf(if (state.isAddingUser) "" else profile.username)
+    }
     var password by rememberSaveable { mutableStateOf("") }
     // Default to Quick Connect on Android TV (zero password typing with TV remote!)
     var useQuickConnect by rememberSaveable { mutableStateOf(isTv) }
 
+    val composedLocal = localStructured.compose()
+    val composedRemote = remoteStructured.compose()
+
+    if (state.isAddingUser && state.session.isAuthenticated) {
+        BackHandler(onBack = onCancelAddUser)
+    }
+
     // Auto-scan the local network for Jellyfin servers as soon as Login opens
     LaunchedEffect(Unit) {
         onDiscoverServers()
+    }
+
+    // Load public Jellyfin users automatically when server URLs are pre-filled (e.g. "+ Add User" or returning server)
+    LaunchedEffect(composedLocal, composedRemote) {
+        if (composedLocal.isNotBlank() || composedRemote.isNotBlank()) {
+            onLoadPublicUsers(composedLocal, composedRemote)
+        }
     }
 
     Box(
@@ -122,37 +145,55 @@ fun LoginScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
                     OnAirBrandTitle(fontSize = if (isTv) 28.sp else 24.sp)
                     Text(
-                        text = if (otherProfile.isAuthenticated) {
-                            "Add a second Jellyfin server (optional)"
-                        } else {
-                            "Connect to your Jellyfin server — local LAN tried first, remote failover automatic."
+                        text = when {
+                            state.isAddingUser -> "Add another Jellyfin user profile on this or another server."
+                            otherProfile.isAuthenticated -> "Add a second Jellyfin server (optional)"
+                            else -> "Connect to your Jellyfin server — local LAN tried first, remote failover automatic."
                         },
                         color = OnAirColors.Muted,
                         fontSize = 12.sp,
                     )
                 }
-                if (otherProfile.isAuthenticated) {
-                    val backLabel = "← Back to ${otherProfile.displayTitle()}"
-                    OnAirFocusableButton(
-                        label = backLabel,
-                        isTv = isTv,
-                        onClick = { onSelectProfileSlot(otherSlot) },
-                    )
+                when {
+                    state.isAddingUser && state.session.isAuthenticated -> {
+                        OnAirFocusableButton(
+                            label = "← Back to ${state.session.username.ifBlank { "Profile" }}",
+                            isTv = isTv,
+                            onClick = onCancelAddUser,
+                        )
+                    }
+                    otherProfile.isAuthenticated -> {
+                        OnAirFocusableButton(
+                            label = "← Back to ${otherProfile.displayTitle()}",
+                            isTv = isTv,
+                            onClick = { onSelectProfileSlot(otherSlot) },
+                        )
+                    }
                 }
+            }
+
+            // 0. Saved User Profiles (1-tap quick switch if returning after signing out of another user)
+            if (!state.session.isAuthenticated && state.session.savedUsers.isNotEmpty()) {
+                SavedProfilesQuickStrip(
+                    profiles = state.session.savedUsers,
+                    isTv = isTv,
+                    onPickProfile = { onSwitchUserProfile(it.resolvedId()) },
+                )
             }
 
             // 1. Auto-Discovered Local Servers Strip
             DiscoveredServersStrip(
                 servers = state.discoveredServers,
                 isScanning = state.isScanningServers,
-                selectedAddress = localStructured.compose(),
+                selectedAddress = composedLocal,
                 isTv = isTv,
                 onScanAgain = onDiscoverServers,
                 onPickServer = { srv ->
                     localStructured = ServerConnectionResolver.parseStructuredUrl(srv.address)
+                    onLoadPublicUsers(srv.address, composedRemote)
                 },
             )
 
@@ -197,7 +238,26 @@ fun LoginScreen(
                 )
             }
 
-            // 3. Quick Connect | Password Auth Selector
+            // 3. Public Jellyfin Users Strip (clickable avatars from /Users/Public)
+            if (state.publicUsers.isNotEmpty() || state.isLoadingPublicUsers) {
+                PublicUsersStrip(
+                    baseUrl = state.publicUsersBaseUrl,
+                    users = state.publicUsers,
+                    isLoading = state.isLoadingPublicUsers,
+                    selectedUsername = username,
+                    isTv = isTv,
+                    onPickUser = { user ->
+                        username = user.name
+                        if (!user.hasPassword) {
+                            onSignInPassword(activeSlot, composedLocal, composedRemote, user.name, "")
+                        } else {
+                            useQuickConnect = false
+                        }
+                    },
+                )
+            }
+
+            // 4. Quick Connect | Password Auth Selector
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -217,9 +277,6 @@ fun LoginScreen(
                     onClick = { useQuickConnect = false },
                 )
             }
-
-            val composedLocal = localStructured.compose()
-            val composedRemote = remoteStructured.compose()
 
             if (useQuickConnect) {
                 if (!state.quickConnectCode.isNullOrBlank()) {
@@ -342,6 +399,155 @@ fun LoginScreen(
             }
 
             Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
+@Composable
+private fun SavedProfilesQuickStrip(
+    profiles: List<SavedUserProfile>,
+    isTv: Boolean,
+    onPickProfile: (SavedUserProfile) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(OnAirColors.Obsidian.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+            .border(1.dp, OnAirColors.Border, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Saved Profiles — Tap to switch back in 1 click",
+            color = OnAirColors.Cream,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(profiles, key = { it.resolvedId() }) { prof ->
+                val avatarUrl = JellyfinApiClient.userAvatarUrl(
+                    baseUrl = prof.primaryUrlForDisplay(),
+                    userId = prof.userId,
+                    imageTag = prof.primaryImageTag,
+                )
+                var focused by remember { mutableStateOf(false) }
+                val scale by animateFloatAsState(targetValue = if (focused && isTv) 1.05f else 1f, label = "savedProfScale")
+                Row(
+                    modifier = Modifier
+                        .scale(scale)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (focused) OnAirColors.FocusFill else OnAirColors.Surface)
+                        .border(if (focused) 2.5.dp else 1.dp, if (focused) OnAirColors.Terracotta else OnAirColors.Border, RoundedCornerShape(10.dp))
+                        .onFocusChanged { focused = it.isFocused }
+                        .focusable()
+                        .clickable { onPickProfile(prof) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    UserAvatarCircle(avatarUrl = avatarUrl, displayName = prof.username, size = 32.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(prof.username.ifBlank { "User" }, color = OnAirColors.Cream, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(prof.displayServerName(), color = OnAirColors.Muted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublicUsersStrip(
+    baseUrl: String,
+    users: List<PublicUserDto>,
+    isLoading: Boolean,
+    selectedUsername: String,
+    isTv: Boolean,
+    onPickUser: (PublicUserDto) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(OnAirColors.Obsidian.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+            .border(1.dp, OnAirColors.Border, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (isLoading && users.isEmpty()) "Loading Jellyfin users…" else "Choose a Jellyfin User",
+                color = OnAirColors.Cream,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = OnAirColors.Terracotta,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        if (users.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+                items(users, key = { it.id.ifBlank { it.name } }) { user ->
+                    val isSelected = selectedUsername.equals(user.name, ignoreCase = true)
+                    val avatarUrl = JellyfinApiClient.userAvatarUrl(baseUrl, user.id, user.primaryImageTag)
+                    var focused by remember { mutableStateOf(false) }
+                    val scale by animateFloatAsState(
+                        targetValue = if (focused && isTv) 1.06f else 1f,
+                        label = "pubUserScale",
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 78.dp, max = 104.dp)
+                            .scale(scale)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                when {
+                                    focused -> OnAirColors.FocusFill
+                                    isSelected -> OnAirColors.Terracotta.copy(alpha = 0.18f)
+                                    else -> OnAirColors.Surface
+                                }
+                            )
+                            .border(
+                                width = if (focused) 2.5.dp else if (isSelected) 1.5.dp else 1.dp,
+                                color = if (focused || isSelected) OnAirColors.Terracotta else OnAirColors.Border,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .onFocusChanged { focused = it.isFocused }
+                            .focusable()
+                            .clickable { onPickUser(user) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        UserAvatarCircle(
+                            avatarUrl = avatarUrl,
+                            displayName = user.name,
+                            size = if (isTv) 44.dp else 40.dp,
+                            borderColor = if (isSelected || focused) OnAirColors.Terracotta else OnAirColors.Border,
+                        )
+                        Text(
+                            text = user.name,
+                            color = OnAirColors.Cream,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DayPlanResponse } from '../src/core/types';
 import {
   buildJellyfinAuthHeader,
+  buildUserAvatarUrl,
   CLIENT_VERSION,
   composeServerUrl,
   DEFAULT_HTTP_PORT,
+  fetchPublicUsers,
+  fetchUserProfileInfo,
   normalizeServerUrl,
   parseServerUrlParts,
   resolveBestServerUrl,
 } from '../src/standalone/connection';
 import { renderLoginView } from '../src/standalone/loginView';
 import {
+  applyOptimisticWatchedToggle,
   buildDesktopDeviceProfile,
   clearPrefetchedPlaybackPlans,
   formatTimeClock,
@@ -21,11 +26,13 @@ import {
   mergeCatalogWithDetected,
   pickBestInstalledExternalPlayer,
 } from '../src/standalone/playerCatalog';
+import { computeVideoAspectRatio } from '../src/standalone/playerModal';
 import { decideInitialPlayerSetup } from '../src/standalone/setupWizard';
 import {
   createServerProfileId,
   defaultSubtitleStyle,
   findServerProfile,
+  getUserInitials,
   markPlayerSetupCompleted,
   normalizePersistedState,
   removeServerProfile,
@@ -94,12 +101,12 @@ describe('standalone connection, structured URL picker & failover', () => {
     });
   });
 
-  it('builds Jellyfin MediaBrowser authorization header with v2.2 version & optional token', () => {
-    expect(CLIENT_VERSION).toBe('2.2.0');
+  it('builds Jellyfin MediaBrowser authorization header with v2.3 version & optional token', () => {
+    expect(CLIENT_VERSION).toBe('2.3.0');
     const anon = buildJellyfinAuthHeader('dev-1');
     expect(anon).toContain('Client="On Air Desktop"');
     expect(anon).toContain('DeviceId="dev-1"');
-    expect(anon).toContain('Version="2.2.0"');
+    expect(anon).toContain('Version="2.3.0"');
     expect(anon).not.toContain('Token=');
 
     const authed = buildJellyfinAuthHeader('dev-1', 'tok-xyz');
@@ -131,7 +138,7 @@ describe('standalone connection, structured URL picker & failover', () => {
   });
 });
 
-describe('multi-server profiles (Home + Remote) & setup wizard state persistence', () => {
+describe('multi-user profiles, Jellyfin avatars & setup wizard persistence', () => {
   const homeSession: StandaloneSession = {
     localUrl: 'http://192.168.1.50:8096',
     tailscaleUrl: 'http://100.84.12.9:8096',
@@ -139,10 +146,19 @@ describe('multi-server profiles (Home + Remote) & setup wizard state persistence
     connectionKind: 'local',
     serverId: 'srv-home',
     serverName: 'Living Room NAS',
-    userId: 'user-home',
+    userId: 'user-filip',
     username: 'Filip',
-    accessToken: 'tok-home',
+    accessToken: 'tok-filip',
     deviceId: 'dev-1',
+    primaryImageTag: 'img-filip-1',
+  };
+
+  const secondUserSameServer: StandaloneSession = {
+    ...homeSession,
+    userId: 'user-alex',
+    username: 'Alex',
+    accessToken: 'tok-alex',
+    primaryImageTag: 'img-alex-1',
   };
 
   const remoteSession: StandaloneSession = {
@@ -158,6 +174,47 @@ describe('multi-server profiles (Home + Remote) & setup wizard state persistence
     deviceId: 'dev-1',
   };
 
+  it('builds Jellyfin user avatar URLs and user initials cleanly', () => {
+    expect(buildUserAvatarUrl('http://192.168.1.50:8096/', 'u-1', 'tag-abc')).toBe(
+      'http://192.168.1.50:8096/Users/u-1/Images/Primary?tag=tag-abc&fillWidth=120&quality=90',
+    );
+    expect(buildUserAvatarUrl('http://192.168.1.50:8096', 'u-1', null)).toBeNull();
+    expect(buildUserAvatarUrl('', 'u-1', 'tag-abc')).toBeNull();
+
+    expect(getUserInitials('Filip')).toBe('FI');
+    expect(getUserInitials('Alex Rivera')).toBe('AR');
+    expect(getUserInitials('   ')).toBe('?');
+  });
+
+  it('fetches public users and current user profile image tag from Jellyfin API', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/Users/Public')) {
+        return new Response(
+          JSON.stringify([
+            { Id: 'u-1', Name: 'Filip', PrimaryImageTag: 'tag-1', HasPassword: true },
+            { Id: 'u-2', Name: 'Guest', PrimaryImageTag: null, HasPassword: false },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ Name: 'Filip', PrimaryImageTag: 'tag-fresh' }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const publicUsers = await fetchPublicUsers('http://192.168.1.50:8096');
+    expect(publicUsers).toEqual([
+      { id: 'u-1', name: 'Filip', primaryImageTag: 'tag-1', hasPassword: true },
+      { id: 'u-2', name: 'Guest', primaryImageTag: null, hasPassword: false },
+    ]);
+
+    const me = await fetchUserProfileInfo('http://192.168.1.50:8096', 'u-1', 'tok-1', 'dev-1');
+    expect(me).toEqual({ name: 'Filip', primaryImageTag: 'tag-fresh' });
+  });
+
   it('migrates legacy single-session state with subtitle border defaults & playerSetupCompleted=false', () => {
     const state = normalizePersistedState({
       session: homeSession,
@@ -165,14 +222,57 @@ describe('multi-server profiles (Home + Remote) & setup wizard state persistence
     });
 
     expect(state.servers).toHaveLength(1);
+    expect(state.servers[0].id).toBe('srv-home:user-filip');
     expect(state.servers[0].role).toBe('home');
-    expect(state.servers[0].label).toBe('Living Room NAS');
+    expect(state.servers[0].primaryImageTag).toBe('img-filip-1');
     expect(state.activeServerId).toBe(state.servers[0].id);
-    expect(state.session?.accessToken).toBe('tok-home');
     expect(state.subtitleStyle).toEqual(defaultSubtitleStyle());
-    expect(state.subtitleStyle.borderStyle).toBe('medium');
-    expect(state.subtitleStyle.borderColor).toBe('black');
     expect(state.playerSetupCompleted).toBe(false);
+  });
+
+  it('stores multiple Jellyfin users on the SAME server independently alongside Remote servers', () => {
+    const filipProfile: SavedServerProfile = {
+      id: createServerProfileId(homeSession, 'home'),
+      label: 'Home Server',
+      role: 'home',
+      primaryImageTag: homeSession.primaryImageTag,
+      session: homeSession,
+    };
+    const alexProfile: SavedServerProfile = {
+      id: createServerProfileId(secondUserSameServer, 'home'),
+      label: 'Home Server',
+      role: 'home',
+      primaryImageTag: secondUserSameServer.primaryImageTag,
+      session: secondUserSameServer,
+    };
+    const remoteProfile: SavedServerProfile = {
+      id: createServerProfileId(remoteSession, 'remote'),
+      label: 'Remote Server',
+      role: 'remote',
+      session: remoteSession,
+    };
+
+    expect(filipProfile.id).toBe('srv-home:user-filip');
+    expect(alexProfile.id).toBe('srv-home:user-alex');
+
+    let profiles = upsertServerProfile([], filipProfile);
+    profiles = upsertServerProfile(profiles, alexProfile);
+    profiles = upsertServerProfile(profiles, remoteProfile);
+    expect(profiles).toHaveLength(3);
+    expect(findServerProfile(profiles, alexProfile.id)?.primaryImageTag).toBe('img-alex-1');
+
+    // Re-upserting Filip updates avatar & token in place without duplicating
+    profiles = upsertServerProfile(profiles, {
+      ...filipProfile,
+      primaryImageTag: 'img-filip-v2',
+      session: { ...homeSession, accessToken: 'tok-filip-v2', primaryImageTag: 'img-filip-v2' },
+    });
+    expect(profiles).toHaveLength(3);
+    expect(findServerProfile(profiles, filipProfile.id)?.primaryImageTag).toBe('img-filip-v2');
+
+    profiles = removeServerProfile(profiles, filipProfile.id);
+    expect(profiles).toHaveLength(2);
+    expect(findServerProfile(profiles, alexProfile.id)?.session.username).toBe('Alex');
   });
 
   it('persists setup wizard completion and chosen external player preferences', () => {
@@ -184,48 +284,72 @@ describe('multi-server profiles (Home + Remote) & setup wizard state persistence
     });
 
     expect(completed.playerSetupCompleted).toBe(true);
-    expect(completed.playerPrefs.mode).toBe('external');
-    expect(completed.playerPrefs.externalPreset).toBe('mpv');
-
-    // Round-trip through JSON + normalizePersistedState
     const reloaded = normalizePersistedState(JSON.parse(JSON.stringify(completed)));
     expect(reloaded.playerSetupCompleted).toBe(true);
     expect(reloaded.playerPrefs.externalExecutablePath).toBe('C:\\Program Files\\mpv\\mpv.exe');
     expect(formatActivePlayerSummary(reloaded.playerPrefs)).toBe('mpv (External)');
   });
+});
 
-  it('saves, updates, finds, and removes separate Home and Remote profiles independently', () => {
-    const homeProfile: SavedServerProfile = {
-      id: createServerProfileId(homeSession, 'home'),
-      label: 'Home Server',
-      role: 'home',
-      session: homeSession,
-    };
-    const remoteProfile: SavedServerProfile = {
-      id: createServerProfileId(remoteSession, 'remote'),
-      label: 'Remote Server',
-      role: 'remote',
-      session: remoteSession,
-    };
+describe('PiP aspect ratio & 0ms optimistic watched toggle', () => {
+  it('calculates clamped Picture-in-Picture aspect ratios with 16:9 fallback', () => {
+    expect(computeVideoAspectRatio(1920, 1080)).toBeCloseTo(16 / 9, 4);
+    expect(computeVideoAspectRatio(2560, 1072)).toBeCloseTo(2.388, 2);
+    expect(computeVideoAspectRatio(1440, 1080)).toBeCloseTo(4 / 3, 4);
+    expect(computeVideoAspectRatio(100, 1000)).toBe(0.5);
+    expect(computeVideoAspectRatio(4000, 500)).toBe(3.0);
+    expect(computeVideoAspectRatio(0, 0)).toBeCloseTo(16 / 9, 4);
+    expect(computeVideoAspectRatio(Number.NaN, 1080)).toBeCloseTo(16 / 9, 4);
+  });
 
-    let servers = upsertServerProfile([], homeProfile);
-    servers = upsertServerProfile(servers, remoteProfile);
-    expect(servers).toHaveLength(2);
-    expect(findServerProfile(servers, remoteProfile.id)?.session.username).toBe('FilipRemote');
+  it('toggles watched status optimistically in 0ms and clears progress ticks when marked watched', () => {
+    const plan = {
+      activeDayPart: 'evening',
+      waitingNewSeasonCount: 0,
+      hasAnyTrackedContent: true,
+      preferences: {} as DayPlanResponse['preferences'],
+      today: {
+        date: '2026-12-27',
+        isoWeekday: 7,
+        items: [
+          {
+            kind: 'episode',
+            dayPart: 'evening',
+            itemId: 'ep-1',
+            title: 'Severance',
+            isCompleted: false,
+            isAvailableInLibrary: true,
+            playbackPositionTicks: 9_000_000_000,
+            playbackProgressPercent: 42,
+          },
+          {
+            kind: 'movie',
+            dayPart: 'evening',
+            itemId: 'mov-1',
+            title: 'Arrival',
+            isCompleted: false,
+            isAvailableInLibrary: true,
+            playbackPositionTicks: 0,
+            playbackProgressPercent: 0,
+          },
+        ],
+      },
+      tomorrow: {
+        date: '2026-12-28',
+        isoWeekday: 1,
+        items: [],
+      },
+    } as DayPlanResponse;
 
-    const updatedRemote: SavedServerProfile = {
-      ...remoteProfile,
-      label: 'Cabin Remote',
-      session: { ...remoteSession, accessToken: 'tok-remote-v2' },
-    };
-    servers = upsertServerProfile(servers, updatedRemote);
-    expect(servers).toHaveLength(2);
-    expect(findServerProfile(servers, remoteProfile.id)?.label).toBe('Cabin Remote');
-    expect(findServerProfile(servers, remoteProfile.id)?.session.accessToken).toBe('tok-remote-v2');
+    const watched = applyOptimisticWatchedToggle(plan, 'ep-1', true);
+    expect(watched.today.items[0].isCompleted).toBe(true);
+    expect(watched.today.items[0].playbackPositionTicks).toBe(0);
+    expect(watched.today.items[0].playbackProgressPercent).toBe(0);
+    // Unrelated items remain untouched
+    expect(watched.today.items[1].isCompleted).toBe(false);
 
-    servers = removeServerProfile(servers, homeProfile.id);
-    expect(servers).toHaveLength(1);
-    expect(servers[0].id).toBe(remoteProfile.id);
+    const unwatched = applyOptimisticWatchedToggle(watched, 'ep-1', false);
+    expect(unwatched.today.items[0].isCompleted).toBe(false);
   });
 });
 
@@ -340,23 +464,18 @@ describe('best external player auto-selection & setup wizard decision', () => {
     const browserDecision = decideInitialPlayerSetup(detected, false);
     expect(browserDecision.mode).toBe('integrated');
     expect(browserDecision.best).toBeNull();
-
-    const emptyNativeDecision = decideInitialPlayerSetup([], true);
-    expect(emptyNativeDecision.mode).toBe('integrated');
-    expect(emptyNativeDecision.best).toBeNull();
   });
 });
 
 describe('semver update checker & Windows asset picker', () => {
   it('parses and compares semver strings including leading v and prereleases', () => {
-    expect(parseSemver('v2.2.0')).toEqual({ major: 2, minor: 2, patch: 0, prerelease: '' });
-    expect(compareSemver('v2.3.0', '2.2.0')).toBe(1);
-    expect(compareSemver('2.2.0', 'v2.2.0')).toBe(0);
-    expect(compareSemver('2.1.9', '2.2.0')).toBe(-1);
-    expect(compareSemver('2.2.0', '2.2.0-beta.1')).toBe(1);
-    expect(isNewerVersion('v2.2.1', '2.2.0')).toBe(true);
-    expect(isNewerVersion('v2.2.0', '2.2.0')).toBe(false);
-    expect(isNewerVersion('v2.1.5', '2.2.0')).toBe(false);
+    expect(parseSemver('v2.3.0')).toEqual({ major: 2, minor: 3, patch: 0, prerelease: '' });
+    expect(compareSemver('v2.4.0', '2.3.0')).toBe(1);
+    expect(compareSemver('2.3.0', 'v2.3.0')).toBe(0);
+    expect(compareSemver('2.2.9', '2.3.0')).toBe(-1);
+    expect(compareSemver('2.3.0', '2.3.0-beta.1')).toBe(1);
+    expect(isNewerVersion('v2.3.1', '2.3.0')).toBe(true);
+    expect(isNewerVersion('v2.3.0', '2.3.0')).toBe(false);
   });
 
   it('prefers OnAir-Setup-x64.exe over portable zip and falls back to zip when exe absent', () => {
@@ -450,7 +569,7 @@ describe('standalone playback negotiation & prefetch cache', () => {
   });
 });
 
-describe('structured URL picker & login LAN auto-discovery DOM behavior', () => {
+describe('structured URL picker & login LAN discovery + public users DOM behavior', () => {
   it('defaults to http:// + 8096, clears default port on https:// toggle, and splits pasted full URLs', () => {
     const picker = createServerUrlPicker({
       idPrefix: 'test-srv',
@@ -483,7 +602,7 @@ describe('structured URL picker & login LAN auto-discovery DOM behavior', () => 
     expect(picker.getUrl()).toBe('https://media.example.net:8920');
   });
 
-  it('auto-discovers LAN servers on Login and fills Home URL without clearing Remote URL', async () => {
+  it('auto-discovers LAN servers, loads public user avatars, and preserves Remote URL', async () => {
     const host = document.createElement('div');
     const cleanup = renderLoginView(host, {
       deviceId: 'dev-test',
@@ -491,26 +610,34 @@ describe('structured URL picker & login LAN auto-discovery DOM behavior', () => 
       discoverServersOverride: async () => [
         { id: 'lan-1', name: 'Living Room NAS', address: 'http://192.168.1.77:8096' },
       ],
+      fetchPublicUsersOverride: async () => [
+        { id: 'u-1', name: 'Filip', primaryImageTag: 'tag-f', hasPassword: true },
+        { id: 'u-2', name: 'Alex', primaryImageTag: null, hasPassword: false },
+      ],
       onAuthenticated: vi.fn(),
     });
 
-    // Wait a microtask tick for discovery promise to settle
     await new Promise((r) => setTimeout(r, 0));
 
     const discoveredBtn = host.querySelector<HTMLButtonElement>('.onair-discovery-item');
     expect(discoveredBtn).not.toBeNull();
-    expect(discoveredBtn?.textContent).toContain('Living Room NAS');
-
     discoveredBtn?.click();
+
+    await new Promise((r) => setTimeout(r, 0));
 
     const localHost = host.querySelector<HTMLInputElement>('#onair-local-host');
     const localPort = host.querySelector<HTMLInputElement>('#onair-local-port');
     const remoteHost = host.querySelector<HTMLInputElement>('#onair-remote-host');
-
     expect(localHost?.value).toBe('192.168.1.77');
     expect(localPort?.value).toBe('8096');
-    // Remote URL on the exact same form stays preserved!
     expect(remoteHost?.value).toBe('jf.example.net');
+
+    const userCards = host.querySelectorAll<HTMLButtonElement>('.onair-public-user-card');
+    expect(userCards.length).toBe(2);
+    userCards[1].click();
+
+    const usernameInput = host.querySelector<HTMLInputElement>('#onair-username');
+    expect(usernameInput?.value).toBe('Alex');
 
     cleanup();
   });

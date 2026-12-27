@@ -97,7 +97,7 @@ public sealed class UpdateService : IDisposable
 
         var asmVersion = targetAssembly.GetName().Version?.ToString();
         normalized = NormalizeVersion(asmVersion);
-        return string.IsNullOrEmpty(normalized) ? "2.2.0" : normalized;
+        return string.IsNullOrEmpty(normalized) ? "2.3.0" : normalized;
     }
 
     /// <summary>

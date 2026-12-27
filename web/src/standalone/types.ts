@@ -21,13 +21,27 @@ export interface StandaloneSession {
   username: string;
   accessToken: string;
   deviceId: string;
+  primaryImageTag?: string | null;
 }
 
 export interface SavedServerProfile {
   id: string;
   label: string;
   role: ServerProfileRole;
+  primaryImageTag?: string | null;
   session: StandaloneSession;
+}
+
+export interface PublicJellyfinUser {
+  id: string;
+  name: string;
+  primaryImageTag: string | null;
+  hasPassword: boolean;
+}
+
+export interface UserProfileInfo {
+  name: string;
+  primaryImageTag: string | null;
 }
 
 export type DesktopPlayerMode = 'integrated' | 'external';
@@ -111,6 +125,11 @@ export interface UpdateDownloadProgressEvent {
   status: string;
 }
 
+export interface PictureInPictureResult {
+  enabled: boolean;
+  aspectRatio: number;
+}
+
 export interface DesktopHostBridge {
   readonly isNativeDesktop: boolean;
   loadState(): Promise<string | null>;
@@ -122,6 +141,8 @@ export interface DesktopHostBridge {
     request: ExternalLaunchRequest,
   ): Promise<{ started: boolean; error?: string; ipcTracked?: boolean }>;
   setFullscreen(fullscreen: boolean): Promise<{ fullscreen: boolean }>;
+  setPictureInPicture(enabled: boolean, aspectRatio?: number): Promise<PictureInPictureResult>;
+  startWindowDrag(): Promise<void>;
   getAppVersion(): Promise<{ version: string }>;
   openExternalUrl(url: string): Promise<void>;
   downloadAndInstallUpdate(
@@ -130,6 +151,7 @@ export interface DesktopHostBridge {
   onExternalPlaybackStopped?(handler: (evt: ExternalPlaybackStoppedEvent) => void): () => void;
   onUpdateDownloadProgress?(handler: (evt: UpdateDownloadProgressEvent) => void): () => void;
   onFullscreenChanged?(handler: (evt: { fullscreen: boolean }) => void): () => void;
+  onPipChanged?(handler: (evt: { enabled: boolean }) => void): () => void;
 }
 
 declare global {

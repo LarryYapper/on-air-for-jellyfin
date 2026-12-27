@@ -129,12 +129,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    !state.session.isAuthenticated -> {
+                    !state.session.isAuthenticated || state.isAddingUser -> {
                         LoginScreen(
                             isTv = isTv,
                             state = state,
                             onDiscoverServers = viewModel::discoverServers,
+                            onLoadPublicUsers = viewModel::loadPublicUsers,
                             onSelectProfileSlot = viewModel::switchServerProfile,
+                            onSwitchUserProfile = viewModel::switchUserProfile,
+                            onCancelAddUser = viewModel::cancelAddUser,
                             onSignInPassword = viewModel::signInWithPassword,
                             onStartQuickConnect = viewModel::startQuickConnect,
                         )
@@ -172,6 +175,8 @@ class MainActivity : ComponentActivity() {
                             onToggleMovieWatched = viewModel::toggleMovieWatched,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
                             onOpenPlayerWizard = viewModel::openPlayerSetupWizard,
+                            onSwitchUserProfile = viewModel::switchUserProfile,
+                            onAddUser = viewModel::beginAddUser,
                             onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,
@@ -204,6 +209,8 @@ class MainActivity : ComponentActivity() {
                             onToggleMovieWatched = viewModel::toggleMovieWatched,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
                             onOpenPlayerWizard = viewModel::openPlayerSetupWizard,
+                            onSwitchUserProfile = viewModel::switchUserProfile,
+                            onAddUser = viewModel::beginAddUser,
                             onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,

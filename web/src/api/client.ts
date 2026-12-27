@@ -159,6 +159,31 @@ export function playJellyfinItem(itemId: string, item?: DayPlanItem): void {
   openJellyfinItem(itemId, item);
 }
 
+/**
+ * Marks a Jellyfin item (episode or movie) as watched or unwatched directly via Jellyfin's
+ * PlayedItems endpoint (`POST`/`DELETE Users/{userId}/PlayedItems/{itemId}`).
+ */
+export async function setJellyfinItemPlayed(itemId: string, played: boolean): Promise<void> {
+  const userId = getJellyfinApiClient()?.getCurrentUserId?.();
+  if (!userId) {
+    throw new Error('Cannot update watched state: Jellyfin user is not signed in.');
+  }
+  const url = `${getBaseUrl()}/Users/${encodeURIComponent(userId)}/PlayedItems/${encodeURIComponent(itemId)}`;
+  const pauseToken = `jf-played-${++activeMutationCounter}`;
+  pauseImagePreloading(pauseToken);
+  try {
+    const response = await fetch(url, {
+      method: played ? 'POST' : 'DELETE',
+      headers: buildAuthHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} updating played status for ${itemId}`);
+    }
+  } finally {
+    resumeImagePreloading(pauseToken);
+  }
+}
+
 let activeMutationCounter = 0;
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -1,5 +1,5 @@
 import './styles/onair.css';
-import { isJellyfinAuthenticated, onAirApi } from './api/client';
+import { isJellyfinAuthenticated, onAirApi, setJellyfinItemPlayed } from './api/client';
 import {
   preloadDayPlanArtwork,
   preloadMoviesPlanArtwork,
@@ -103,6 +103,10 @@ class OnAirClientApp {
         void this.plannerModal.open('waiting');
       },
       onWaitingShowRestored: () => {
+        void this.refreshDayPlan(true);
+      },
+      onToggleItemWatched: async (item, nextCompleted) => {
+        await setJellyfinItemPlayed(item.itemId, nextCompleted);
         void this.refreshDayPlan(true);
       },
       onOpenMoviePicker: () => {

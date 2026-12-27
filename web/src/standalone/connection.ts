@@ -1,12 +1,14 @@
 import type {
   ConnectionKind,
+  PublicJellyfinUser,
   ServerProtocol,
   ServerUrlParts,
   StandaloneSession,
+  UserProfileInfo,
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.2.0';
+export const CLIENT_VERSION = '2.3.0';
 export const DEVICE_NAME = 'Windows PC';
 export const DEFAULT_HTTP_PORT = '8096';
 
@@ -27,6 +29,7 @@ export interface AuthResult {
   username: string;
   accessToken: string;
   serverId: string;
+  primaryImageTag: string | null;
 }
 
 export interface QuickConnectInitResult {
@@ -108,7 +111,6 @@ export function composeServerUrl(
   const trimmedHost = hostRaw.trim();
   if (!trimmedHost) return '';
 
-  // If the user pasted a complete URL with scheme into host, extract its pieces.
   let effectiveProtocol: ServerProtocol = protocol === 'https' ? 'https' : 'http';
   let working = trimmedHost;
   const schemeMatch = working.match(/^(https?):\/\/(.*)$/i);
@@ -124,7 +126,6 @@ export function composeServerUrl(
   let authority = slashIdx >= 0 ? working.slice(0, slashIdx) : working;
   const pathPart = slashIdx >= 0 ? working.slice(slashIdx) : '';
 
-  // Extract inline :port from authority (supporting IPv6 brackets like [::1]:8096)
   let inlinePort = '';
   if (authority.startsWith('[')) {
     const bracketEnd = authority.indexOf(']');
@@ -145,7 +146,6 @@ export function composeServerUrl(
         inlinePort = pm[2];
       }
     } else if (colonCount > 1) {
-      // Bare IPv6 address without brackets
       authority = `[${authority}]`;
     }
   }
@@ -162,10 +162,26 @@ export function composeServerUrl(
     finalPort = DEFAULT_HTTP_PORT;
   }
 
-  // Strip redundant default standard ports only when they equal standard defaults?
-  // Keep explicit user-entered ports as-is so http://host:8096 stays exact.
   const portSuffix = finalPort ? `:${finalPort}` : '';
   return `${effectiveProtocol}://${authority}${portSuffix}${pathPart}`.replace(/\/+$/, '');
+}
+
+export function buildUserAvatarUrl(
+  baseUrl: string,
+  userId: string,
+  primaryImageTag?: string | null,
+  fillWidth = 120,
+): string | null {
+  const tag = primaryImageTag?.trim();
+  const uid = userId.trim();
+  if (!tag || !uid) return null;
+  // Allow inline data-URIs in offline preview mode.
+  if (tag.startsWith('data:image/')) {
+    return tag;
+  }
+  const url = normalizeServerUrl(baseUrl);
+  if (!url) return null;
+  return `${url}/Users/${encodeURIComponent(uid)}/Images/Primary?tag=${encodeURIComponent(tag)}&fillWidth=${fillWidth}&quality=90`;
 }
 
 export function generateDeviceId(): string {
@@ -199,6 +215,73 @@ async function fetchWithTimeout(
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     globalThis.clearTimeout(timer);
+  }
+}
+
+export async function fetchUserProfileInfo(
+  baseUrl: string,
+  userId: string,
+  token: string,
+  deviceId: string,
+  timeoutMs = 3500,
+): Promise<UserProfileInfo> {
+  const url = normalizeServerUrl(baseUrl);
+  if (!url || !userId) {
+    throw new Error('Missing server URL or user ID.');
+  }
+
+  const res = await fetchWithTimeout(
+    `${url}/Users/${encodeURIComponent(userId)}`,
+    {
+      headers: {
+        Accept: 'application/json',
+        Authorization: buildJellyfinAuthHeader(deviceId, token),
+        'X-Emby-Token': token,
+      },
+    },
+    timeoutMs,
+  );
+  if (!res.ok) {
+    throw new Error(`Could not fetch user profile (HTTP ${res.status}).`);
+  }
+  const data = (await res.json()) as { Name?: string; PrimaryImageTag?: string | null };
+  return {
+    name: data.Name ?? '',
+    primaryImageTag: data.PrimaryImageTag ?? null,
+  };
+}
+
+export async function fetchPublicUsers(
+  baseUrl: string,
+  timeoutMs = 3000,
+): Promise<PublicJellyfinUser[]> {
+  const url = normalizeServerUrl(baseUrl);
+  if (!url) return [];
+
+  try {
+    const res = await fetchWithTimeout(
+      `${url}/Users/Public`,
+      { headers: { Accept: 'application/json' } },
+      timeoutMs,
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as Array<{
+      Id?: string;
+      Name?: string;
+      PrimaryImageTag?: string | null;
+      HasPassword?: boolean;
+    }>;
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((u) => Boolean(u?.Id && u?.Name))
+      .map((u) => ({
+        id: u.Id!,
+        name: u.Name!,
+        primaryImageTag: u.PrimaryImageTag ?? null,
+        hasPassword: Boolean(u.HasPassword),
+      }));
+  } catch {
+    return [];
   }
 }
 
@@ -304,7 +387,7 @@ export async function authenticateByName(
   const body = (await res.json()) as {
     AccessToken?: string;
     ServerId?: string;
-    User?: { Id?: string; Name?: string };
+    User?: { Id?: string; Name?: string; PrimaryImageTag?: string | null };
   };
 
   if (!body.AccessToken || !body.User?.Id) {
@@ -316,6 +399,7 @@ export async function authenticateByName(
     username: body.User.Name ?? username,
     accessToken: body.AccessToken,
     serverId: body.ServerId ?? '',
+    primaryImageTag: body.User.PrimaryImageTag ?? null,
   };
 }
 
@@ -388,7 +472,7 @@ export async function authenticateWithQuickConnect(
   const body = (await res.json()) as {
     AccessToken?: string;
     ServerId?: string;
-    User?: { Id?: string; Name?: string };
+    User?: { Id?: string; Name?: string; PrimaryImageTag?: string | null };
   };
   if (!body.AccessToken || !body.User?.Id) {
     throw new Error('Quick Connect completed without a valid token.');
@@ -398,6 +482,7 @@ export async function authenticateWithQuickConnect(
     username: body.User.Name ?? 'Jellyfin User',
     accessToken: body.AccessToken,
     serverId: body.ServerId ?? '',
+    primaryImageTag: body.User.PrimaryImageTag ?? null,
   };
 }
 

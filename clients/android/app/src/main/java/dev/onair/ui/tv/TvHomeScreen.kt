@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -83,6 +85,8 @@ import dev.onair.ui.SettingsScreen
 import dev.onair.ui.TvCircularIconButton
 import dev.onair.ui.TvFocusButton
 import dev.onair.ui.TvOverlayToast
+import dev.onair.ui.UserAvatarCircle
+import dev.onair.ui.UserAvatarTopBarButton
 import dev.onair.ui.WeekPlannerView
 import dev.onair.ui.theme.ConnectionPill
 import dev.onair.ui.theme.DayPartEmblem
@@ -122,6 +126,8 @@ fun TvHomeScreen(
     onToggleMovieWatched: (movieId: String, played: Boolean) -> Unit,
     onUpdatePlayback: (PlaybackMode, String, String) -> Unit,
     onOpenPlayerWizard: () -> Unit,
+    onSwitchUserProfile: (profileKey: String) -> Unit,
+    onAddUser: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (String, String) -> Unit,
     onSignOut: () -> Unit,
@@ -143,6 +149,7 @@ fun TvHomeScreen(
 
     var movieOverlayTarget by remember { mutableStateOf<TvMovieOverlayTarget?>(null) }
     var weekShowOverlayTarget by remember { mutableStateOf<WeekGridEntryItem?>(null) }
+    var showProfileOverlay by remember { mutableStateOf(false) }
 
     LaunchedEffect(dayItems) {
         if (focusedItem == null || dayItems.none { it.itemId == focusedItem?.itemId }) {
@@ -242,7 +249,7 @@ fun TvHomeScreen(
                     )
                 }
 
-                // Right: Crisp circular Icon Buttons (Refresh & Settings) with terracotta D-pad focus rings
+                // Right: Crisp circular Icon Buttons (Refresh, Settings, User Avatar Profile Switcher)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -259,6 +266,17 @@ fun TvHomeScreen(
                         showBadgeDot = state.availableUpdate != null,
                         badgeColor = OnAirColors.Amber,
                         onClick = { onSelectTab(AppNavTab.SETTINGS) },
+                    )
+                    val tvAvatarUrl = JellyfinApiClient.userAvatarUrl(
+                        baseUrl = state.session.activeUrl,
+                        userId = state.session.userId,
+                        imageTag = state.session.primaryImageTag,
+                    )
+                    UserAvatarTopBarButton(
+                        avatarUrl = tvAvatarUrl,
+                        displayName = state.session.username.ifBlank { "User" },
+                        isTv = true,
+                        onClick = { showProfileOverlay = true },
                     )
                 }
             }
@@ -533,6 +551,8 @@ fun TvHomeScreen(
                         state = state,
                         onUpdatePlayback = onUpdatePlayback,
                         onOpenPlayerWizard = onOpenPlayerWizard,
+                        onSwitchUserProfile = onSwitchUserProfile,
+                        onAddUser = onAddUser,
                         onSwitchServerProfile = onSwitchServerProfile,
                         onUpdateServerUrls = onUpdateServerUrls,
                         onSignOut = onSignOut,
@@ -554,6 +574,26 @@ fun TvHomeScreen(
                 .align(Alignment.TopEnd)
                 .padding(top = 68.dp, end = 44.dp),
         )
+
+        // --- TV Profile Switcher Overlay (1-tap D-pad user switching with Jellyfin avatars) ---
+        if (showProfileOverlay) {
+            TvProfileSwitcherOverlay(
+                state = state,
+                onSwitchUser = { key ->
+                    showProfileOverlay = false
+                    onSwitchUserProfile(key)
+                },
+                onAddUser = {
+                    showProfileOverlay = false
+                    onAddUser()
+                },
+                onSignOut = {
+                    showProfileOverlay = false
+                    onSignOut()
+                },
+                onDismiss = { showProfileOverlay = false },
+            )
+        }
 
         // --- TV Week Show Quick Action Overlay ---
         val showTarget = weekShowOverlayTarget
@@ -582,12 +622,14 @@ fun TvHomeScreen(
                 ?: state.scheduledMovies.firstOrNull { it.movieId == overlayTarget.movieId }?.isPlayed
                 ?: state.watchlistMovies.firstOrNull { it.movieId == overlayTarget.movieId }?.isPlayed
                 ?: overlayTarget.isPlayed
+            val isSaving = overlayTarget.movieId in state.mutatingMovieIds
 
             TvMovieActionOverlay(
                 baseUrl = state.session.activeUrl,
                 movie = overlayTarget.copy(isPlayed = isPlayedNow),
                 scheduledDates = scheduledDates,
                 inWatchlist = inWatchlist,
+                isSaving = isSaving,
                 onPlanDate = { iso ->
                     onScheduleMovie(overlayTarget.movieId, iso)
                     movieOverlayTarget = null
@@ -860,11 +902,151 @@ private fun TvMoviesPlannerTab(
  * Plus Mark Watched / Watchlist / Unschedule actions cleanly below.
  */
 @Composable
+private fun TvProfileSwitcherOverlay(
+    state: OnAirUiState,
+    onSwitchUser: (profileKey: String) -> Unit,
+    onAddUser: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialFocus = remember { FocusRequester() }
+    val saved = state.session.savedUsers
+
+    BackHandler(onBack = onDismiss)
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDE0C0B0A))
+            .clickable(onClick = onDismiss)
+            .padding(44.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(OnAirColors.Surface)
+                .border(1.5.dp, OnAirColors.Terracotta.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                .clickable(enabled = false, onClick = {})
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "Switch Profile",
+                color = OnAirColors.Cream,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+            )
+
+            if (saved.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    saved.forEachIndexed { idx, prof ->
+                        val isCurrent = prof.resolvedId().equals(state.session.activeUserKey, ignoreCase = true)
+                        val avatarUrl = JellyfinApiClient.userAvatarUrl(
+                            baseUrl = prof.primaryUrlForDisplay(),
+                            userId = prof.userId,
+                            imageTag = prof.primaryImageTag,
+                        )
+                        var focused by remember { mutableStateOf(false) }
+                        val scale by animateFloatAsState(targetValue = if (focused) 1.03f else 1f, label = "tvProfRowScale")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (idx == 0) Modifier.focusRequester(initialFocus) else Modifier)
+                                .scale(scale)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    when {
+                                        focused -> OnAirColors.FocusFill
+                                        isCurrent -> OnAirColors.Terracotta.copy(alpha = 0.16f)
+                                        else -> OnAirColors.Obsidian.copy(alpha = 0.72f)
+                                    }
+                                )
+                                .border(
+                                    width = if (focused) 2.5.dp else if (isCurrent) 1.5.dp else 1.dp,
+                                    color = if (focused || isCurrent) OnAirColors.Terracotta else OnAirColors.Border,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .onFocusChanged { focused = it.isFocused }
+                                .focusable()
+                                .clickable { onSwitchUser(prof.resolvedId()) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            UserAvatarCircle(
+                                avatarUrl = avatarUrl,
+                                displayName = prof.username.ifBlank { "User" },
+                                size = 42.dp,
+                                borderColor = if (focused || isCurrent) OnAirColors.Terracotta else OnAirColors.Border,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = prof.username.ifBlank { "Jellyfin User" },
+                                    color = OnAirColors.Cream,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = prof.displayServerName(),
+                                    color = OnAirColors.Muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = if (isCurrent) "Active" else "Switch",
+                                color = if (isCurrent) OnAirColors.SageGreen else OnAirColors.Amber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvFocusButton(
+                    label = "+ Add User",
+                    icon = Icons.Default.PersonAdd,
+                    primary = true,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .then(if (saved.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier),
+                    onClick = onAddUser,
+                )
+                TvFocusButton(
+                    label = "Sign Out",
+                    icon = Icons.Default.Logout,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSignOut,
+                )
+                TvFocusButton(
+                    label = "Close",
+                    icon = Icons.Default.Close,
+                    modifier = Modifier.weight(0.8f),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TvMovieActionOverlay(
     baseUrl: String,
     movie: TvMovieOverlayTarget,
     scheduledDates: List<String>,
     inWatchlist: Boolean,
+    isSaving: Boolean,
     onPlanDate: (String) -> Unit,
     onUnscheduleDate: (String) -> Unit,
     onToggleWatchlist: () -> Unit,
@@ -951,12 +1133,13 @@ private fun TvMovieActionOverlay(
                 }
             }
 
-            // Primary 4-button D-pad grid
+            // Primary 4-button D-pad grid (debounced while saving)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvFocusButton(
                     label = "Plan Tonight",
                     icon = Icons.Default.Today,
                     selected = today in scheduledDates,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(initialFocus),
@@ -966,6 +1149,7 @@ private fun TvMovieActionOverlay(
                     label = "Plan Tomorrow",
                     icon = Icons.Default.Event,
                     selected = tomorrow in scheduledDates,
+                    enabled = !isSaving,
                     modifier = Modifier.weight(1f),
                     onClick = { onPlanDate(tomorrow) },
                 )
@@ -976,6 +1160,7 @@ private fun TvMovieActionOverlay(
                     label = if (showMoreDays) "Hide Other Days" else "Pick Another Day…",
                     icon = Icons.Default.CalendarMonth,
                     selected = showMoreDays,
+                    enabled = !isSaving,
                     modifier = Modifier.weight(1f),
                     onClick = { showMoreDays = !showMoreDays },
                 )
@@ -998,6 +1183,7 @@ private fun TvMovieActionOverlay(
                         TvFocusButton(
                             label = label,
                             selected = isoDate in scheduledDates,
+                            enabled = !isSaving,
                             modifier = Modifier.weight(1f),
                             onClick = { onPlanDate(isoDate) },
                         )
@@ -1027,6 +1213,7 @@ private fun TvMovieActionOverlay(
                 TvFocusButton(
                     label = "Remove from ${MovieDateHelpers.formatShortMovieDate(firstDate)}",
                     icon = Icons.Default.Close,
+                    enabled = !isSaving,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onUnscheduleDate(firstDate) },
                 )

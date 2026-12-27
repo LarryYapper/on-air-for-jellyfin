@@ -1,4 +1,9 @@
-import { onAirApi, openJellyfinItem, playJellyfinItem } from '../api/client';
+import {
+  onAirApi,
+  openJellyfinItem,
+  playJellyfinItem,
+  setJellyfinItemPlayed,
+} from '../api/client';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
 import type {
   DayPlanItem,
@@ -15,6 +20,7 @@ export interface HomeSectionCallbacks {
   onDismissSetup: () => void;
   onOpenWaiting?: () => void;
   onWaitingShowRestored?: (seriesId: string) => Promise<void> | void;
+  onToggleItemWatched?: (item: DayPlanItem, nextCompleted: boolean) => Promise<void> | void;
 }
 
 const SECTION_ID = 'onair-home-section';
@@ -540,16 +546,28 @@ export class HomeSectionController {
     emblem.appendChild(item.kind === 'movie' ? ICONS.film(13) : dayPartIcon(item.dayPart, 13));
     posterWrap.appendChild(emblem);
 
-    // Airing accent dot or Completed check badge (top-right)
-    if (item.isCompleted) {
-      const done = el('span', 'onair-done-badge');
-      done.title = 'Watched';
-      done.appendChild(ICONS.check());
-      posterWrap.appendChild(done);
-    } else if (item.showMode === 'airing') {
-      const liveDot = el('span', 'onair-airing-pip');
-      liveDot.title = item.isAvailableInLibrary ? 'Airing episode' : `Airs ${item.airDateLabel ?? 'soon'}`;
-      posterWrap.appendChild(liveDot);
+    // Top-right interactive Mark Watched / Unwatched toggle button on every playable card
+    let watchBtn: HTMLButtonElement | null = null;
+    if (item.isAvailableInLibrary) {
+      watchBtn = el('button', `onair-watch-toggle-btn${item.isCompleted ? ' is-watched' : ''}`);
+      watchBtn.type = 'button';
+      watchBtn.title = item.isCompleted ? 'Mark as unwatched' : 'Mark as watched';
+      watchBtn.setAttribute(
+        'aria-label',
+        item.isCompleted ? `Mark ${item.title} as unwatched` : `Mark ${item.title} as watched`,
+      );
+      watchBtn.setAttribute('aria-pressed', String(item.isCompleted));
+      watchBtn.appendChild(ICONS.check());
+      posterWrap.appendChild(watchBtn);
+    }
+
+    // Airing accent pip (bottom-right so it never collides with the top-right hover checkmark)
+    let airingPip: HTMLElement | null = null;
+    if (item.showMode === 'airing') {
+      airingPip = el('span', 'onair-airing-pip');
+      airingPip.title = item.isAvailableInLibrary ? 'Airing episode' : `Airs ${item.airDateLabel ?? 'soon'}`;
+      if (item.isCompleted) airingPip.hidden = true;
+      posterWrap.appendChild(airingPip);
     }
 
     // Hover / focus / touch Play overlay button
@@ -569,13 +587,74 @@ export class HomeSectionController {
       posterWrap.appendChild(upcomingTag);
     }
 
+    let progressTrack: HTMLElement | null = null;
     if (!item.isCompleted && (item.playbackProgressPercent ?? 0) > 0) {
-      const progressTrack = el('div', 'onair-card-progress');
+      progressTrack = el('div', 'onair-card-progress');
       progressTrack.setAttribute('aria-label', `${item.playbackProgressPercent}% watched`);
       const fill = el('span', 'onair-card-progress-fill');
       fill.style.width = `${Math.min(100, Math.max(2, item.playbackProgressPercent ?? 0))}%`;
       progressTrack.appendChild(fill);
       posterWrap.appendChild(progressTrack);
+    }
+
+    if (watchBtn) {
+      const btnRef = watchBtn;
+      const syncCardWatchedUi = (completed: boolean) => {
+        card.classList.toggle('is-completed', completed);
+        const nowActive =
+          isTodayView &&
+          !completed &&
+          item.kind === 'episode' &&
+          item.dayPart === activeDayPart;
+        card.classList.toggle('is-active-window', nowActive);
+        emblem.classList.toggle('is-now', nowActive);
+        btnRef.classList.toggle('is-watched', completed);
+        btnRef.title = completed ? 'Mark as unwatched' : 'Mark as watched';
+        btnRef.setAttribute(
+          'aria-label',
+          completed ? `Mark ${item.title} as unwatched` : `Mark ${item.title} as watched`,
+        );
+        btnRef.setAttribute('aria-pressed', String(completed));
+        if (airingPip) {
+          airingPip.hidden = completed;
+        }
+        if (progressTrack) {
+          progressTrack.hidden = completed || (item.playbackProgressPercent ?? 0) <= 0;
+        }
+      };
+
+      btnRef.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+
+        const prevCompleted = item.isCompleted;
+        const prevTicks = item.playbackPositionTicks;
+        const prevPct = item.playbackProgressPercent;
+        const nextCompleted = !prevCompleted;
+
+        // 0ms optimistic update: immediately reflect watched/unwatched state & clear progress.
+        item.isCompleted = nextCompleted;
+        item.playbackPositionTicks = 0;
+        item.playbackProgressPercent = null;
+        syncCardWatchedUi(nextCompleted);
+
+        const commit = async () => {
+          try {
+            if (this.callbacks.onToggleItemWatched) {
+              await this.callbacks.onToggleItemWatched(item, nextCompleted);
+            } else {
+              await setJellyfinItemPlayed(item.itemId, nextCompleted);
+            }
+          } catch (err) {
+            console.warn('[On Air] Failed to toggle watched state:', err);
+            item.isCompleted = prevCompleted;
+            item.playbackPositionTicks = prevTicks;
+            item.playbackProgressPercent = prevPct;
+            syncCardWatchedUi(prevCompleted);
+          }
+        };
+        void commit();
+      });
     }
 
     // Clicking poster opens details (in Jellyfin Web or standalone detail sheet)

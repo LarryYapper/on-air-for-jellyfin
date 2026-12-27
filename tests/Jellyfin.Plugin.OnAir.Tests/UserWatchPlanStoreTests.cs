@@ -116,4 +116,50 @@ public sealed class UserWatchPlanStoreTests : IDisposable
         var stripped = WebTransformationCallbacks.RemoveFromHtml(twice);
         Assert.Equal(original, stripped);
     }
+
+    [Fact]
+    public async Task LegacyPlanWithDuplicateScheduledMovies_DeduplicatesAutomaticallyOnLoad()
+    {
+        var store = new UserWatchPlanStore(_tempDir);
+        var userId = Guid.NewGuid();
+        var dupMovieId = Guid.NewGuid();
+        var tiedMovieId = Guid.NewGuid();
+        var otherMovieId = Guid.NewGuid();
+
+        var userFile = Path.Combine(_tempDir, "users", $"{userId:N}.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(userFile)!);
+
+        var legacyJson = $$"""
+        {
+          "schemaVersion": 1,
+          "shows": [],
+          "movieWatchlist": [],
+          "scheduledMovies": [
+            { "movieId": "{{dupMovieId}}", "date": "2026-12-26", "addedAtUtc": "2026-12-26T18:00:00Z" },
+            { "movieId": "{{dupMovieId}}", "date": "2026-12-27", "addedAtUtc": "2026-12-26T18:05:00Z" },
+            { "movieId": "{{dupMovieId}}", "date": "2026-12-28", "addedAtUtc": "2026-12-26T18:02:00Z" },
+            { "movieId": "{{tiedMovieId}}", "date": "2026-12-30", "addedAtUtc": "2026-12-26T17:00:00Z" },
+            { "movieId": "{{tiedMovieId}}", "date": "2026-12-29", "addedAtUtc": "2026-12-26T17:00:00Z" },
+            { "movieId": "{{otherMovieId}}", "date": "2026-12-26", "addedAtUtc": "2026-12-26T16:00:00Z" }
+          ],
+          "preferences": {}
+        }
+        """;
+        await File.WriteAllTextAsync(userFile, legacyJson);
+
+        var loaded = await store.GetAsync(userId);
+        Assert.Equal(3, loaded.ScheduledMovies.Count);
+
+        // Most recently added entry wins for dupMovieId (2026-12-27 at 18:05Z).
+        var healedDup = Assert.Single(loaded.ScheduledMovies, m => m.MovieId == dupMovieId);
+        Assert.Equal(new DateOnly(2026, 12, 27), healedDup.Date);
+
+        // Equal AddedAtUtc ties break cleanly to earliest date (2026-12-29).
+        var healedTied = Assert.Single(loaded.ScheduledMovies, m => m.MovieId == tiedMovieId);
+        Assert.Equal(new DateOnly(2026, 12, 29), healedTied.Date);
+
+        // Distinct movie remains intact.
+        var keptOther = Assert.Single(loaded.ScheduledMovies, m => m.MovieId == otherMovieId);
+        Assert.Equal(new DateOnly(2026, 12, 26), keptOther.Date);
+    }
 }

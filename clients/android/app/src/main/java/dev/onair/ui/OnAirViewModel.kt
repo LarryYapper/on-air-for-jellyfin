@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.LibraryMovieItem
 import dev.onair.data.PlaybackMode
+import dev.onair.data.PublicUserDto
 import dev.onair.data.QuickConnectResult
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.ScheduledMovieItem
@@ -93,6 +94,11 @@ data class OnAirUiState(
     val isScanningServers: Boolean = false,
     val showPlayerSetupWizard: Boolean = false,
     val hiddenBrowseMovieIds: Set<String> = emptySet(),
+    val mutatingMovieIds: Set<String> = emptySet(),
+    val isAddingUser: Boolean = false,
+    val publicUsers: List<PublicUserDto> = emptyList(),
+    val publicUsersBaseUrl: String = "",
+    val isLoadingPublicUsers: Boolean = false,
 ) {
     /** True while the first-run (or re-opened) External Player Setup Wizard must be displayed. */
     val needsPlayerSetup: Boolean
@@ -133,6 +139,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     private var qcPollJob: Job? = null
     private var browseMoviesJob: Job? = null
     private var discoveryJob: Job? = null
+    private var publicUsersJob: Job? = null
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
     private val preloadedImageUrls = LinkedHashSet<String>()
 
@@ -215,6 +222,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val updated = saved.withUpdatedProfile(saved.activeProfileSlot, updatedProfile)
             store.save(updated)
             _uiState.update { it.copy(session = updated, isBooting = false, errorMessage = null) }
+            syncCurrentUserProfile(updated)
             refreshAll()
         }.onFailure { err ->
             _uiState.update {
@@ -434,16 +442,60 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scheduleMovie(movieId: String, isoDate: String) {
-        val session = _uiState.value.session
-        if (!session.isAuthenticated) return
-        // Optimistic: planned movies disappear from "Browse Unwatched" immediately.
-        _uiState.update { it.copy(hiddenBrowseMovieIds = it.hiddenBrowseMovieIds + movieId) }
+        val currentState = _uiState.value
+        val session = currentState.session
+        if (!session.isAuthenticated || movieId.isBlank()) return
+        // Debounce rapid double-taps while an earlier schedule/unschedule call for this movie is in flight.
+        if (movieId in currentState.mutatingMovieIds) return
+
+        val prevScheduled = currentState.scheduledMovies
+        val prevWatchlist = currentState.watchlistMovies
+        val prevBrowse = currentState.browseMovies
+
+        // Build optimistic ScheduledMovieItem deduplicated by movieId (moves existing entry instead of duplicating across days)
+        val existingSched = prevScheduled.firstOrNull { it.movieId == movieId }
+        val existingMeta = prevBrowse.firstOrNull { it.movieId == movieId }
+            ?: prevWatchlist.firstOrNull { it.movieId == movieId }
+        val optimisticEntry = existingSched?.copy(date = isoDate) ?: ScheduledMovieItem(
+            movieId = movieId,
+            date = isoDate,
+            title = existingMeta?.displayTitle.orEmpty(),
+            productionYear = existingMeta?.productionYear,
+            runtimeMinutes = existingMeta?.runtimeMinutes ?: 0,
+            imageTag = existingMeta?.imageTag,
+            isPlayed = existingMeta?.isPlayed ?: false,
+        )
+
+        val optimisticScheduled = (prevScheduled.filterNot { it.movieId == movieId } + optimisticEntry)
+            .sortedBy { it.date }
+        val optimisticWatchlist = prevWatchlist.map {
+            if (it.movieId == movieId) it.copy(scheduledDates = listOf(isoDate)) else it
+        }
+        val optimisticBrowse = prevBrowse.map {
+            if (it.movieId == movieId) it.copy(scheduledDates = listOf(isoDate)) else it
+        }
+
+        _uiState.update {
+            it.copy(
+                mutatingMovieIds = it.mutatingMovieIds + movieId,
+                scheduledMovies = optimisticScheduled,
+                watchlistMovies = optimisticWatchlist,
+                browseMovies = optimisticBrowse,
+                hiddenBrowseMovieIds = it.hiddenBrowseMovieIds + movieId,
+            )
+        }
+
         viewModelScope.launch {
             JellyfinApiClient.scheduleMovie(session, movieId, isoDate)
                 .onSuccess { movies ->
+                    // Deduplicate by movieId defensively even if talking to an older server
+                    val deduped = movies.allScheduledMovies
+                        .distinctBy { it.movieId }
+                        .sortedBy { it.date }
                     _uiState.update {
                         it.copy(
-                            scheduledMovies = movies.allScheduledMovies,
+                            mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            scheduledMovies = deduped,
                             watchlistMovies = movies.watchlist,
                             statusBanner = "Scheduled movie for $isoDate",
                         )
@@ -453,6 +505,10 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
+                            mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            scheduledMovies = prevScheduled,
+                            watchlistMovies = prevWatchlist,
+                            browseMovies = prevBrowse,
                             hiddenBrowseMovieIds = it.hiddenBrowseMovieIds - movieId,
                             errorMessage = err.message ?: "Could not schedule movie.",
                         )
@@ -462,14 +518,35 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unscheduleMovie(movieId: String, isoDate: String) {
-        val session = _uiState.value.session
-        if (!session.isAuthenticated) return
+        val currentState = _uiState.value
+        val session = currentState.session
+        if (!session.isAuthenticated || movieId.isBlank()) return
+        if (movieId in currentState.mutatingMovieIds) return
+
+        val prevScheduled = currentState.scheduledMovies
+        val prevWatchlist = currentState.watchlistMovies
+        val prevBrowse = currentState.browseMovies
+
+        _uiState.update {
+            it.copy(
+                mutatingMovieIds = it.mutatingMovieIds + movieId,
+                scheduledMovies = prevScheduled.filterNot { mv -> mv.movieId == movieId && mv.date == isoDate },
+                watchlistMovies = prevWatchlist.map { mv ->
+                    if (mv.movieId == movieId) mv.copy(scheduledDates = mv.scheduledDates.filterNot { d -> d == isoDate }) else mv
+                },
+                browseMovies = prevBrowse.map { mv ->
+                    if (mv.movieId == movieId) mv.copy(scheduledDates = mv.scheduledDates.filterNot { d -> d == isoDate }) else mv
+                },
+            )
+        }
+
         viewModelScope.launch {
             JellyfinApiClient.unscheduleMovie(session, movieId, isoDate)
                 .onSuccess { movies ->
                     _uiState.update {
                         it.copy(
-                            scheduledMovies = movies.allScheduledMovies,
+                            mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            scheduledMovies = movies.allScheduledMovies.distinctBy { it.movieId }.sortedBy { it.date },
                             watchlistMovies = movies.watchlist,
                             statusBanner = "Removed movie from $isoDate",
                         )
@@ -477,7 +554,15 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     refreshAfterMovieMutation()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not unschedule movie.") }
+                    _uiState.update {
+                        it.copy(
+                            mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            scheduledMovies = prevScheduled,
+                            watchlistMovies = prevWatchlist,
+                            browseMovies = prevBrowse,
+                            errorMessage = err.message ?: "Could not unschedule movie.",
+                        )
+                    }
                 }
         }
     }
@@ -509,16 +594,25 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Marks a movie as watched / unwatched on Jellyfin (optimistic UI + refresh). */
+    /** Marks a movie as watched / unwatched on Jellyfin (0ms optimistic UI + background sync). */
     fun toggleMovieWatched(movieId: String, played: Boolean) {
-        val session = _uiState.value.session
-        if (!session.isAuthenticated) return
+        val currentState = _uiState.value
+        val session = currentState.session
+        if (!session.isAuthenticated || movieId.isBlank()) return
+
+        val prevDayPlan = currentState.dayPlan
+        val prevBrowse = currentState.browseMovies
+        val prevScheduled = currentState.scheduledMovies
+        val prevWatchlist = currentState.watchlistMovies
+
         _uiState.update { s ->
             s.copy(
+                dayPlan = s.dayPlan?.let { updateDayPlanItemWatched(it, movieId, played) },
                 browseMovies = s.browseMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
                 scheduledMovies = s.scheduledMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
                 watchlistMovies = s.watchlistMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
                 hiddenBrowseMovieIds = if (played) s.hiddenBrowseMovieIds + movieId else s.hiddenBrowseMovieIds - movieId,
+                statusBanner = if (played) "Marked movie as watched" else "Marked movie as unwatched",
             )
         }
         viewModelScope.launch {
@@ -526,9 +620,8 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { movies ->
                     _uiState.update {
                         it.copy(
-                            scheduledMovies = movies.allScheduledMovies,
+                            scheduledMovies = movies.allScheduledMovies.distinctBy { mv -> mv.movieId }.sortedBy { mv -> mv.date },
                             watchlistMovies = movies.watchlist,
-                            statusBanner = if (played) "Marked movie as watched" else "Marked movie as unwatched",
                         )
                     }
                     refreshAfterMovieMutation()
@@ -536,6 +629,10 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
+                            dayPlan = prevDayPlan,
+                            browseMovies = prevBrowse,
+                            scheduledMovies = prevScheduled,
+                            watchlistMovies = prevWatchlist,
                             hiddenBrowseMovieIds = it.hiddenBrowseMovieIds - movieId,
                             errorMessage = err.message ?: "Could not update watched status.",
                         )
@@ -665,6 +762,125 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(dismissedReadyShowIds = it.dismissedReadyShowIds + ids) }
     }
 
+    // --- Multi-User Profiles & Synced Jellyfin Avatars ---
+
+    fun syncCurrentUserProfile(session: SessionState = _uiState.value.session) {
+        if (!session.isAuthenticated || session.activeUrl.isBlank()) return
+        viewModelScope.launch {
+            JellyfinApiClient.getCurrentUserInfo(session).onSuccess { info ->
+                val cur = _uiState.value.session
+                if (!cur.userId.equals(session.userId, ignoreCase = true)) return@onSuccess
+                val updatedProfile = cur.activeProfile().copy(
+                    username = info.name.ifBlank { cur.username },
+                    primaryImageTag = info.primaryImageTag,
+                )
+                val next = cur.withUpdatedProfile(cur.activeProfileSlot, updatedProfile)
+                store.save(next)
+                _uiState.update { it.copy(session = next) }
+            }
+        }
+    }
+
+    fun loadPublicUsers(localUrlRaw: String, remoteUrlRaw: String = "") {
+        val local = ServerConnectionResolver.normalizeUrl(localUrlRaw)
+        val remote = ServerConnectionResolver.normalizeUrl(remoteUrlRaw)
+        if (local.isEmpty() && remote.isEmpty()) {
+            _uiState.update { it.copy(publicUsers = emptyList(), publicUsersBaseUrl = "", isLoadingPublicUsers = false) }
+            return
+        }
+
+        publicUsersJob?.cancel()
+        publicUsersJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingPublicUsers = true) }
+            val deviceId = _uiState.value.session.deviceId.ifBlank { "onair-android" }
+            val candidates = listOf(local, remote).filter { it.isNotBlank() }.distinct()
+            for (url in candidates) {
+                val res = JellyfinApiClient.getPublicUsers(url, deviceId)
+                if (res.isSuccess) {
+                    _uiState.update {
+                        it.copy(
+                            publicUsers = res.getOrDefault(emptyList()),
+                            publicUsersBaseUrl = url,
+                            isLoadingPublicUsers = false,
+                        )
+                    }
+                    return@launch
+                }
+            }
+            _uiState.update { it.copy(publicUsers = emptyList(), publicUsersBaseUrl = "", isLoadingPublicUsers = false) }
+        }
+    }
+
+    fun switchUserProfile(profileKey: String) {
+        stopQuickConnectPolling()
+        viewModelScope.launch {
+            val current = _uiState.value.session
+            if (current.activeUserKey.equals(profileKey, ignoreCase = true) && current.isAuthenticated && !_uiState.value.isAddingUser) {
+                return@launch
+            }
+            val switched = current.switchToSavedUser(profileKey)
+            if (!switched.isAuthenticated) return@launch
+            store.save(switched)
+            preloadedImageUrls.clear()
+            _uiState.update {
+                it.copy(
+                    session = switched,
+                    isAddingUser = false,
+                    dayPlan = null,
+                    weekPlan = null,
+                    waitingShows = emptyList(),
+                    scheduledMovies = emptyList(),
+                    watchlistMovies = emptyList(),
+                    browseMovies = emptyList(),
+                    hiddenBrowseMovieIds = emptySet(),
+                    mutatingMovieIds = emptySet(),
+                    activeTab = AppNavTab.ON_AIR,
+                    quickConnectCode = null,
+                    quickConnectStatus = null,
+                    errorMessage = null,
+                    isBooting = true,
+                    statusBanner = "Switched to ${switched.username.ifBlank { "User" }}",
+                )
+            }
+            resolveAndConnectSession(switched)
+        }
+    }
+
+    fun beginAddUser() {
+        stopQuickConnectPolling()
+        val s = _uiState.value.session
+        _uiState.update {
+            it.copy(
+                isAddingUser = true,
+                quickConnectCode = null,
+                quickConnectStatus = null,
+                errorMessage = null,
+            )
+        }
+        loadPublicUsers(s.localUrl.ifBlank { s.activeUrl }, s.tailscaleUrl)
+    }
+
+    fun cancelAddUser() {
+        stopQuickConnectPolling()
+        _uiState.update {
+            it.copy(
+                isAddingUser = false,
+                quickConnectCode = null,
+                quickConnectStatus = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun removeSavedUser(profileKey: String) {
+        viewModelScope.launch {
+            val current = _uiState.value.session
+            val next = current.removeSavedUser(profileKey)
+            store.save(next)
+            _uiState.update { it.copy(session = next) }
+        }
+    }
+
     fun switchServerProfile(slot: ServerProfileSlot) {
         stopQuickConnectPolling()
         viewModelScope.launch {
@@ -740,6 +956,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     userId = res.user?.id.orEmpty(),
                     username = res.user?.name?.ifBlank { username.trim() } ?: username.trim(),
                     accessToken = res.accessToken,
+                    primaryImageTag = res.user?.primaryImageTag,
                 )
                 val nextSession = _uiState.value.session
                     .copy(deviceId = deviceId)
@@ -751,10 +968,14 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         session = nextSession,
                         isLoading = false,
+                        isAddingUser = false,
                         errorMessage = null,
                         activeTab = AppNavTab.ON_AIR,
+                        dayPlan = null,
+                        weekPlan = null,
                     )
                 }
+                syncCurrentUserProfile(nextSession)
                 refreshAll()
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Sign-in failed.") }
@@ -840,6 +1061,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                             userId = auth.user?.id.orEmpty(),
                             username = auth.user?.name.orEmpty().ifBlank { "Jellyfin User" },
                             accessToken = auth.accessToken,
+                            primaryImageTag = auth.user?.primaryImageTag,
                         )
                         val nextSession = _uiState.value.session
                             .copy(deviceId = deviceId)
@@ -850,12 +1072,16 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update {
                             it.copy(
                                 session = nextSession,
+                                isAddingUser = false,
                                 quickConnectCode = null,
                                 quickConnectStatus = null,
                                 errorMessage = null,
                                 activeTab = AppNavTab.ON_AIR,
+                                dayPlan = null,
+                                weekPlan = null,
                             )
                         }
+                        syncCurrentUserProfile(nextSession)
                         refreshAll()
                     }.onFailure { err ->
                         _uiState.update {
@@ -877,21 +1103,73 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         qcPollJob = null
     }
 
+    /** 0ms optimistic Mark Watched / Unwatched for Today/Tomorrow episodes & movies. */
     fun toggleItemWatched(item: DayPlanItem) {
-        val session = _uiState.value.session
-        if (!session.isAuthenticated) return
+        val currentState = _uiState.value
+        val session = currentState.session
+        if (!session.isAuthenticated || item.itemId.isBlank()) return
+
+        val nextPlayed = !item.isCompleted
+        val prevDayPlan = currentState.dayPlan
+        val prevScheduled = currentState.scheduledMovies
+        val prevWatchlist = currentState.watchlistMovies
+        val prevBrowse = currentState.browseMovies
+
+        // 0ms optimistic state mutation across dayPlan (and movie lists if item is a movie)
+        _uiState.update { s ->
+            val updatedPlan = s.dayPlan?.let { updateDayPlanItemWatched(it, item.itemId, nextPlayed) }
+            val isMovie = item.kind.equals("movie", ignoreCase = true)
+            s.copy(
+                dayPlan = updatedPlan,
+                scheduledMovies = if (isMovie) {
+                    s.scheduledMovies.map { if (it.movieId == item.itemId) it.copy(isPlayed = nextPlayed) else it }
+                } else s.scheduledMovies,
+                watchlistMovies = if (isMovie) {
+                    s.watchlistMovies.map { if (it.movieId == item.itemId) it.copy(isPlayed = nextPlayed) else it }
+                } else s.watchlistMovies,
+                browseMovies = if (isMovie) {
+                    s.browseMovies.map { if (it.movieId == item.itemId) it.copy(isPlayed = nextPlayed) else it }
+                } else s.browseMovies,
+                statusBanner = if (nextPlayed) "Marked watched" else "Marked unwatched",
+            )
+        }
+
         viewModelScope.launch {
-            JellyfinApiClient.setItemPlayed(session, item.itemId, !item.isCompleted)
+            JellyfinApiClient.setItemPlayed(session, item.itemId, nextPlayed)
                 .onSuccess {
-                    _uiState.update {
-                        it.copy(statusBanner = if (!item.isCompleted) "Marked watched" else "Marked unwatched")
-                    }
+                    // Quiet background sync so next episode / watch counts refresh without blocking UI
                     refreshAll()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not update watched status.") }
+                    _uiState.update {
+                        it.copy(
+                            dayPlan = prevDayPlan,
+                            scheduledMovies = prevScheduled,
+                            watchlistMovies = prevWatchlist,
+                            browseMovies = prevBrowse,
+                            errorMessage = err.message ?: "Could not update watched status.",
+                        )
+                    }
                 }
         }
+    }
+
+    private fun updateDayPlanItemWatched(plan: DayPlanResponse, itemId: String, played: Boolean): DayPlanResponse {
+        fun patchList(items: List<DayPlanItem>): List<DayPlanItem> = items.map { entry ->
+            if (entry.itemId == itemId) {
+                entry.copy(
+                    isCompleted = played,
+                    playbackPositionTicks = 0L,
+                    playbackProgressPercent = if (played) 100 else 0,
+                )
+            } else {
+                entry
+            }
+        }
+        return plan.copy(
+            today = plan.today.copy(items = patchList(plan.today.items)),
+            tomorrow = plan.tomorrow.copy(items = patchList(plan.tomorrow.items)),
+        )
     }
 
     fun updatePlaybackSettings(
@@ -998,7 +1276,9 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     session = refreshed,
+                    isAddingUser = false,
                     dayPlan = null,
+                    weekPlan = null,
                     waitingShows = emptyList(),
                     scheduledMovies = emptyList(),
                     watchlistMovies = emptyList(),
@@ -1007,6 +1287,9 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null,
                     statusBanner = null,
                 )
+            }
+            if (refreshed.localUrl.isNotBlank() || refreshed.tailscaleUrl.isNotBlank()) {
+                loadPublicUsers(refreshed.localUrl, refreshed.tailscaleUrl)
             }
         }
     }

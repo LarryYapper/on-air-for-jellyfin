@@ -39,6 +39,16 @@ export function defaultSubtitleStyle(): SubtitleStylePreferences {
   };
 }
 
+export function getUserInitials(username: string): string {
+  const parts = username
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
+
 export function markPlayerSetupCompleted(
   state: PersistedStandaloneState,
   playerPrefs?: DesktopPlayerPreferences,
@@ -50,6 +60,11 @@ export function markPlayerSetupCompleted(
   };
 }
 
+/**
+ * Generates a stable profile key (`${serverId}:${userId}` when available) so multiple
+ * Jellyfin users on the SAME server AND users across different servers can all be saved
+ * and switched independently.
+ */
 export function createServerProfileId(session: StandaloneSession, role: ServerProfileRole): string {
   const hostSlug = (session.localUrl || session.tailscaleUrl || session.activeUrl || 'server')
     .replace(/^https?:\/\//i, '')
@@ -57,30 +72,39 @@ export function createServerProfileId(session: StandaloneSession, role: ServerPr
     .replace(/^-+|-+$/g, '')
     .toLowerCase()
     .slice(0, 32);
-  const srv = (session.serverId || hostSlug || 'srv').slice(0, 20);
-  const usr = (session.userId || session.username || 'usr').slice(0, 16);
-  return `${role}-${srv}-${usr}`;
+  const srv = (session.serverId || `${role}-${hostSlug}` || 'srv').trim();
+  const usr = (session.userId || session.username || 'usr').trim();
+  return `${srv}:${usr}`;
 }
 
 export function upsertServerProfile(
   servers: readonly SavedServerProfile[],
   profile: SavedServerProfile,
 ): SavedServerProfile[] {
+  const normalizedTag = profile.primaryImageTag ?? profile.session.primaryImageTag ?? null;
+  const normalizedProfile: SavedServerProfile = {
+    ...profile,
+    primaryImageTag: normalizedTag,
+    session: {
+      ...profile.session,
+      primaryImageTag: normalizedTag,
+    },
+  };
+
   const existingIdx = servers.findIndex(
     (s) =>
-      s.id === profile.id ||
-      (s.role === profile.role &&
-        s.session.serverId &&
-        profile.session.serverId &&
-        s.session.serverId === profile.session.serverId &&
-        s.session.userId === profile.session.userId),
+      s.id === normalizedProfile.id ||
+      (Boolean(s.session.serverId) &&
+        Boolean(normalizedProfile.session.serverId) &&
+        s.session.serverId === normalizedProfile.session.serverId &&
+        s.session.userId === normalizedProfile.session.userId),
   );
   if (existingIdx >= 0) {
     const next = [...servers];
-    next[existingIdx] = { ...profile, id: servers[existingIdx].id };
+    next[existingIdx] = { ...normalizedProfile, id: servers[existingIdx].id };
     return next;
   }
-  return [...servers, profile];
+  return [...servers, normalizedProfile];
 }
 
 export function removeServerProfile(
@@ -108,7 +132,19 @@ export function normalizePersistedState(
     generateDeviceId();
 
   let servers: SavedServerProfile[] = Array.isArray(parsed?.servers)
-    ? parsed!.servers.filter((s): s is SavedServerProfile => Boolean(s && s.id && s.session))
+    ? parsed!.servers
+        .filter((s): s is SavedServerProfile => Boolean(s && s.id && s.session))
+        .map((s) => {
+          const tag = s.primaryImageTag ?? s.session.primaryImageTag ?? null;
+          return {
+            ...s,
+            primaryImageTag: tag,
+            session: {
+              ...s.session,
+              primaryImageTag: tag,
+            },
+          };
+        })
     : [];
 
   let activeServerId: string | null = parsed?.activeServerId ?? null;
@@ -121,6 +157,7 @@ export function normalizePersistedState(
       id: createServerProfileId(session, role),
       label: session.serverName || (role === 'home' ? 'Home Server' : 'Remote Server'),
       role,
+      primaryImageTag: session.primaryImageTag ?? null,
       session,
     };
     servers = [migrated];
