@@ -21,6 +21,7 @@ import { createUserAvatarElement } from './avatar';
 import {
   fetchUserProfileInfo,
   installWindowApiClient,
+  probeServerInfo,
   resolveBestServerUrl,
 } from './connection';
 import { initDesktopHostBridge } from './desktopBridge';
@@ -147,6 +148,7 @@ class OnAirStandaloneApp {
   private latestDayPlan: DayPlanResponse | null = null;
   private latestUpdateInfo: UpdateCheckResult | null = null;
   private updateCheckScheduled = false;
+  private lastLocalReprobeAt = 0;
   private stopLoginPolling: (() => void) | null = null;
   private unsubscribeExternalStop: (() => void) | null = null;
   private cleanupWorkspaceListeners: (() => void) | null = null;
@@ -812,9 +814,45 @@ class OnAirStandaloneApp {
     }
   }
 
+  private async reprobeLocalLanIfRemote(manual = false): Promise<boolean> {
+    if (!this.session || this.isPreviewMode) return false;
+    const localUrl = this.session.localUrl?.trim();
+    if (!localUrl || this.session.connectionKind === 'local') return false;
+
+    const now = Date.now();
+    if (!manual && now - this.lastLocalReprobeAt < 30_000) {
+      return false;
+    }
+    this.lastLocalReprobeAt = now;
+
+    const probe = await probeServerInfo(localUrl, manual ? 2200 : 1500);
+    if (!probe.ok || !this.session || this.session.localUrl?.trim() !== localUrl) {
+      if (manual) {
+        this.showToast('Home Local LAN server is not reachable on this network.');
+      }
+      return false;
+    }
+
+    this.session = {
+      ...this.session,
+      activeUrl: probe.url,
+      connectionKind: 'local',
+      serverId: probe.info.id || this.session.serverId,
+      serverName: probe.info.serverName || this.session.serverName,
+    };
+    this.syncActiveProfileSession(this.session);
+    installWindowApiClient(this.session);
+    clearPrefetchedPlaybackPlans();
+    await this.persist();
+    this.renderWorkspace();
+    this.showToast(`Switched to Local LAN (${probe.info.serverName})`);
+    return true;
+  }
+
   private async refreshDayPlan(force = false): Promise<void> {
     if (!this.session) return;
     if (force) {
+      await this.reprobeLocalLanIfRemote(false);
       onAirApi.invalidateCaches();
     }
     try {
@@ -919,6 +957,18 @@ class OnAirStandaloneApp {
     srvDivider.className = 'onair-switcher-divider';
     srvDivider.setAttribute('aria-hidden', 'true');
     switcherMenu.appendChild(srvDivider);
+
+    if (this.session.localUrl && this.session.connectionKind !== 'local') {
+      const retryLanBtn = el('button', 'onair-switcher-action', '↻ Switch to Local LAN');
+      retryLanBtn.type = 'button';
+      retryLanBtn.addEventListener('click', () => {
+        closeAllTopPopovers();
+        void this.reprobeLocalLanIfRemote(true).then((switched) => {
+          if (switched) void this.refreshDayPlan(true);
+        });
+      });
+      switcherMenu.appendChild(retryLanBtn);
+    }
 
     const addSrvBtn = el('button', 'onair-switcher-action', '+ Add Server (Home / Remote)');
     addSrvBtn.type = 'button';
@@ -1122,11 +1172,18 @@ class OnAirStandaloneApp {
         else switcherBtn.focus();
       }
     };
+    const onWindowReprobe = () => {
+      void this.reprobeLocalLanIfRemote(false);
+    };
     document.addEventListener('pointerdown', onDocPointer);
     document.addEventListener('keydown', onDocKey);
+    window.addEventListener('focus', onWindowReprobe);
+    window.addEventListener('online', onWindowReprobe);
     this.cleanupWorkspaceListeners = () => {
       document.removeEventListener('pointerdown', onDocPointer);
       document.removeEventListener('keydown', onDocKey);
+      window.removeEventListener('focus', onWindowReprobe);
+      window.removeEventListener('online', onWindowReprobe);
     };
 
     nav.append(plannerBtn, moviesBtn, refreshBtn, profileWrap);

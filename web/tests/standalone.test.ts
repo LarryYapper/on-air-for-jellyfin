@@ -101,12 +101,12 @@ describe('standalone connection, structured URL picker & failover', () => {
     });
   });
 
-  it('builds Jellyfin MediaBrowser authorization header with v2.3 version & optional token', () => {
-    expect(CLIENT_VERSION).toBe('2.3.0');
+  it('builds Jellyfin MediaBrowser authorization header with v2.4 version & optional token', () => {
+    expect(CLIENT_VERSION).toBe('2.4.0');
     const anon = buildJellyfinAuthHeader('dev-1');
     expect(anon).toContain('Client="On Air Desktop"');
     expect(anon).toContain('DeviceId="dev-1"');
-    expect(anon).toContain('Version="2.3.0"');
+    expect(anon).toContain('Version="2.4.0"');
     expect(anon).not.toContain('Token=');
 
     const authed = buildJellyfinAuthHeader('dev-1', 'tok-xyz');
@@ -424,30 +424,34 @@ describe('best external player auto-selection & setup wizard decision', () => {
     installed,
   });
 
-  it('prioritizes mpv > PotPlayer > VLC > MPC-HC > Jellyfin Media Player', () => {
-    const withMpv = [
+  it('prioritizes Jellyfin Desktop > VLC > PotPlayer > mpv > MPC-HC', () => {
+    const withJmp = [
       mkPlayer('vlc', 'VLC', true),
       mkPlayer('potplayer', 'PotPlayer', true),
       mkPlayer('mpv', 'mpv', true),
+      mkPlayer('jmp', 'Jellyfin Desktop', true),
     ];
-    expect(pickBestInstalledExternalPlayer(withMpv)?.preset).toBe('mpv');
-
-    const withPotPlayer = [
-      mkPlayer('vlc', 'VLC', true),
-      mkPlayer('potplayer', 'PotPlayer', true),
-      mkPlayer('mpchc', 'MPC-HC', true),
-      mkPlayer('mpv', 'mpv', false),
-    ];
-    expect(pickBestInstalledExternalPlayer(withPotPlayer)?.preset).toBe('potplayer');
+    expect(pickBestInstalledExternalPlayer(withJmp)?.preset).toBe('jmp');
 
     const withVlc = [
       mkPlayer('mpchc', 'MPC-HC', true),
+      mkPlayer('potplayer', 'PotPlayer', true),
       mkPlayer('vlc', 'VLC', true),
-      mkPlayer('jmp', 'Jellyfin Media Player', true),
+      mkPlayer('mpv', 'mpv', true),
     ];
     expect(pickBestInstalledExternalPlayer(withVlc)?.preset).toBe('vlc');
 
-    const onlyMpchc = [mkPlayer('mpchc', 'MPC-HC', true), mkPlayer('jmp', 'JMP', true)];
+    const withPotPlayer = [
+      mkPlayer('potplayer', 'PotPlayer', true),
+      mkPlayer('mpv', 'mpv', true),
+      mkPlayer('mpchc', 'MPC-HC', true),
+    ];
+    expect(pickBestInstalledExternalPlayer(withPotPlayer)?.preset).toBe('potplayer');
+
+    const withMpv = [mkPlayer('mpchc', 'MPC-HC', true), mkPlayer('mpv', 'mpv', true)];
+    expect(pickBestInstalledExternalPlayer(withMpv)?.preset).toBe('mpv');
+
+    const onlyMpchc = [mkPlayer('mpchc', 'MPC-HC', true)];
     expect(pickBestInstalledExternalPlayer(onlyMpchc)?.preset).toBe('mpchc');
 
     const noneInstalled = [mkPlayer('mpv', 'mpv', false), mkPlayer('vlc', 'VLC', false)];
@@ -455,10 +459,10 @@ describe('best external player auto-selection & setup wizard decision', () => {
     expect(mergeCatalogWithDetected(noneInstalled)).toHaveLength(5);
   });
 
-  it('decides external mode with best player on native desktop, and built-in fallback otherwise', () => {
+  it('defaults to built-in seamless player on Windows while exposing best installed external player', () => {
     const detected = [mkPlayer('potplayer', 'PotPlayer', true)];
     const nativeDecision = decideInitialPlayerSetup(detected, true);
-    expect(nativeDecision.mode).toBe('external');
+    expect(nativeDecision.mode).toBe('integrated');
     expect(nativeDecision.best?.preset).toBe('potplayer');
 
     const browserDecision = decideInitialPlayerSetup(detected, false);

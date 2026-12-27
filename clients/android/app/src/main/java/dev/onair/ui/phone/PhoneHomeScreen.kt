@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -347,6 +348,7 @@ fun PhoneHomeScreen(
         ModalBottomSheet(
             onDismissRequest = { detailItem = null },
             containerColor = OnAirColors.Surface,
+            contentWindowInsets = { WindowInsets.navigationBars },
         ) {
             PhoneItemDetailSheet(
                 baseUrl = state.session.activeUrl,
@@ -420,6 +422,7 @@ fun PhoneHomeScreen(
         ModalBottomSheet(
             onDismissRequest = { movieSheetTarget = null },
             containerColor = OnAirColors.Surface,
+            contentWindowInsets = { WindowInsets.navigationBars },
         ) {
             PhoneMovieScheduleSheet(
                 baseUrl = state.session.activeUrl,
@@ -1633,7 +1636,8 @@ private fun PhoneMovieScheduleSheet(
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        // Extra bottom clearance so Mark Watched never collides with Android's gesture navigation bar
+        Spacer(Modifier.height(28.dp))
     }
 }
 

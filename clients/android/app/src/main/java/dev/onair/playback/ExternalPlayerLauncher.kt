@@ -184,6 +184,42 @@ object ExternalPlayerLauncher {
         ALL_KNOWN_CLIENTS.firstOrNull { it.id == id }
 
     /**
+     * Returns the Google Play Store HTTPS URL for a Play Store distributed player,
+     * or GitHub Releases URL for sideloaded TV-only apps like Wholphin.
+     */
+    fun buildInstallWebUrl(descriptor: PlaybackClientDescriptor): String {
+        if (descriptor.id == CLIENT_WHOLPHIN) {
+            return "https://github.com/damontecres/Wholphin/releases"
+        }
+        val pkg = descriptor.packages.firstOrNull().orEmpty()
+        return if (pkg.isNotBlank()) {
+            "https://play.google.com/store/apps/details?id=$pkg"
+        } else {
+            "https://play.google.com/store"
+        }
+    }
+
+    /**
+     * Opens the Google Play Store app directly (`market://details?id=...`) on Android Phone,
+     * falling back cleanly to the HTTPS Play Store (or GitHub) link in the browser.
+     */
+    fun openInstallPage(context: Context, descriptor: PlaybackClientDescriptor) {
+        val pkg = descriptor.packages.firstOrNull().orEmpty()
+        if (descriptor.id != CLIENT_WHOLPHIN && pkg.isNotBlank()) {
+            val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(marketIntent) }.isSuccess) {
+                return
+            }
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(buildInstallWebUrl(descriptor))).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(webIntent) }
+    }
+
+    /**
      * Pure platform filter (unit-testable): NEVER includes TV-only apps (like Wholphin) on Android Phone.
      */
     fun catalogDescriptorsForDevice(isTv: Boolean): List<PlaybackClientDescriptor> =

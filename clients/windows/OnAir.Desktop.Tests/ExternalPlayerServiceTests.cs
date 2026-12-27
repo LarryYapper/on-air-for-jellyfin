@@ -61,8 +61,10 @@ public sealed class ExternalPlayerServiceTests
 
     [Theory]
     [InlineData("jmp", @"C:\Program Files\Jellyfin\Jellyfin Media Player\JellyfinMediaPlayer.exe")]
+    [InlineData("jmp", @"C:\Program Files\Jellyfin\Jellyfin Desktop\JellyfinDesktop.exe")]
+    [InlineData("jellyfin-desktop", @"C:\Users\Test\AppData\Local\Programs\Jellyfin Desktop\Jellyfin Desktop.exe")]
     [InlineData("jellyfin-media-player", @"C:\Users\Test\AppData\Local\Programs\Jellyfin\Jellyfin Media Player\JellyfinMediaPlayer.exe")]
-    [InlineData("custom", @"D:\Apps\JellyfinMediaPlayer.exe")]
+    [InlineData("custom", @"D:\Apps\JellyfinDesktop.exe")]
     public void BuildLaunchArguments_JellyfinMediaPlayer_LaunchesClientCleanlyWithoutRawStreamArg(string preset, string exePath)
     {
         var req = new ExternalLaunchRequestDto(
@@ -97,7 +99,7 @@ public sealed class ExternalPlayerServiceTests
 
         Assert.Equal(5, catalog.Count);
         Assert.Equal(
-            new[] { "mpv", "potplayer", "vlc", "mpchc", "jmp" },
+            new[] { "jmp", "vlc", "potplayer", "mpv", "mpchc" },
             catalog.Select(p => p.Preset).ToArray());
         Assert.All(catalog, entry =>
         {
@@ -114,10 +116,10 @@ public sealed class ExternalPlayerServiceTests
         Assert.Equal("https://mpv.io/installation/", mpv.DownloadUrl);
 
         var jmp = Assert.Single(catalog, p => p.Preset == "jmp");
-        Assert.Equal("Jellyfin Media Player", jmp.Name);
+        Assert.Equal("Jellyfin Desktop", jmp.Name);
         Assert.Equal("client", jmp.Category);
         Assert.False(jmp.SupportsIpcSync);
-        Assert.Equal("https://github.com/jellyfin/jellyfin-media-player/releases", jmp.DownloadUrl);
+        Assert.Equal("https://github.com/jellyfin/jellyfin-desktop/releases", jmp.DownloadUrl);
 
         var vlc = Assert.Single(catalog, p => p.Preset == "vlc");
         Assert.Equal("https://www.videolan.org/vlc/", vlc.DownloadUrl);
@@ -177,8 +179,29 @@ public sealed class ExternalPlayerServiceTests
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("installed").GetBoolean());
         Assert.Equal("client", doc.RootElement.GetProperty("category").GetString());
-        Assert.Equal("https://github.com/jellyfin/jellyfin-media-player/releases", doc.RootElement.GetProperty("downloadUrl").GetString());
+        Assert.Equal("https://github.com/jellyfin/jellyfin-desktop/releases", doc.RootElement.GetProperty("downloadUrl").GetString());
         Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("description").GetString()));
+    }
+
+    [Fact]
+    public void DetectCatalogPlayers_DetectsJellyfinDesktopFromProgramFilesAndRegistry()
+    {
+        var roots = new PlayerSearchRoots(
+            ProgramFiles: @"C:\Program Files",
+            ProgramFilesX86: @"C:\Program Files (x86)",
+            LocalAppData: @"C:\Users\Test\AppData\Local",
+            UserProfile: @"C:\Users\Test");
+
+        var customRegPath = @"D:\CustomApps\Jellyfin Desktop\JellyfinDesktop.exe";
+        var catalog = ExternalPlayerService.DetectCatalogPlayers(
+            fileExists: path => string.Equals(path, customRegPath, StringComparison.OrdinalIgnoreCase),
+            findOnPath: _ => null,
+            roots: roots,
+            findInRegistry: (names, _) => names.Contains("Jellyfin Desktop") ? customRegPath : null);
+
+        var jmp = Assert.Single(catalog, p => p.Preset == "jmp");
+        Assert.True(jmp.Installed);
+        Assert.Equal(customRegPath, jmp.ExecutablePath);
     }
 
     [Fact]
@@ -427,7 +450,7 @@ public sealed class ExternalPlayerServiceTests
 
         var iss = File.ReadAllText(issPath);
         Assert.Contains("#ifndef MyAppVersion", iss);
-        Assert.Contains(@"#define MyAppVersion ""2.3.0""", iss);
+        Assert.Contains(@"#define MyAppVersion ""2.4.0""", iss);
         Assert.Contains("PrivilegesRequired=lowest", iss);
         Assert.Contains(@"DefaultDirName={localappdata}\Programs\On Air", iss);
         Assert.Contains(@"SetupIconFile=..\..\clients\windows\OnAir.Desktop\Assets\onair.ico", iss);
@@ -491,12 +514,12 @@ public sealed class ExternalPlayerServiceTests
     [Fact]
     public void UpdateService_VersionHelpers_ReturnCurrentVersionAndNormalizeMetadata()
     {
-        Assert.Equal("2.3.0", UpdateService.GetCurrentAppVersion());
-        Assert.Equal("2.3.0", UpdateService.NormalizeVersion("2.3.0"));
-        Assert.Equal("2.3.0", UpdateService.NormalizeVersion("v2.3.0"));
-        Assert.Equal("2.3.0", UpdateService.NormalizeVersion("2.3.0+abcdef123456"));
-        Assert.Equal("2.3.0", UpdateService.NormalizeVersion("2.3.0.0"));
-        Assert.Equal("2.3.3-rc.1", UpdateService.NormalizeVersion("v2.3.3-rc.1+build99"));
+        Assert.Equal("2.4.0", UpdateService.GetCurrentAppVersion());
+        Assert.Equal("2.4.0", UpdateService.NormalizeVersion("2.4.0"));
+        Assert.Equal("2.4.0", UpdateService.NormalizeVersion("v2.4.0"));
+        Assert.Equal("2.4.0", UpdateService.NormalizeVersion("2.4.0+abcdef123456"));
+        Assert.Equal("2.4.0", UpdateService.NormalizeVersion("2.4.0.0"));
+        Assert.Equal("2.4.3-rc.1", UpdateService.NormalizeVersion("v2.4.3-rc.1+build99"));
         Assert.Equal(string.Empty, UpdateService.NormalizeVersion("   "));
     }
 

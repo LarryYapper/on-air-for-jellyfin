@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -265,6 +266,7 @@ fun SettingsScreen(
                 }
 
                 // Direct-Stream External Video Players (mpv, VLC, Nova, Just Player, MX on Phone)
+                val settingsContext = LocalContext.current
                 externalPlayers.forEach { opt ->
                     val desc = opt.descriptor
                     val pkg = opt.installedPackage ?: desc.packages.first()
@@ -272,15 +274,31 @@ fun SettingsScreen(
                         state.session.externalPlayerPackage == pkg
                     val subText = if (opt.isInstalled) desc.description else "${desc.description}\n${desc.installHint}"
 
-                    TvFocusableOptionCard(
-                        title = desc.displayName,
-                        subtitle = subText,
-                        badgeText = if (opt.isInstalled) "Installed" else "Not installed",
-                        badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Muted,
-                        selected = isSelected,
-                        isTv = isTv,
-                        onClick = { onUpdatePlayback(PlaybackMode.EXTERNAL, desc.id, pkg) },
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TvFocusableOptionCard(
+                            title = desc.displayName,
+                            subtitle = subText,
+                            badgeText = if (opt.isInstalled) "Installed" else "Play Store →",
+                            badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Amber,
+                            selected = isSelected,
+                            isTv = isTv,
+                            onClick = {
+                                if (!isTv && !opt.isInstalled) {
+                                    ExternalPlayerLauncher.openInstallPage(settingsContext, desc)
+                                } else {
+                                    onUpdatePlayback(PlaybackMode.EXTERNAL, desc.id, pkg)
+                                }
+                            },
+                        )
+                        if (!isTv && !opt.isInstalled) {
+                            OnAirFocusableButton(
+                                label = "Install ${desc.displayName} on Play Store ↗",
+                                isTv = false,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { ExternalPlayerLauncher.openInstallPage(settingsContext, desc) },
+                            )
+                        }
+                    }
                 }
 
                 // System Chooser fallback

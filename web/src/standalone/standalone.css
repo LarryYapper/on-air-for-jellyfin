@@ -1901,9 +1901,125 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 14px 20px;
   border-top: 1px solid rgba(244, 240, 230, 0.09);
   background: #161512;
+}
+
+.onair-desk-settings-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.onair-settings-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  background: rgba(244, 240, 230, 0.04);
+  color: rgba(244, 240, 230, 0.78);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.onair-settings-close-btn:hover {
+  background: rgba(224, 90, 71, 0.16);
+  border-color: rgba(224, 90, 71, 0.45);
+  color: #f4f0e6;
+}
+
+.onair-settings-close-btn:active {
+  transform: scale(0.95);
+}
+
+.onair-settings-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 15px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 240, 230, 0.14);
+  background: rgba(244, 240, 230, 0.03);
+  color: rgba(244, 240, 230, 0.8);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.onair-settings-cancel-btn:hover {
+  background: rgba(244, 240, 230, 0.09);
+  border-color: rgba(244, 240, 230, 0.26);
+  color: #f4f0e6;
+}
+
+.onair-settings-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 18px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 168, 154, 0.28);
+  background: linear-gradient(180deg, #e76552 0%, #cf4c3a 100%);
+  color: #fff9f5;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 14px rgba(224, 90, 71, 0.28);
+  cursor: pointer;
+  transition: filter 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+
+.onair-settings-save-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow: 0 6px 18px rgba(224, 90, 71, 0.36);
+}
+
+.onair-settings-save-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.onair-settings-save-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.onair-settings-save-check {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.onair-desk-mode-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.onair-catalog-tag.is-recommended {
+  background: rgba(224, 90, 71, 0.16);
+  border-color: rgba(224, 90, 71, 0.42);
+  color: #ffbeb3;
+}
+
+.onair-catalog-rescan-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.onair-catalog-rescan-row .onair-field-hint {
+  margin: 0;
 }
 
 .onair-standalone-toast {

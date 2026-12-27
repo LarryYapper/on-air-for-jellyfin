@@ -103,7 +103,18 @@ fun LoginScreen(
     val composedLocal = localStructured.compose()
     val composedRemote = remoteStructured.compose()
 
-    if (state.isAddingUser && state.session.isAuthenticated) {
+    // On Android TV, use a crisp 2-step flow so picking an auto-discovered server hides the URL inputs
+    // and jumps straight to User selection + Quick Connect / Password without scrolling up and down!
+    val hasInitialServer = composedLocal.isNotBlank() || composedRemote.isNotBlank()
+    var tvStep by rememberSaveable(activeSlot, state.isAddingUser) {
+        mutableStateOf(if (isTv && state.isAddingUser && hasInitialServer) 2 else 1)
+    }
+    var tvManualUrlsExpanded by rememberSaveable { mutableStateOf(false) }
+    var tvSelectedServerLabel by rememberSaveable { mutableStateOf(profile.serverName) }
+
+    if (isTv && tvStep == 2) {
+        BackHandler { tvStep = 1 }
+    } else if (state.isAddingUser && state.session.isAuthenticated) {
         BackHandler(onBack = onCancelAddUser)
     }
 
@@ -184,44 +195,122 @@ fun LoginScreen(
                 )
             }
 
-            // 1. Auto-Discovered Local Servers Strip
-            DiscoveredServersStrip(
-                servers = state.discoveredServers,
-                isScanning = state.isScanningServers,
-                selectedAddress = composedLocal,
-                isTv = isTv,
-                onScanAgain = onDiscoverServers,
-                onPickServer = { srv ->
-                    localStructured = ServerConnectionResolver.parseStructuredUrl(srv.address)
-                    onLoadPublicUsers(srv.address, composedRemote)
-                },
-            )
-
-            // 2. Unified Home URL (Local LAN) + Remote URL (Tailscale / Public — optional)
+            // 1. Auto-Discovered Local Servers + URL Inputs
             if (isTv) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    StructuredUrlInput(
-                        title = "Home URL (Local LAN)",
-                        value = localStructured,
-                        onValueChange = { localStructured = it },
-                        hostPlaceholder = "192.168.1.50",
+                if (tvStep == 1) {
+                    DiscoveredServersStrip(
+                        servers = state.discoveredServers,
+                        isScanning = state.isScanningServers,
+                        selectedAddress = composedLocal,
                         isTv = true,
-                        modifier = Modifier.weight(1f),
+                        onScanAgain = onDiscoverServers,
+                        onPickServer = { srv ->
+                            localStructured = ServerConnectionResolver.parseStructuredUrl(srv.address)
+                            tvSelectedServerLabel = srv.name
+                            onLoadPublicUsers(srv.address, composedRemote)
+                            tvStep = 2
+                        },
                     )
-                    StructuredUrlInput(
-                        title = "Remote URL (Tailscale / Public — optional)",
-                        value = remoteStructured,
-                        onValueChange = { remoteStructured = it },
-                        hostPlaceholder = "100.x.y.z or jf.example.com",
-                        isTv = true,
-                        modifier = Modifier.weight(1f),
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OnAirFocusableButton(
+                            label = if (tvManualUrlsExpanded) "Hide Manual / Remote URLs" else "Enter Server URL Manually / Add Remote",
+                            selected = tvManualUrlsExpanded,
+                            isTv = true,
+                            modifier = Modifier.weight(1.3f),
+                            onClick = { tvManualUrlsExpanded = !tvManualUrlsExpanded },
+                        )
+                        if (composedLocal.isNotBlank() || composedRemote.isNotBlank()) {
+                            OnAirFocusableButton(
+                                label = "Continue to Sign In →",
+                                primary = true,
+                                isTv = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onLoadPublicUsers(composedLocal, composedRemote)
+                                    tvStep = 2
+                                },
+                            )
+                        }
+                    }
+
+                    if (tvManualUrlsExpanded || (state.discoveredServers.isEmpty() && !state.isScanningServers)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            StructuredUrlInput(
+                                title = "Home URL (Local LAN)",
+                                value = localStructured,
+                                onValueChange = { localStructured = it },
+                                hostPlaceholder = "192.168.1.50",
+                                isTv = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StructuredUrlInput(
+                                title = "Remote URL (Tailscale / Public — optional)",
+                                value = remoteStructured,
+                                onValueChange = { remoteStructured = it },
+                                hostPlaceholder = "100.x.y.z or jf.example.com",
+                                isTv = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                } else {
+                    // Step 2 compact Server Summary bar — URL boxes stay completely out of the way!
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(OnAirColors.Obsidian.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                            .border(1.dp, OnAirColors.Border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tvSelectedServerLabel.ifBlank { "Selected Jellyfin Server" },
+                                color = OnAirColors.Cream,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    composedLocal.takeIf { it.isNotBlank() },
+                                    composedRemote.takeIf { it.isNotBlank() }?.let { "Remote: $it" },
+                                ).joinToString(" · "),
+                                color = OnAirColors.Amber,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OnAirFocusableButton(
+                            label = "Change Server",
+                            isTv = true,
+                            onClick = { tvStep = 1 },
+                        )
+                    }
                 }
             } else {
+                DiscoveredServersStrip(
+                    servers = state.discoveredServers,
+                    isScanning = state.isScanningServers,
+                    selectedAddress = composedLocal,
+                    isTv = false,
+                    onScanAgain = onDiscoverServers,
+                    onPickServer = { srv ->
+                        localStructured = ServerConnectionResolver.parseStructuredUrl(srv.address)
+                        onLoadPublicUsers(srv.address, composedRemote)
+                    },
+                )
                 StructuredUrlInput(
                     title = "Home URL (Local LAN)",
                     value = localStructured,
@@ -238,7 +327,8 @@ fun LoginScreen(
                 )
             }
 
-            // 3. Public Jellyfin Users Strip (clickable avatars from /Users/Public)
+            // 3. Public Jellyfin Users + Auth Section (shown immediately on Phone, or on Step 2 on TV!)
+            if (!isTv || tvStep == 2) {
             if (state.publicUsers.isNotEmpty() || state.isLoadingPublicUsers) {
                 PublicUsersStrip(
                     baseUrl = state.publicUsersBaseUrl,
@@ -384,6 +474,7 @@ fun LoginScreen(
                     )
                 }
             }
+            } // end if (!isTv || tvStep == 2)
 
             if (!state.errorMessage.isNullOrBlank()) {
                 Text(

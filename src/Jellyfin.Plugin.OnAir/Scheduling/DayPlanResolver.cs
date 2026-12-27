@@ -95,7 +95,7 @@ public static class DayPlanResolver
 
         var waitingShows = WaitingShelfResolver.Resolve(plan, seriesById, tmdbById, localToday);
         var readyWaitingShows = waitingShows
-            .Where(w => w.HasNewSeasonAvailable)
+            .Where(w => w.HasNewSeasonAvailable && !plan.IsWaitingAlertDismissed(w.SeriesId, w.NewEpisodeCode))
             .Select(WaitingShowViewDto.FromTrackedShow)
             .ToList();
         var activeDayPart = TimeSlotHelpers.GetActiveDayPart(

@@ -91,6 +91,13 @@ object TvChannelSync {
         ).joinToString(" · ")
     }
 
+    /**
+     * Pure filter for Android TV / Projectivy Home Channel rows:
+     * includes only available items that have NOT already been watched today.
+     */
+    fun filterChannelItems(items: List<DayPlanItem>): List<DayPlanItem> =
+        items.filter { it.itemId.isNotBlank() && it.isAvailableInLibrary && !it.isCompleted }
+
     fun isTelevisionDevice(context: Context): Boolean {
         return (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
             Configuration.UI_MODE_TYPE_TELEVISION
@@ -118,7 +125,7 @@ object TvChannelSync {
                 val channelProgramsUri = TvContractCompat.buildPreviewProgramsUriForChannel(channelId)
                 appCtx.contentResolver.delete(channelProgramsUri, null, null)
 
-                val todayItems = dayPlan.today.items.filter { it.itemId.isNotBlank() && it.isAvailableInLibrary }
+                val todayItems = filterChannelItems(dayPlan.today.items)
                 val total = todayItems.size
                 todayItems.forEachIndexed { index, item ->
                     val poster = JellyfinApiClient.posterUrl(

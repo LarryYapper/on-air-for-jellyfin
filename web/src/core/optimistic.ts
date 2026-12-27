@@ -475,16 +475,25 @@ export function applyOptimisticSetMoviePlayed(
   movieId: string,
   played: boolean,
 ): MoviesPlanResponse {
-  const mapScheduled = (list: ScheduledMovieView[]) =>
-    list.map((m) => (m.movieId === movieId ? { ...m, isPlayed: played } : m));
+  // When a movie is marked watched, remove it immediately from Scheduled (Tonight / Tomorrow / Upcoming).
+  const filterOrMapScheduled = (list: ScheduledMovieView[]) =>
+    played
+      ? list.filter((m) => m.movieId !== movieId)
+      : list.map((m) => (m.movieId === movieId ? { ...m, isPlayed: false } : m));
 
   return {
     ...data,
-    tonight: mapScheduled(data.tonight),
-    tomorrow: mapScheduled(data.tomorrow),
-    upcoming: mapScheduled(data.upcoming),
+    tonight: filterOrMapScheduled(data.tonight),
+    tomorrow: filterOrMapScheduled(data.tomorrow),
+    upcoming: filterOrMapScheduled(data.upcoming),
     watchlist: data.watchlist.map((w) =>
-      w.movieId === movieId ? { ...w, isPlayed: played } : w,
+      w.movieId === movieId
+        ? {
+            ...w,
+            isPlayed: played,
+            scheduledDates: played ? [] : w.scheduledDates,
+          }
+        : w,
     ),
   };
 }

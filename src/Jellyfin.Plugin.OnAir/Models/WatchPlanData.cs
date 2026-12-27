@@ -54,11 +54,90 @@ public sealed class WatchPlanData
     /// </summary>
     public List<Guid> DismissedUnassignedSeriesIds { get; set; } = new();
 
+    /// <summary>
+    /// Persistent dismissal map for Home screen "New season available" announcements.
+    /// Maps seriesId -> dismissed episode code (e.g. "S03E01" or "*" when no code was available)
+    /// so dismissing survives app reloads/restarts and syncs across devices, while still alerting
+    /// if a newer season/episode drops later.
+    /// </summary>
+    public Dictionary<Guid, string> DismissedWaitingAlerts { get; set; } = new();
+
     public List<WatchlistMovie> MovieWatchlist { get; set; } = new();
 
     public List<ScheduledMovie> ScheduledMovies { get; set; } = new();
 
     public UserPreferences Preferences { get; set; } = new();
+
+    public void DismissWaitingAlert(Guid seriesId, string? episodeCode)
+    {
+        if (seriesId == Guid.Empty)
+        {
+            return;
+        }
+
+        DismissedWaitingAlerts ??= new Dictionary<Guid, string>();
+        DismissedWaitingAlerts[seriesId] = string.IsNullOrWhiteSpace(episodeCode)
+            ? "*"
+            : episodeCode.Trim();
+    }
+
+    public void ClearDismissedWaitingAlert(Guid seriesId)
+    {
+        if (seriesId == Guid.Empty || DismissedWaitingAlerts is null)
+        {
+            return;
+        }
+
+        DismissedWaitingAlerts.Remove(seriesId);
+    }
+
+    public void ClearAllDismissedWaitingAlerts()
+    {
+        DismissedWaitingAlerts ??= new Dictionary<Guid, string>();
+        DismissedWaitingAlerts.Clear();
+    }
+
+    public bool IsWaitingAlertDismissed(Guid seriesId, string? episodeCode)
+    {
+        if (seriesId == Guid.Empty || DismissedWaitingAlerts is null)
+        {
+            return false;
+        }
+
+        if (!DismissedWaitingAlerts.TryGetValue(seriesId, out var dismissedCode) || string.IsNullOrWhiteSpace(dismissedCode))
+        {
+            return false;
+        }
+
+        if (string.Equals(dismissedCode, "*", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(episodeCode))
+        {
+            return true;
+        }
+
+        return string.Equals(dismissedCode.Trim(), episodeCode.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    public void NormalizeDismissedWaitingAlerts()
+    {
+        DismissedWaitingAlerts ??= new Dictionary<Guid, string>();
+        var cleaned = new Dictionary<Guid, string>();
+        foreach (var kvp in DismissedWaitingAlerts)
+        {
+            if (kvp.Key == Guid.Empty)
+            {
+                continue;
+            }
+
+            cleaned[kvp.Key] = string.IsNullOrWhiteSpace(kvp.Value) ? "*" : kvp.Value.Trim();
+        }
+
+        DismissedWaitingAlerts = cleaned;
+    }
 
     public void DismissUnassignedSeries(Guid seriesId)
     {

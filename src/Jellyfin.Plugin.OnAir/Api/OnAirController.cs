@@ -292,6 +292,22 @@ public sealed class OnAirController : ControllerBase
         return CamelOk(result);
     }
 
+    [HttpPost("Waiting/{seriesId:guid}/DismissAlert")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> DismissWaitingAlert(
+        [FromRoute] Guid seriesId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var request = await ReadJsonBodyAsync<DismissWaitingAlertRequestDto>(cancellationToken).ConfigureAwait(false);
+        await _service.DismissWaitingAlertAsync(user, seriesId, request?.EpisodeCode, cancellationToken).ConfigureAwait(false);
+        return CamelOk(new { dismissed = true, seriesId, episodeCode = request?.EpisodeCode });
+    }
+
     [HttpPost("Shows/{seriesId:guid}/DismissUnassigned")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult> DismissUnassignedShow(

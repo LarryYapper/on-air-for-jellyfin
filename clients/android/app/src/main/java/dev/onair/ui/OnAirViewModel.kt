@@ -609,7 +609,11 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(
                 dayPlan = s.dayPlan?.let { updateDayPlanItemWatched(it, movieId, played) },
                 browseMovies = s.browseMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
-                scheduledMovies = s.scheduledMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
+                scheduledMovies = if (played) {
+                    s.scheduledMovies.filterNot { it.movieId == movieId }
+                } else {
+                    s.scheduledMovies.map { if (it.movieId == movieId) it.copy(isPlayed = false) else it }
+                },
                 watchlistMovies = s.watchlistMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
                 hiddenBrowseMovieIds = if (played) s.hiddenBrowseMovieIds + movieId else s.hiddenBrowseMovieIds - movieId,
                 statusBanner = if (played) "Marked movie as watched" else "Marked movie as unwatched",
@@ -620,7 +624,10 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { movies ->
                     _uiState.update {
                         it.copy(
-                            scheduledMovies = movies.allScheduledMovies.distinctBy { mv -> mv.movieId }.sortedBy { mv -> mv.date },
+                            scheduledMovies = movies.allScheduledMovies
+                                .filterNot { mv -> mv.isPlayed }
+                                .distinctBy { mv -> mv.movieId }
+                                .sortedBy { mv -> mv.date },
                             watchlistMovies = movies.watchlist,
                         )
                     }
@@ -719,7 +726,10 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             }
             JellyfinApiClient.getMoviesPlan(session).onSuccess { movies ->
                 _uiState.update {
-                    it.copy(scheduledMovies = movies.allScheduledMovies, watchlistMovies = movies.watchlist)
+                    it.copy(
+                        scheduledMovies = movies.allScheduledMovies.filterNot { mv -> mv.isPlayed },
+                        watchlistMovies = movies.watchlist,
+                    )
                 }
             }
             loadBrowseMovies()
@@ -757,9 +767,18 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissReadyWaitingBanner() {
-        val ids = _uiState.value.visibleReadyWaitingShows.map { it.seriesId }
-        if (ids.isEmpty()) return
+        val visible = _uiState.value.visibleReadyWaitingShows
+        if (visible.isEmpty()) return
+        val ids = visible.map { it.seriesId }
         _uiState.update { it.copy(dismissedReadyShowIds = it.dismissedReadyShowIds + ids) }
+        val session = _uiState.value.session
+        if (session.isAuthenticated) {
+            viewModelScope.launch {
+                visible.forEach { show ->
+                    JellyfinApiClient.dismissWaitingAlert(session, show.seriesId, show.displayEpisodeCode)
+                }
+            }
+        }
     }
 
     // --- Multi-User Profiles & Synced Jellyfin Avatars ---

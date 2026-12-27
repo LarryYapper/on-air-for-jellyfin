@@ -367,7 +367,12 @@ fun TvHomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .padding(horizontal = 44.dp, vertical = 4.dp),
+                                .padding(
+                                    start = 44.dp,
+                                    end = 44.dp,
+                                    top = if (hasAlertBanner) 8.dp else 4.dp,
+                                    bottom = if (hasAlertBanner) 12.dp else 8.dp,
+                                ),
                             verticalArrangement = Arrangement.Bottom,
                         ) {
                             Row(
@@ -378,7 +383,7 @@ fun TvHomeScreen(
                                     kind = active.kind,
                                     dayPart = active.dayPart,
                                     isNow = state.selectedDay == "today" && !active.isCompleted && active.dayPart == plan?.activeDayPart,
-                                    size = 24.dp,
+                                    size = if (hasAlertBanner) 20.dp else 24.dp,
                                 )
                                 val kicker = listOfNotNull(
                                     if (active.kind == "movie") "Evening Movie" else dayPartDisplayName(active.dayPart),
@@ -386,18 +391,18 @@ fun TvHomeScreen(
                                     formatDurationMinutes(active.runtimeMinutes).takeIf { it.isNotBlank() },
                                     if (active.isCompleted) "Watched" else null,
                                 ).joinToString(" · ")
-                                Text(kicker, color = OnAirColors.Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(kicker, color = OnAirColors.Amber, fontSize = if (hasAlertBanner) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(if (hasAlertBanner) 2.dp else 4.dp))
                             Text(
                                 text = active.title,
                                 color = OnAirColors.Cream,
-                                fontSize = if (hasAlertBanner) 26.sp else 30.sp,
+                                fontSize = if (hasAlertBanner) 22.sp else 30.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!active.subtitle.isNullOrBlank()) {
+                            if (!active.subtitle.isNullOrBlank() && !hasAlertBanner) {
                                 Text(
                                     text = active.subtitle,
                                     color = OnAirColors.Cream.copy(alpha = 0.82f),
@@ -418,7 +423,7 @@ fun TvHomeScreen(
                                     modifier = Modifier.fillMaxWidth(0.68f),
                                 )
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(if (hasAlertBanner) 8.dp else 10.dp))
 
                             // Properly sized (requiredHeightIn >= 44.dp), unmistakable Hero TvFocusButtons with icon + label
                             Row(
@@ -458,7 +463,10 @@ fun TvHomeScreen(
 
                         // Lower Poster Row (D-pad scrollable)
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 44.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = 44.dp,
+                                vertical = if (hasAlertBanner) 6.dp else 10.dp,
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -467,6 +475,7 @@ fun TvHomeScreen(
                                     baseUrl = state.session.activeUrl,
                                     item = item,
                                     isActiveWindow = state.selectedDay == "today" && !item.isCompleted && item.dayPart == plan?.activeDayPart,
+                                    cardWidth = if (hasAlertBanner) 104.dp else 120.dp,
                                     onFocused = { focusedItem = item },
                                     onClick = {
                                         if (item.isAvailableInLibrary) {
@@ -624,12 +633,22 @@ fun TvHomeScreen(
                 ?: overlayTarget.isPlayed
             val isSaving = overlayTarget.movieId in state.mutatingMovieIds
 
+            val watchLabel = when (state.session.playbackMode) {
+                PlaybackMode.WHOLPHIN -> "Watch in Wholphin"
+                PlaybackMode.JELLYFIN_CLIENT, PlaybackMode.EXTERNAL -> {
+                    val target = ExternalPlayerLauncher.descriptorById(state.session.preferredClientId)?.displayName
+                    if (!target.isNullOrBlank()) "Watch in $target" else "Watch Now"
+                }
+                PlaybackMode.INTEGRATED -> "Watch Now"
+            }
+
             TvMovieActionOverlay(
                 baseUrl = state.session.activeUrl,
                 movie = overlayTarget.copy(isPlayed = isPlayedNow),
                 scheduledDates = scheduledDates,
                 inWatchlist = inWatchlist,
                 isSaving = isSaving,
+                watchLabel = watchLabel,
                 onPlanDate = { iso ->
                     onScheduleMovie(overlayTarget.movieId, iso)
                     movieOverlayTarget = null
@@ -647,8 +666,10 @@ fun TvHomeScreen(
                     movieOverlayTarget = null
                 },
                 onWatchNow = {
+                    val targetId = overlayTarget.movieId
+                    val targetTitle = overlayTarget.title
+                    onPlayItem(targetId, 0L, targetTitle)
                     movieOverlayTarget = null
-                    onPlayItem(overlayTarget.movieId, null, overlayTarget.title)
                 },
                 onDismiss = { movieOverlayTarget = null },
             )
@@ -1047,6 +1068,7 @@ private fun TvMovieActionOverlay(
     scheduledDates: List<String>,
     inWatchlist: Boolean,
     isSaving: Boolean,
+    watchLabel: String = "Watch Now",
     onPlanDate: (String) -> Unit,
     onUnscheduleDate: (String) -> Unit,
     onToggleWatchlist: () -> Unit,
@@ -1165,7 +1187,7 @@ private fun TvMovieActionOverlay(
                     onClick = { showMoreDays = !showMoreDays },
                 )
                 TvFocusButton(
-                    label = "Watch Now",
+                    label = watchLabel,
                     icon = Icons.Default.PlayArrow,
                     primary = true,
                     modifier = Modifier.weight(1f),
@@ -1390,6 +1412,7 @@ private fun TvPosterCard(
     baseUrl: String,
     item: DayPlanItem,
     isActiveWindow: Boolean,
+    cardWidth: androidx.compose.ui.unit.Dp = 120.dp,
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1399,7 +1422,7 @@ private fun TvPosterCard(
 
     Column(
         modifier = Modifier
-            .width(120.dp)
+            .width(cardWidth)
             .scale(scale)
             .alpha(if (item.isCompleted && !focused) 0.56f else 1f)
             .onFocusChanged {

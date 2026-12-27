@@ -188,6 +188,7 @@ public sealed class UserWatchPlanStore
     {
         data.Shows ??= new List<TrackedShow>();
         data.NormalizeDismissedUnassigned();
+        data.NormalizeDismissedWaitingAlerts();
         data.MovieWatchlist ??= new List<WatchlistMovie>();
         data.NormalizeScheduledMovies();
         data.Preferences ??= new UserPreferences();

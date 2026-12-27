@@ -734,6 +734,7 @@ public sealed class OnAirService
         {
             existing.WaitingSinceUtc = null;
             existing.WaitingReason = null;
+            plan.ClearDismissedWaitingAlert(seriesId);
             if (wasWaiting && restoredSnapshot is not null)
             {
                 existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(restoredSnapshot);
@@ -748,11 +749,24 @@ public sealed class OnAirService
     {
         plan.Shows.Clear();
         plan.ClearDismissedUnassignedSeries();
+        plan.ClearAllDismissedWaitingAlerts();
         plan.MovieWatchlist.Clear();
         plan.ScheduledMovies.Clear();
         plan.Preferences ??= new UserPreferences();
         plan.Preferences.SetupCompleted = false;
         plan.Preferences.SetupDismissed = false;
+    }
+
+    public async Task DismissWaitingAlertAsync(
+        JellyfinUser user,
+        Guid seriesId,
+        string? episodeCode,
+        CancellationToken cancellationToken = default)
+    {
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            plan.DismissWaitingAlert(seriesId, episodeCode);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<WeekPlanResponseDto> UpdateShowStatusAsync(
@@ -787,6 +801,7 @@ public sealed class OnAirService
                 {
                     existing.WaitingSinceUtc = null;
                     existing.WaitingReason = null;
+                    plan.ClearDismissedWaitingAlert(seriesId);
                     if (snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr))
                     {
                         existing.AutoWaitingSuppressedAtPlayedCount = AutoWaitingEvaluator.CountPlayedRegularEpisodes(sr);
@@ -808,6 +823,7 @@ public sealed class OnAirService
         await _store.UpdateAsync(user.Id, plan =>
         {
             plan.Shows.RemoveAll(s => s.SeriesId == seriesId);
+            plan.ClearDismissedWaitingAlert(seriesId);
         }, cancellationToken).ConfigureAwait(false);
 
         return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
@@ -982,18 +998,35 @@ public sealed class OnAirService
         return updated.Preferences;
     }
 
-    private MoviesPlanResponseDto BuildMoviesPlanResponse(JellyfinUser user, WatchPlanData plan, DateOnly localToday)
+    /// <summary>
+    /// Filters scheduled movies for the Movies → Scheduled section: keeps only movies on or after
+    /// localToday that have NOT been marked watched (so watched movies leave Scheduled immediately, even today).
+    /// </summary>
+    public static List<ScheduledMovie> FilterActiveUnwatchedScheduledMovies(
+        IEnumerable<ScheduledMovie> scheduledMovies,
+        IReadOnlyDictionary<Guid, MovieSnapshot> snapshots,
+        DateOnly localToday)
     {
-        var tomorrow = localToday.AddDays(1);
-        var activeScheduled = plan.ScheduledMovies
-            .Where(s => s.Date >= localToday)
+        return scheduledMovies
+            .Where(s => s.Date >= localToday &&
+                        snapshots.TryGetValue(s.MovieId, out var movie) &&
+                        !movie.IsPlayed)
             .OrderBy(s => s.Date)
             .ThenBy(s => s.AddedAtUtc)
             .ToList();
+    }
 
-        var allMovieIds = activeScheduled.Select(s => s.MovieId)
+    private MoviesPlanResponseDto BuildMoviesPlanResponse(JellyfinUser user, WatchPlanData plan, DateOnly localToday)
+    {
+        var tomorrow = localToday.AddDays(1);
+        var candidateScheduled = plan.ScheduledMovies
+            .Where(s => s.Date >= localToday)
+            .ToList();
+
+        var allMovieIds = candidateScheduled.Select(s => s.MovieId)
             .Concat(plan.MovieWatchlist.Select(w => w.MovieId));
         var snapshots = _library.GetMovieSnapshots(user, allMovieIds);
+        var activeScheduled = FilterActiveUnwatchedScheduledMovies(candidateScheduled, snapshots, localToday);
         var activeShowIds = plan.Shows.Where(s => s.Status == ShowStatus.Active).Select(s => s.SeriesId);
         var seriesSnapshots = _library.GetSeriesSnapshots(user, activeShowIds);
         var weekdayLoads = MovieScheduleHelper.ComputeWeekdayEveningTvLoads(plan, seriesSnapshots);

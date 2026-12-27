@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.3.1"
+    private const val CLIENT_VERSION = "2.4.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -371,6 +371,26 @@ object JellyfinApiClient {
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) error("Could not unschedule movie (HTTP ${res.code})")
                 json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun dismissWaitingAlert(
+        session: SessionState,
+        seriesId: String,
+        episodeCode: String?,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                if (!episodeCode.isNullOrBlank()) {
+                    put("episodeCode", episodeCode)
+                }
+            }.toString().toRequestBody(jsonType)
+            val req = authedRequest(session, "OnAir/Waiting/${enc(seriesId)}/DismissAlert")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Could not dismiss alert (HTTP ${res.code})")
             }
         }
     }

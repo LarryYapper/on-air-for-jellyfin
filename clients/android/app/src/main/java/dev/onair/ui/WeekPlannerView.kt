@@ -388,7 +388,7 @@ private fun PhoneWeekAgenda(
         ) {
             item(key = "day_all") {
                 val active = selectedWeekday == null
-                Column(
+                Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (active) OnAirColors.Terracotta.copy(alpha = 0.22f) else OnAirColors.Surface)
@@ -401,19 +401,14 @@ private fun PhoneWeekAgenda(
                             selectedWeekday = null
                             scope.launch { listState.animateScrollToItem(0) }
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "All",
                         color = if (active) OnAirColors.Cream else OnAirColors.Muted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "7 days",
-                        color = OnAirColors.Muted,
-                        fontSize = 10.sp,
                     )
                 }
             }

@@ -519,6 +519,16 @@ export const onAirApi = {
     });
   },
 
+  dismissWaitingAlert(seriesId: string, episodeCode?: string | null): Promise<{ dismissed: boolean }> {
+    return requestJson<{ dismissed: boolean }>(
+      `OnAir/Waiting/${encodeURIComponent(seriesId)}/DismissAlert`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ episodeCode: episodeCode ?? null }),
+      },
+    );
+  },
+
   async resetPlan(): Promise<DayPlanResponse> {
     const res = await requestJson<DayPlanResponse>(
       `OnAir/Plan/Reset?${localContextParams().toString()}`,

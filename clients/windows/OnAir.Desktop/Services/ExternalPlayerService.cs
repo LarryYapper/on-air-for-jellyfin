@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32;
 
 namespace OnAir.Desktop.Services;
 
@@ -61,45 +62,81 @@ public sealed class ExternalPlayerService
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
-        return DetectCatalogPlayers(File.Exists, FindOnPath, roots);
+        return DetectCatalogPlayers(File.Exists, FindOnPath, roots, FindInUninstallRegistry);
     }
 
     /// <summary>
     /// Detects both installed and recommended-not-installed Windows playback clients &amp; players.
-    /// Accepts injectable filesystem/PATH lookups for deterministic unit testing.
+    /// Accepts injectable filesystem/PATH/registry lookups for deterministic unit testing.
     /// </summary>
     public static IReadOnlyList<DetectedExternalPlayerDto> DetectCatalogPlayers(
         Func<string, bool> fileExists,
         Func<string, string?> findOnPath,
-        PlayerSearchRoots roots)
+        PlayerSearchRoots roots,
+        Func<string[], string[], string?>? findInRegistry = null)
     {
         var pf = roots.ProgramFiles ?? string.Empty;
         var pf86 = roots.ProgramFilesX86 ?? string.Empty;
         var localApp = roots.LocalAppData ?? string.Empty;
         var userProfile = roots.UserProfile ?? string.Empty;
 
-        // Ordered by direct-stream playback reliability so first-run Setup Wizard
-        // auto-preselects the best installed external player:
-        // mpv (IPC resume sync) -> PotPlayer -> VLC -> MPC-HC -> Jellyfin Media Player (client).
+        string? RegFind(string[] displayNames, string[] exeNames) =>
+            findInRegistry?.Invoke(displayNames, exeNames);
+
+        // Recommended Windows external player order:
+        // 1. Jellyfin Desktop / Media Player -> 2. VLC -> 3. PotPlayer -> 4. mpv -> 5. MPC-HC.
         var results = new List<DetectedExternalPlayerDto>
         {
             ResolveCatalogEntry(
-                preset: "mpv",
-                name: "mpv",
-                supportsIpc: true,
-                category: "player",
-                downloadUrl: "https://mpv.io/installation/",
-                description: "Recommended direct-play player with automatic Jellyfin watch-progress & resume sync via IPC.",
+                preset: "jmp",
+                name: "Jellyfin Desktop",
+                supportsIpc: false,
+                category: "client",
+                downloadUrl: "https://github.com/jellyfin/jellyfin-desktop/releases",
+                description: "Official Jellyfin desktop client (Jellyfin Desktop / Media Player) with built-in mpv playback and native Jellyfin sync.",
                 candidates: new[]
                 {
-                    findOnPath("mpv.exe"),
-                    SafeCombine(pf, "mpv", "mpv.exe"),
-                    SafeCombine(pf86, "mpv", "mpv.exe"),
-                    SafeCombine(localApp, "Programs", "mpv", "mpv.exe"),
-                    SafeCombine(localApp, "mpv", "mpv.exe"),
-                    SafeCombine(userProfile, "scoop", "shims", "mpv.exe"),
-                    SafeCombine(userProfile, "scoop", "apps", "mpv", "current", "mpv.exe"),
-                    @"C:\ProgramData\chocolatey\bin\mpv.exe",
+                    findOnPath("JellyfinDesktop.exe"),
+                    findOnPath("Jellyfin Desktop.exe"),
+                    findOnPath("JellyfinMediaPlayer.exe"),
+                    RegFind(
+                        new[] { "Jellyfin Desktop", "Jellyfin Media Player" },
+                        new[] { "JellyfinDesktop.exe", "Jellyfin Desktop.exe", "JellyfinMediaPlayer.exe" }),
+                    SafeCombine(pf, "Jellyfin", "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(pf, "Jellyfin", "Jellyfin Desktop", "Jellyfin Desktop.exe"),
+                    SafeCombine(pf, "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(pf, "Jellyfin Desktop", "Jellyfin Desktop.exe"),
+                    SafeCombine(pf86, "Jellyfin", "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(pf86, "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin Desktop", "Jellyfin Desktop.exe"),
+                    SafeCombine(localApp, "Jellyfin", "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(localApp, "Jellyfin Desktop", "JellyfinDesktop.exe"),
+                    SafeCombine(localApp, "JellyfinDesktop", "JellyfinDesktop.exe"),
+                    SafeCombine(pf, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf86, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf, "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "JellyfinMediaPlayer", "JellyfinMediaPlayer.exe"),
+                },
+                fileExists),
+
+            ResolveCatalogEntry(
+                preset: "vlc",
+                name: "VLC Media Player",
+                supportsIpc: false,
+                category: "player",
+                downloadUrl: "https://www.videolan.org/vlc/",
+                description: "Popular cross-platform media player supporting nearly every video, audio, and subtitle format.",
+                candidates: new[]
+                {
+                    findOnPath("vlc.exe"),
+                    RegFind(new[] { "VLC media player" }, new[] { "vlc.exe" }),
+                    SafeCombine(pf, "VideoLAN", "VLC", "vlc.exe"),
+                    SafeCombine(pf86, "VideoLAN", "VLC", "vlc.exe"),
+                    SafeCombine(localApp, "Programs", "VideoLAN", "VLC", "vlc.exe"),
                 },
                 fileExists),
 
@@ -115,6 +152,9 @@ public sealed class ExternalPlayerService
                     findOnPath("PotPlayerMini64.exe"),
                     findOnPath("PotPlayerMini.exe"),
                     findOnPath("PotPlayer64.exe"),
+                    RegFind(
+                        new[] { "PotPlayer" },
+                        new[] { "PotPlayerMini64.exe", "PotPlayer64.exe", "PotPlayerMini.exe", "PotPlayer.exe" }),
                     SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
                     SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayer64.exe"),
                     SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
@@ -125,18 +165,23 @@ public sealed class ExternalPlayerService
                 fileExists),
 
             ResolveCatalogEntry(
-                preset: "vlc",
-                name: "VLC Media Player",
-                supportsIpc: false,
+                preset: "mpv",
+                name: "mpv",
+                supportsIpc: true,
                 category: "player",
-                downloadUrl: "https://www.videolan.org/vlc/",
-                description: "Popular cross-platform media player supporting nearly every video, audio, and subtitle format.",
+                downloadUrl: "https://mpv.io/installation/",
+                description: "Lightweight direct-play player with automatic Jellyfin watch-progress & resume sync via IPC.",
                 candidates: new[]
                 {
-                    findOnPath("vlc.exe"),
-                    SafeCombine(pf, "VideoLAN", "VLC", "vlc.exe"),
-                    SafeCombine(pf86, "VideoLAN", "VLC", "vlc.exe"),
-                    SafeCombine(localApp, "Programs", "VideoLAN", "VLC", "vlc.exe"),
+                    findOnPath("mpv.exe"),
+                    RegFind(new[] { "mpv" }, new[] { "mpv.exe" }),
+                    SafeCombine(pf, "mpv", "mpv.exe"),
+                    SafeCombine(pf86, "mpv", "mpv.exe"),
+                    SafeCombine(localApp, "Programs", "mpv", "mpv.exe"),
+                    SafeCombine(localApp, "mpv", "mpv.exe"),
+                    SafeCombine(userProfile, "scoop", "shims", "mpv.exe"),
+                    SafeCombine(userProfile, "scoop", "apps", "mpv", "current", "mpv.exe"),
+                    @"C:\ProgramData\chocolatey\bin\mpv.exe",
                 },
                 fileExists),
 
@@ -151,30 +196,12 @@ public sealed class ExternalPlayerService
                 {
                     findOnPath("mpc-hc64.exe"),
                     findOnPath("mpc-hc.exe"),
+                    RegFind(new[] { "MPC-HC" }, new[] { "mpc-hc64.exe", "mpc-hc.exe" }),
                     SafeCombine(pf, "MPC-HC", "mpc-hc64.exe"),
                     SafeCombine(pf86, "MPC-HC", "mpc-hc.exe"),
                     SafeCombine(pf, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"),
                     SafeCombine(pf86, "K-Lite Codec Pack", "MPC-HC", "mpc-hc.exe"),
                     SafeCombine(localApp, "Programs", "MPC-HC", "mpc-hc64.exe"),
-                },
-                fileExists),
-
-            ResolveCatalogEntry(
-                preset: "jmp",
-                name: "Jellyfin Media Player",
-                supportsIpc: false,
-                category: "client",
-                downloadUrl: "https://github.com/jellyfin/jellyfin-media-player/releases",
-                description: "Official Jellyfin desktop client with built-in mpv playback and native Jellyfin sync. Opens directly into the Jellyfin app (for 1-click direct stream + IPC sync from On Air, use mpv).",
-                candidates: new[]
-                {
-                    findOnPath("JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf86, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf, "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "JellyfinMediaPlayer", "JellyfinMediaPlayer.exe"),
                 },
                 fileExists),
         };
@@ -185,7 +212,7 @@ public sealed class ExternalPlayerService
     public static bool IsJellyfinMediaPlayer(string? preset, string? executablePath)
     {
         var normalizedPreset = (preset ?? string.Empty).Trim().ToLowerInvariant();
-        if (normalizedPreset is "jmp" or "jellyfin" or "jellyfin-media-player")
+        if (normalizedPreset is "jmp" or "jellyfin" or "jellyfin-media-player" or "jellyfin-desktop")
         {
             return true;
         }
@@ -193,7 +220,9 @@ public sealed class ExternalPlayerService
         if (!string.IsNullOrWhiteSpace(executablePath))
         {
             var fileName = Path.GetFileName(executablePath);
-            if (fileName.Contains("JellyfinMediaPlayer", StringComparison.OrdinalIgnoreCase))
+            if (fileName.Contains("JellyfinMediaPlayer", StringComparison.OrdinalIgnoreCase) ||
+                fileName.Contains("JellyfinDesktop", StringComparison.OrdinalIgnoreCase) ||
+                fileName.Contains("Jellyfin Desktop", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -554,6 +583,104 @@ public sealed class ExternalPlayerService
         segments[0] = root;
         Array.Copy(parts, 0, segments, 1, parts.Length);
         return Path.Combine(segments);
+    }
+
+    private static string? FindInUninstallRegistry(string[] displayNameSubstrings, string[] exeNames)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var hives = new[]
+        {
+            (Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Registry.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        };
+
+        foreach (var (hive, subKeyPath) in hives)
+        {
+            try
+            {
+                using var root = hive.OpenSubKey(subKeyPath);
+                if (root is null)
+                {
+                    continue;
+                }
+
+                foreach (var name in root.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var appKey = root.OpenSubKey(name);
+                        var displayName = appKey?.GetValue("DisplayName") as string;
+                        if (string.IsNullOrWhiteSpace(displayName))
+                        {
+                            continue;
+                        }
+
+                        var matchesName = displayNameSubstrings.Any(s =>
+                            displayName.Contains(s, StringComparison.OrdinalIgnoreCase));
+                        if (!matchesName)
+                        {
+                            continue;
+                        }
+
+                        var installLocation = appKey?.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrWhiteSpace(installLocation))
+                        {
+                            var dir = installLocation.Trim().Trim('"');
+                            foreach (var exe in exeNames)
+                            {
+                                var candidate = Path.Combine(dir, exe);
+                                if (File.Exists(candidate))
+                                {
+                                    return candidate;
+                                }
+                            }
+                        }
+
+                        var displayIcon = appKey?.GetValue("DisplayIcon") as string;
+                        if (!string.IsNullOrWhiteSpace(displayIcon))
+                        {
+                            var iconPath = displayIcon.Split(',')[0].Trim().Trim('"');
+                            if (iconPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(iconPath))
+                            {
+                                var dir = Path.GetDirectoryName(iconPath);
+                                if (!string.IsNullOrWhiteSpace(dir))
+                                {
+                                    foreach (var exe in exeNames)
+                                    {
+                                        var candidate = Path.Combine(dir, exe);
+                                        if (File.Exists(candidate))
+                                        {
+                                            return candidate;
+                                        }
+                                    }
+                                }
+
+                                if (exeNames.Any(exe =>
+                                    string.Equals(Path.GetFileName(iconPath), exe, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    return iconPath;
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore inaccessible uninstall entries.
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible registry hives.
+            }
+        }
+
+        return null;
     }
 
     private static string? FindOnPath(string exeName)

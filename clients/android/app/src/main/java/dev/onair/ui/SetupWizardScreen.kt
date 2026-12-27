@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -245,12 +246,40 @@ fun SetupWizardScreen(
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
+                    val wizardContext = LocalContext.current
                     notInstalledRecommended.forEach { opt ->
-                        Text(
-                            text = "• ${opt.descriptor.displayName} — ${opt.descriptor.installHint}",
-                            color = OnAirColors.Cream.copy(alpha = 0.82f),
-                            fontSize = 11.sp,
-                        )
+                        if (!isTv) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(OnAirColors.Surface)
+                                    .border(1.dp, OnAirColors.Border, RoundedCornerShape(8.dp))
+                                    .clickable { ExternalPlayerLauncher.openInstallPage(wizardContext, opt.descriptor) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = opt.descriptor.displayName,
+                                    color = OnAirColors.Cream,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Play Store ↗",
+                                    color = OnAirColors.Amber,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "• ${opt.descriptor.displayName} — ${opt.descriptor.installHint}",
+                                color = OnAirColors.Cream.copy(alpha = 0.82f),
+                                fontSize = 11.sp,
+                            )
+                        }
                     }
                 }
             }

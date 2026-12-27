@@ -305,6 +305,9 @@ export class HomeSectionController {
     const handleDismiss = () => {
       for (const s of readyShows) {
         this.dismissedReadyIds.add(s.seriesId);
+        void onAirApi
+          .dismissWaitingAlert(s.seriesId, s.newEpisodeCode ?? s.nextEpisodeCode ?? null)
+          .catch((err) => console.warn('[On Air] Failed to persist waiting alert dismissal:', err));
       }
       this.renderContents(section, data);
     };
@@ -362,7 +365,7 @@ export class HomeSectionController {
 
       const dismissBtn = el('button', 'onair-ready-dismiss-btn', 'Dismiss');
       dismissBtn.type = 'button';
-      dismissBtn.title = 'Dismiss notification for this session';
+      dismissBtn.title = 'Dismiss notification until a newer season arrives';
       dismissBtn.setAttribute('aria-label', 'Dismiss new season notification');
       dismissBtn.addEventListener('click', handleDismiss);
 
@@ -389,7 +392,7 @@ export class HomeSectionController {
 
     const dismissBtn = el('button', 'onair-ready-dismiss-btn', 'Dismiss');
     dismissBtn.type = 'button';
-    dismissBtn.title = 'Dismiss notifications for this session';
+    dismissBtn.title = 'Dismiss notifications until a newer season arrives';
     dismissBtn.setAttribute('aria-label', 'Dismiss new season notifications');
     dismissBtn.addEventListener('click', handleDismiss);
 

@@ -601,20 +601,23 @@ fun NewSeasonAlertBanner(
             .fillMaxWidth()
             .background(OnAirColors.EmeraldSurface, RoundedCornerShape(12.dp))
             .border(1.5.dp, OnAirColors.Emerald.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
-            .padding(if (isTv) 16.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(
+                horizontal = if (isTv) 14.dp else 14.dp,
+                vertical = if (isTv) 8.dp else 14.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
         ) {
             if (poster != null) {
                 Box(
                     modifier = Modifier
-                        .width(if (isTv) 48.dp else 44.dp)
+                        .width(if (isTv) 32.dp else 44.dp)
                         .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(5.dp))
                         .background(OnAirColors.Obsidian)
                 ) {
                     AsyncImage(
@@ -626,20 +629,20 @@ fun NewSeasonAlertBanner(
                 }
             }
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (isTv) 1.dp else 3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(if (isTv) 7.dp else 8.dp)
                             .background(OnAirColors.Emerald, CircleShape)
                     )
                     Text(
                         text = if (extraCount > 0) "NEW SEASONS AVAILABLE (${readyShows.size})" else "NEW SEASON AVAILABLE!",
                         color = OnAirColors.Emerald,
-                        fontSize = 11.sp,
+                        fontSize = if (isTv) 10.sp else 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
                     )
@@ -650,40 +653,51 @@ fun NewSeasonAlertBanner(
                 } else {
                     lead.title
                 }
-                Text(
-                    text = headline,
-                    color = OnAirColors.Cream,
-                    fontSize = if (isTv) 17.sp else 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val epCode = lead.displayEpisodeCode
+                if (isTv) {
+                    Text(
+                        text = if (!epCode.isNullOrBlank()) "$headline · $epCode ready" else "$headline · New episode ready",
+                        color = OnAirColors.Cream,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = headline,
+                        color = OnAirColors.Cream,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
 
-                val epDetail = buildString {
-                    val code = lead.displayEpisodeCode
-                    if (!code.isNullOrBlank()) {
-                        append("$code is ready in your library")
-                    } else {
-                        append("A new episode is ready to watch")
+                    val epDetail = buildString {
+                        if (!epCode.isNullOrBlank()) {
+                            append("$epCode is ready in your library")
+                        } else {
+                            append("A new episode is ready to watch")
+                        }
+                        if (extraCount > 0) {
+                            val others = readyShows.drop(1).joinToString(", ") { it.title }
+                            append(" · Also: $others")
+                        }
                     }
-                    if (extraCount > 0) {
-                        val others = readyShows.drop(1).joinToString(", ") { it.title }
-                        append(" · Also: $others")
-                    }
+                    Text(
+                        text = epDetail,
+                        color = OnAirColors.Cream.copy(alpha = 0.8f),
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = epDetail,
-                    color = OnAirColors.Cream.copy(alpha = 0.8f),
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
             if (isTv) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OnAirFocusableButton(
-                        label = "Restore to Schedule",
+                        label = "Restore",
                         primary = true,
                         accentColor = OnAirColors.SageGreen,
                         isTv = true,

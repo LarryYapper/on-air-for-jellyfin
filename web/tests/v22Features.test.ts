@@ -413,7 +413,8 @@ describe('On Air v2.2 Performance, Movies D&D, Mark Watched & Airing Defaults', 
       );
 
       const res = await onAirApi.setMoviePlayed('mov-dune', true);
-      expect(res.tonight[0].isPlayed).toBe(true);
+      // Marking watched removes the movie from Scheduled (Tonight) immediately.
+      expect(res.tonight).toHaveLength(0);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const [url, init] = fetchSpy.mock.calls[0];
       expect(String(url)).toMatch(/\/OnAir\/Movies\/mov-dune\/Played\?localDate=/);

@@ -8,7 +8,7 @@ import type {
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.3.0';
+export const CLIENT_VERSION = '2.4.0';
 export const DEVICE_NAME = 'Windows PC';
 export const DEFAULT_HTTP_PORT = '8096';
 
@@ -322,7 +322,7 @@ export async function probeServerInfo(
 export async function resolveBestServerUrl(
   localUrlRaw: string,
   tailscaleUrlRaw: string,
-  localTimeoutMs = 1600,
+  localTimeoutMs = 2400,
   tailscaleTimeoutMs = 4500,
 ): Promise<ResolvedServerEndpoint> {
   const localUrl = normalizeServerUrl(localUrlRaw);

@@ -139,6 +139,7 @@ export class IntegratedPlayerModal {
   private isClosing = false;
   private isFullscreen = false;
   private isPip = false;
+  private hasRetriedH264Fallback = false;
   private activePopover: PopoverKind | null = null;
   private fsBtnRef: HTMLButtonElement | null = null;
   private pipBtnRef: HTMLButtonElement | null = null;
@@ -175,6 +176,7 @@ export class IntegratedPlayerModal {
     this.isClosing = false;
     this.isFullscreen = Boolean(document.fullscreenElement);
     this.isPip = false;
+    this.hasRetriedH264Fallback = false;
     if (opts?.subtitleStyle) {
       this.subtitleStyle = { ...opts.subtitleStyle };
     }
@@ -1205,9 +1207,22 @@ export class IntegratedPlayerModal {
       }
       syncScrubFill(video.currentTime || 0, Number(scrubInput.max));
     });
+    const initialStartSec = plan.startPositionTicks / TICKS_PER_SECOND;
     video.addEventListener('timeupdate', () => {
-      if (isScrubbing) return;
       const cur = video.currentTime || 0;
+      if (
+        !isMockPreview &&
+        !this.hasRetriedH264Fallback &&
+        !video.paused &&
+        video.readyState >= 2 &&
+        video.videoWidth === 0 &&
+        cur > initialStartSec + 2.5
+      ) {
+        this.hasRetriedH264Fallback = true;
+        void this.fallbackToH264Transcode(stage, Math.floor(cur * TICKS_PER_SECOND));
+        return;
+      }
+      if (isScrubbing) return;
       currentTimeEl.textContent = formatTimeClock(cur);
       scrubInput.value = String(Math.floor(cur));
       if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -1333,6 +1348,29 @@ export class IntegratedPlayerModal {
       void video.play().catch(() => {
         this.setLoadingState(false);
       });
+    }
+  }
+
+  private async fallbackToH264Transcode(
+    stage: HTMLElement,
+    resumeTicks: number,
+  ): Promise<void> {
+    if (!this.session || !this.currentPlan) return;
+    const oldPlan = this.currentPlan;
+    this.setCornerStatus(true, 'Switching to H.264 video…');
+    this.destroyHls();
+    try {
+      const nextPlan = await requestPlaybackPlan(this.session, oldPlan.itemId, {
+        startPositionTicks: resumeTicks,
+        audioStreamIndex: oldPlan.selectedAudioIndex,
+        subtitleStreamIndex: oldPlan.selectedSubtitleIndex,
+        forceTranscode: true,
+      });
+      if (this.isClosing) return;
+      this.currentPlan = nextPlan;
+      this.mountPlayerUi(stage, nextPlan);
+    } catch {
+      this.setCornerStatus(false);
     }
   }
 

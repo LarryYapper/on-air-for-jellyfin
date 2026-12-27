@@ -26,16 +26,16 @@ export interface PlayerSetupDecision {
 }
 
 /**
- * Chooses the initial wizard decision: the best installed external player
- * (`mpv` > `PotPlayer` > `VLC` > `MPC-HC` > `jmp`) when running inside the native host,
- * otherwise Built-in Seamless Player as the fallback.
+ * Chooses the initial wizard decision on Windows: Built-in Seamless Player is the default
+ * and recommended option, while also exposing the highest-priority installed external player
+ * (Jellyfin Desktop > VLC > PotPlayer > mpv > MPC-HC) for 1-click switching.
  */
 export function decideInitialPlayerSetup(
   detected: readonly DetectedExternalPlayer[],
   isNativeDesktop: boolean,
 ): PlayerSetupDecision {
   const best = isNativeDesktop ? pickBestInstalledExternalPlayer(detected) : null;
-  return { mode: best ? 'external' : 'integrated', best };
+  return { mode: 'integrated', best };
 }
 
 export class PlayerSetupWizard {
@@ -86,7 +86,7 @@ export class PlayerSetupWizard {
     const intro = el(
       'p',
       'onair-wizard-intro',
-      'External players (mpv, PotPlayer, VLC, MPC-HC) direct-play 4K/HDR MKV files, lossless audio, and embedded ASS/PGS subtitles with zero browser transcoding. mpv also syncs your exact resume position and watched status back to Jellyfin automatically.',
+      'Built-in Seamless Player is recommended on Windows — it plays right inside On Air with cinema controls, Picture-in-Picture, subtitle styling, and automatic Jellyfin resume sync. Prefer an external player? Pick one below.',
     );
 
     const body = el('div', 'onair-wizard-body');
@@ -168,17 +168,16 @@ export class PlayerSetupWizard {
 
       const statusBanner = el(
         'div',
-        `onair-wizard-status${hasInstalled ? ' is-ok' : ' is-warn'}`,
+        `onair-wizard-status is-ok`,
       );
       if (!isNative) {
         statusBanner.textContent =
-          'External players require the native Windows app (OnAir.exe). Built-in Seamless Player is active in browsers.';
+          'Built-in Seamless Player is active and recommended. External players require the native Windows app (OnAir.exe).';
       } else if (hasInstalled) {
-        const bestName = decision.best?.name ?? 'an installed player';
-        statusBanner.textContent = `${installedCount} external player${installedCount === 1 ? '' : 's'} detected on this PC — auto-selected ${bestName} as the best match.`;
+        statusBanner.textContent = `Built-in Seamless Player is recommended and pre-selected. We also detected ${installedCount} external player${installedCount === 1 ? '' : 's'} on this PC if you prefer external playback.`;
       } else {
         statusBanner.textContent =
-          'No external players detected yet. Install mpv (recommended for Direct Play + Auto Resume Sync) and click Re-scan PC, or use Built-in Seamless Player as a fallback.';
+          'Built-in Seamless Player is recommended and ready out of the box. You can also install an external player below and click Re-scan PC anytime.';
       }
 
       const list = el('div', 'onair-wizard-list');
@@ -193,14 +192,14 @@ export class PlayerSetupWizard {
       const builtinTitle = el('div', 'onair-wizard-row-title');
       builtinTitle.append(
         el('strong', '', 'Built-in Seamless Player'),
-        el('span', 'onair-catalog-tag', 'Fallback'),
+        el('span', 'onair-catalog-tag is-installed', 'Recommended'),
       );
       builtinInfo.append(
         builtinTitle,
         el(
           'p',
           'onair-wizard-row-desc',
-          'Plays inside On Air with cinema controls and subtitle styling. Convenient fallback, though some MKV/HDR tracks may transcode.',
+          'Plays directly inside On Air with cinema controls, always-on-top Picture-in-Picture, custom subtitle styling, and automatic Jellyfin watch-progress sync.',
         ),
       );
       const builtinChoose = el('button', 'onair-btn-quiet onair-catalog-action-btn', 'Use Built-in');
@@ -242,20 +241,15 @@ export class PlayerSetupWizard {
         );
       };
 
-      // Sort installed external players to the top while preserving priority order.
-      const ordered = [
-        ...catalog.filter((c) => c.installed),
-        ...catalog.filter((c) => !c.installed),
-      ];
+      // Put Built-in Seamless Player first (recommended), followed by external players in strict recommended order.
+      list.appendChild(builtinRow);
+      list.appendChild(el('div', 'onair-wizard-divider', 'External Windows Players (Optional)'));
 
-      for (const entry of ordered) {
+      for (const entry of catalog) {
         const row = el('div', 'onair-wizard-row');
         const info = el('div', 'onair-wizard-row-info');
         const titleRow = el('div', 'onair-wizard-row-title');
         titleRow.appendChild(el('strong', '', entry.name));
-        if (entry.preset === 'mpv') {
-          titleRow.appendChild(el('span', 'onair-catalog-tag is-sync', 'Recommended'));
-        }
         if (entry.supportsIpcSync) {
           titleRow.appendChild(el('span', 'onair-catalog-tag is-sync', 'Auto Resume Sync'));
         }
@@ -290,8 +284,6 @@ export class PlayerSetupWizard {
         rows.push({ entry, row, chooseBtn });
       }
 
-      const fallbackDivider = el('div', 'onair-wizard-divider', 'Secondary Fallback');
-      list.append(fallbackDivider, builtinRow);
       body.append(statusBanner, list);
       syncUi();
     };

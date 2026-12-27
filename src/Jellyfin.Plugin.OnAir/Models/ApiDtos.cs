@@ -362,6 +362,11 @@ public sealed class UpdateShowStatusRequestDto
     public ShowStatus Status { get; set; }
 }
 
+public sealed class DismissWaitingAlertRequestDto
+{
+    public string? EpisodeCode { get; set; }
+}
+
 public sealed class LibraryShowSearchItemDto
 {
     public Guid SeriesId { get; set; }

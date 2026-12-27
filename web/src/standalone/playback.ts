@@ -178,26 +178,77 @@ export function prefetchPlaybackPlan(
   }
 }
 
-export function buildDesktopDeviceProfile(): Record<string, unknown> {
+/**
+ * Probes whether the current WebView2/Chromium engine actually supports HEVC (H.265) decoding.
+ * Without the Windows HEVC Video Extensions, claiming HEVC causes Jellyfin to stream-copy HEVC
+ * into HLS MPEG-TS segments -> audio plays cleanly while video remains black (0x0).
+ */
+export function detectBrowserHevcSupport(): boolean {
+  try {
+    if (typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function') {
+      if (
+        MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+        MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"')
+      ) {
+        return true;
+      }
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const v = document.createElement('video');
+      if (
+        typeof v.canPlayType === 'function' &&
+        (v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') === 'probably' ||
+          v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"') === 'probably')
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Non-browser environment (e.g. Node/Vitest)
+  }
+  return false;
+}
+
+export function buildDesktopDeviceProfile(options?: {
+  forceH264Transcode?: boolean;
+  supportsHevc?: boolean;
+}): Record<string, unknown> {
+  const forceH264 = Boolean(options?.forceH264Transcode);
+  const supportsHevc = !forceH264 && (options?.supportsHevc ?? detectBrowserHevcSupport());
+  const mp4VideoCodecs = forceH264
+    ? 'h264'
+    : supportsHevc
+      ? 'h264,hevc,vp9,av1'
+      : 'h264,vp9,av1';
+
   return {
     Name: 'On Air Desktop WebView2',
     MaxStreamingBitrate: 120_000_000,
     MaxStaticBitrate: 120_000_000,
     MusicStreamingTranscodingBitrate: 384_000,
-    DirectPlayProfiles: [
-      {
-        Container: 'mp4,m4v',
-        Type: 'Video',
-        VideoCodec: 'h264,hevc,vp9,av1',
-        AudioCodec: 'aac,mp3,opus,flac,alac',
-      },
-      {
-        Container: 'webm',
-        Type: 'Video',
-        VideoCodec: 'vp8,vp9,av1',
-        AudioCodec: 'vorbis,opus',
-      },
-    ],
+    DirectPlayProfiles: forceH264
+      ? [
+          {
+            Container: 'mp4,m4v',
+            Type: 'Video',
+            VideoCodec: 'h264',
+            AudioCodec: 'aac,mp3',
+          },
+        ]
+      : [
+          {
+            Container: 'mp4,m4v',
+            Type: 'Video',
+            VideoCodec: mp4VideoCodecs,
+            AudioCodec: 'aac,mp3,opus,flac,alac',
+          },
+          {
+            Container: 'webm',
+            Type: 'Video',
+            VideoCodec: 'vp8,vp9,av1',
+            AudioCodec: 'vorbis,opus',
+          },
+        ],
     TranscodingProfiles: [
       {
         Container: 'ts',
@@ -210,6 +261,20 @@ export function buildDesktopDeviceProfile(): Record<string, unknown> {
         MinSegments: '1',
         BreakOnNonKeyFrames: true,
         SegmentLength: 6,
+      },
+    ],
+    CodecProfiles: [
+      {
+        Type: 'Video',
+        Codec: 'h264',
+        Conditions: [
+          {
+            Condition: 'LessThanEqual',
+            Property: 'VideoBitDepth',
+            Value: '8',
+            IsRequired: false,
+          },
+        ],
       },
     ],
     SubtitleProfiles: [
@@ -293,11 +358,13 @@ async function fetchPlaybackPlanDirect(
           AudioStreamIndex: options?.audioStreamIndex ?? undefined,
           SubtitleStreamIndex: options?.subtitleStreamIndex ?? undefined,
           EnableDirectPlay: !options?.forceTranscode,
-          EnableDirectStream: true,
+          EnableDirectStream: !options?.forceTranscode,
           EnableTranscoding: true,
-          AllowVideoStreamCopy: true,
+          AllowVideoStreamCopy: !options?.forceTranscode && detectBrowserHevcSupport(),
           AllowAudioStreamCopy: true,
-          DeviceProfile: buildDesktopDeviceProfile(),
+          DeviceProfile: buildDesktopDeviceProfile({
+            forceH264Transcode: Boolean(options?.forceTranscode),
+          }),
         }),
       },
     ),

@@ -414,4 +414,78 @@ public sealed class DayPlanResolverTests
         Assert.Equal(0, result.WaitingNewSeasonCount);
         Assert.Empty(result.ReadyWaitingShows);
     }
+
+    [Fact]
+    public void ReadyWaitingShows_RespectsPersistentDismissedAlerts_AndReAlertsOnNewerEpisode()
+    {
+        var bearId = Guid.NewGuid();
+        var plan = new WatchPlanData
+        {
+            Shows = [new TrackedShow { SeriesId = bearId, Status = ShowStatus.Waiting }]
+        };
+        plan.DismissWaitingAlert(bearId, "S04E01");
+
+        var seriesMapS4 = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [bearId] = new(
+                bearId, "The Bear", null, 2022, 34, "bear-img", null, "Continuing", null,
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), bearId, 3, 10, "S3 Finale", 38, new DateOnly(2024, 6, 26), IsPlayed: true, null, null),
+                    new EpisodeSnapshot(Guid.NewGuid(), bearId, 4, 1, "S4 Premiere", 35, new DateOnly(2026, 2, 28), IsPlayed: false, null, new DateTime(2026, 2, 28, 12, 0, 0, DateTimeKind.Utc))
+                ])
+        };
+
+        var dismissedResult = DayPlanResolver.Resolve(
+            plan, seriesMapS4, new Dictionary<Guid, MovieSnapshot>(), new Dictionary<string, TmdbShowInfo>(),
+            localToday: Monday, localHour: 20, tzOffsetMinutes: 0);
+        Assert.Equal(0, dismissedResult.WaitingNewSeasonCount);
+        Assert.Empty(dismissedResult.ReadyWaitingShows);
+
+        // When a newer season/episode (S05E01) arrives later, the banner alerts again automatically.
+        var seriesMapS5 = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [bearId] = new(
+                bearId, "The Bear", null, 2022, 34, "bear-img", null, "Continuing", null,
+                [
+                    new EpisodeSnapshot(Guid.NewGuid(), bearId, 4, 10, "S4 Finale", 38, new DateOnly(2026, 6, 26), IsPlayed: true, null, null),
+                    new EpisodeSnapshot(Guid.NewGuid(), bearId, 5, 1, "S5 Premiere", 35, new DateOnly(2026, 3, 1), IsPlayed: false, null, new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc))
+                ])
+        };
+
+        var reAlertResult = DayPlanResolver.Resolve(
+            plan, seriesMapS5, new Dictionary<Guid, MovieSnapshot>(), new Dictionary<string, TmdbShowInfo>(),
+            localToday: Monday, localHour: 20, tzOffsetMinutes: 0);
+        Assert.Equal(1, reAlertResult.WaitingNewSeasonCount);
+        Assert.Equal("S05E01", Assert.Single(reAlertResult.ReadyWaitingShows).NewEpisodeCode);
+    }
+
+    [Fact]
+    public void MoviesScheduled_ExcludesWatchedMoviesEvenWhenScheduledForToday()
+    {
+        var watchedTodayId = Guid.NewGuid();
+        var unwatchedTodayId = Guid.NewGuid();
+        var unwatchedTomorrowId = Guid.NewGuid();
+
+        var scheduled = new List<ScheduledMovie>
+        {
+            new() { MovieId = watchedTodayId, Date = Monday, AddedAtUtc = new DateTime(2026, 3, 2, 10, 0, 0, DateTimeKind.Utc) },
+            new() { MovieId = unwatchedTodayId, Date = Monday, AddedAtUtc = new DateTime(2026, 3, 2, 11, 0, 0, DateTimeKind.Utc) },
+            new() { MovieId = unwatchedTomorrowId, Date = Monday.AddDays(1), AddedAtUtc = new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc) }
+        };
+
+        var snapshots = new Dictionary<Guid, MovieSnapshot>
+        {
+            [watchedTodayId] = new(watchedTodayId, "Watched Film", null, 2024, 110, "t1", IsPlayed: true, LastPlayedDateUtc: null),
+            [unwatchedTodayId] = new(unwatchedTodayId, "Tonight Film", null, 2025, 105, "t2", IsPlayed: false, LastPlayedDateUtc: null),
+            [unwatchedTomorrowId] = new(unwatchedTomorrowId, "Tomorrow Film", null, 2025, 120, "t3", IsPlayed: false, LastPlayedDateUtc: null)
+        };
+
+        var filtered = Jellyfin.Plugin.OnAir.Services.OnAirService.FilterActiveUnwatchedScheduledMovies(
+            scheduled, snapshots, Monday);
+
+        Assert.Equal(2, filtered.Count);
+        Assert.DoesNotContain(filtered, m => m.MovieId == watchedTodayId);
+        Assert.Contains(filtered, m => m.MovieId == unwatchedTodayId);
+        Assert.Contains(filtered, m => m.MovieId == unwatchedTomorrowId);
+    }
 }

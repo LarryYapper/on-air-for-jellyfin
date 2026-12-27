@@ -16,27 +16,36 @@ export interface CatalogPlayerEntry {
 }
 
 /**
- * Priority order for automatic external player selection in the Windows Setup Wizard:
- * mpv (IPC resume sync) > PotPlayer > VLC > MPC-HC > Jellyfin Media Player.
+ * Recommended Windows external player order:
+ * 1. Jellyfin Desktop / Media Player > 2. VLC > 3. PotPlayer > 4. mpv > 5. MPC-HC (last).
  */
 export const EXTERNAL_PLAYER_PRIORITY: readonly ExternalPlayerPreset[] = [
-  'mpv',
-  'potplayer',
-  'vlc',
-  'mpchc',
   'jmp',
+  'vlc',
+  'potplayer',
+  'mpv',
+  'mpchc',
 ];
 
 export const RECOMMENDED_PLAYERS_CATALOG: ReadonlyArray<
   Omit<CatalogPlayerEntry, 'executablePath' | 'installed'>
 > = [
   {
-    preset: 'mpv',
-    name: 'mpv',
-    supportsIpcSync: true,
-    downloadUrl: 'https://mpv.io/installation/',
+    preset: 'jmp',
+    name: 'Jellyfin Desktop',
+    supportsIpcSync: false,
+    downloadUrl: 'https://github.com/jellyfin/jellyfin-desktop/releases',
     description:
-      'Best overall external player — ultra-lightweight Direct Play for 4K/HDR/MKV with automatic Jellyfin watch-progress & resume sync via IPC.',
+      'Official Jellyfin desktop client (Jellyfin Desktop / Media Player) with built-in mpv playback and native Jellyfin sync.',
+    category: 'client',
+  },
+  {
+    preset: 'vlc',
+    name: 'VLC Media Player',
+    supportsIpcSync: false,
+    downloadUrl: 'https://www.videolan.org/vlc/',
+    description:
+      'Popular universal media player supporting virtually every video, audio, and subtitle format out of the box.',
     category: 'player',
   },
   {
@@ -49,12 +58,12 @@ export const RECOMMENDED_PLAYERS_CATALOG: ReadonlyArray<
     category: 'player',
   },
   {
-    preset: 'vlc',
-    name: 'VLC Media Player',
-    supportsIpcSync: false,
-    downloadUrl: 'https://www.videolan.org/vlc/',
+    preset: 'mpv',
+    name: 'mpv',
+    supportsIpcSync: true,
+    downloadUrl: 'https://mpv.io/installation/',
     description:
-      'Popular universal media player supporting virtually every video, audio, and subtitle format out of the box.',
+      'Lightweight direct-play player for 4K/HDR/MKV with automatic Jellyfin watch-progress & resume sync via IPC.',
     category: 'player',
   },
   {
@@ -66,21 +75,19 @@ export const RECOMMENDED_PLAYERS_CATALOG: ReadonlyArray<
       'Fast, classic open-source Windows player (maintained clsid2 fork) with minimal resource usage.',
     category: 'player',
   },
-  {
-    preset: 'jmp',
-    name: 'Jellyfin Media Player',
-    supportsIpcSync: false,
-    downloadUrl: 'https://github.com/jellyfin/jellyfin-media-player/releases',
-    description:
-      'Official Jellyfin desktop client with built-in mpv playback and native Jellyfin sync. Opens directly into the Jellyfin app.',
-    category: 'client',
-  },
 ];
 
 export function normalizePlayerPreset(raw: string): ExternalPlayerPreset {
   const lower = raw.trim().toLowerCase();
   if (lower === 'mpv') return 'mpv';
-  if (lower === 'jmp' || lower === 'jellyfin' || lower === 'jellyfin-media-player') return 'jmp';
+  if (
+    lower === 'jmp' ||
+    lower === 'jellyfin' ||
+    lower === 'jellyfin-media-player' ||
+    lower === 'jellyfin-desktop'
+  ) {
+    return 'jmp';
+  }
   if (lower === 'vlc') return 'vlc';
   if (lower === 'potplayer') return 'potplayer';
   if (lower === 'mpchc' || lower === 'mpc-hc') return 'mpchc';
@@ -140,7 +147,7 @@ export function mergeCatalogWithDetected(
 
 /**
  * Selects the highest-priority installed external player according to:
- * mpv > PotPlayer > VLC > MPC-HC > Jellyfin Media Player.
+ * Jellyfin Desktop > VLC > PotPlayer > mpv > MPC-HC.
  */
 export function pickBestInstalledExternalPlayer(
   detectedOrCatalog: readonly (DetectedExternalPlayer | CatalogPlayerEntry)[],

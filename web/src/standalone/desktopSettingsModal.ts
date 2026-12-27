@@ -91,9 +91,10 @@ export class DesktopSettingsModal {
     titleH1.id = titleId;
     header.appendChild(titleH1);
 
-    const closeBtn = el('button', 'onair-icon-btn');
+    const closeBtn = el('button', 'onair-settings-close-btn');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close settings');
+    closeBtn.title = 'Close (Esc)';
     closeBtn.appendChild(ICONS.close(16));
     closeBtn.addEventListener('click', () => this.close());
     header.appendChild(closeBtn);
@@ -135,14 +136,17 @@ export class DesktopSettingsModal {
     integratedCard.type = 'button';
     const intHead = el('div', 'onair-desk-mode-head');
     intHead.appendChild(el('strong', '', 'Built-in Seamless Player'));
+    const intBadges = el('div', 'onair-desk-mode-badges');
+    intBadges.appendChild(el('span', 'onair-catalog-tag is-recommended', 'Recommended'));
     const intActiveBadge = el('span', 'onair-catalog-tag is-active-emerald', 'Active ✓');
-    intHead.appendChild(intActiveBadge);
+    intBadges.appendChild(intActiveBadge);
+    intHead.appendChild(intBadges);
     integratedCard.append(
       intHead,
       el(
         'span',
         '',
-        'Plays inside On Air with cinema controls, live subtitle border & styling, and instant Jellyfin resume sync.',
+        'Plays inside On Air with cinema controls, Picture-in-Picture, live subtitle border & styling, and instant Jellyfin resume sync.',
       ),
     );
 
@@ -158,7 +162,7 @@ export class DesktopSettingsModal {
         'span',
         '',
         isNative
-          ? 'Hands off direct-play MKV/HDR to mpv (auto resume sync), PotPlayer, VLC, MPC-HC, or Jellyfin Media Player.'
+          ? 'Hands off playback to Jellyfin Desktop, VLC, PotPlayer, mpv (auto resume sync), or MPC-HC.'
           : 'Available when running the native Windows Desktop app (OnAir.exe).',
       ),
     );
@@ -193,15 +197,24 @@ export class DesktopSettingsModal {
     // External Players catalog container
     const externalArea = el('div', 'onair-external-players-area');
     const catalogWrap = el('div', 'onair-player-catalog');
+    const catalogTopRow = el('div', 'onair-catalog-rescan-row');
     const catalogIntro = el(
       'p',
       'onair-field-hint',
-      'Installed Windows players are auto-detected below. For direct-play MKV/HDR with automatic Jellyfin watch-progress sync, we recommend mpv.',
+      'Recommended external order: Jellyfin Desktop, VLC, PotPlayer, mpv, then MPC-HC.',
     );
-    catalogWrap.appendChild(catalogIntro);
+    const rescanBtn = el('button', 'onair-btn-quiet onair-btn-sm', 'Re-scan');
+    rescanBtn.type = 'button';
+    rescanBtn.title = 'Re-scan this PC for newly installed players';
+    if (!isNative && !opts.detectedPlayersOverride) {
+      rescanBtn.classList.add('is-hidden');
+    }
+    catalogTopRow.append(catalogIntro, rescanBtn);
+    catalogWrap.appendChild(catalogTopRow);
 
     const catalogList = el('div', 'onair-player-catalog-list');
-    const catalogCards: Array<{
+    let currentCatalog = playerCatalog;
+    let catalogCards: Array<{
       entry: CatalogPlayerEntry;
       card: HTMLElement;
       activeBadge: HTMLElement;
@@ -260,60 +273,88 @@ export class DesktopSettingsModal {
       syncModeUi();
     });
 
-    for (const entry of playerCatalog) {
-      const rowCard = el('div', 'onair-catalog-card');
-      const infoCol = el('div', 'onair-catalog-info');
+    const renderCatalogRows = (entries: CatalogPlayerEntry[]) => {
+      currentCatalog = entries;
+      const installedCount = entries.filter((p) => p.installed && p.executablePath).length;
+      extDisclosureLabel.textContent = `External Players (${installedCount} installed) — click to switch`;
+      catalogList.replaceChildren();
+      catalogCards = [];
 
-      const titleRow = el('div', 'onair-catalog-title-row');
-      titleRow.appendChild(el('strong', '', entry.name));
-      const activeBadge = el('span', 'onair-catalog-tag is-active-emerald is-hidden', 'Active ✓');
-      titleRow.appendChild(activeBadge);
-      titleRow.appendChild(
-        el(
-          'span',
-          `onair-catalog-tag is-${entry.category}`,
-          entry.category === 'client' ? 'Client' : 'Player',
-        ),
-      );
-      if (entry.supportsIpcSync) {
-        titleRow.appendChild(el('span', 'onair-catalog-tag is-sync', 'Auto Resume Sync'));
+      for (const entry of entries) {
+        const rowCard = el('div', 'onair-catalog-card');
+        const infoCol = el('div', 'onair-catalog-info');
+
+        const titleRow = el('div', 'onair-catalog-title-row');
+        titleRow.appendChild(el('strong', '', entry.name));
+        const activeBadge = el('span', 'onair-catalog-tag is-active-emerald is-hidden', 'Active ✓');
+        titleRow.appendChild(activeBadge);
+        titleRow.appendChild(
+          el(
+            'span',
+            `onair-catalog-tag is-${entry.category}`,
+            entry.category === 'client' ? 'Client' : 'Player',
+          ),
+        );
+        if (entry.supportsIpcSync) {
+          titleRow.appendChild(el('span', 'onair-catalog-tag is-sync', 'Auto Resume Sync'));
+        }
+        if (entry.installed) {
+          titleRow.appendChild(el('span', 'onair-catalog-tag is-installed', 'Installed'));
+        }
+
+        const descEl = el('p', 'onair-catalog-desc', entry.description);
+        infoCol.append(titleRow, descEl);
+
+        const actionCol = el('div', 'onair-catalog-actions');
+        let selectBtn: HTMLButtonElement | undefined;
+
+        if (entry.installed && entry.executablePath) {
+          selectBtn = el('button', 'onair-btn-quiet onair-catalog-action-btn', 'Select');
+          selectBtn.type = 'button';
+          selectBtn.disabled = !isNative;
+          selectBtn.addEventListener('click', () => {
+            selectedMode = 'external';
+            selectedPreset = entry.preset;
+            selectedPath = entry.executablePath;
+            pathInput.value = entry.executablePath;
+            syncModeUi();
+          });
+          actionCol.appendChild(selectBtn);
+        } else {
+          const installBtn = el('button', 'onair-btn-quiet onair-catalog-install-btn', 'Install →');
+          installBtn.type = 'button';
+          installBtn.title = `Open official download page for ${entry.name}`;
+          installBtn.addEventListener('click', () => {
+            void openExternalLink(entry.downloadUrl);
+          });
+          actionCol.appendChild(installBtn);
+        }
+
+        rowCard.append(infoCol, actionCol);
+        catalogList.appendChild(rowCard);
+        catalogCards.push({ entry, card: rowCard, activeBadge, selectBtn });
       }
-      if (entry.installed) {
-        titleRow.appendChild(el('span', 'onair-catalog-tag is-installed', 'Installed'));
+      syncCatalogSelection();
+    };
+
+    renderCatalogRows(playerCatalog);
+
+    rescanBtn.addEventListener('click', async () => {
+      rescanBtn.disabled = true;
+      rescanBtn.textContent = 'Scanning…';
+      try {
+        const freshRaw = opts.detectedPlayersOverride
+          ? opts.detectedPlayersOverride
+          : window.__onAirDesktop?.detectExternalPlayers
+            ? await window.__onAirDesktop.detectExternalPlayers().catch(() => [] as DetectedExternalPlayer[])
+            : [];
+        renderCatalogRows(mergeCatalogWithDetected(freshRaw));
+      } finally {
+        rescanBtn.disabled = false;
+        rescanBtn.textContent = 'Re-scan';
       }
+    });
 
-      const descEl = el('p', 'onair-catalog-desc', entry.description);
-      infoCol.append(titleRow, descEl);
-
-      const actionCol = el('div', 'onair-catalog-actions');
-      let selectBtn: HTMLButtonElement | undefined;
-
-      if (entry.installed && entry.executablePath) {
-        selectBtn = el('button', 'onair-btn-quiet onair-catalog-action-btn', 'Select');
-        selectBtn.type = 'button';
-        selectBtn.disabled = !isNative;
-        selectBtn.addEventListener('click', () => {
-          selectedMode = 'external';
-          selectedPreset = entry.preset;
-          selectedPath = entry.executablePath;
-          pathInput.value = entry.executablePath;
-          syncModeUi();
-        });
-        actionCol.appendChild(selectBtn);
-      } else {
-        const installBtn = el('button', 'onair-btn-quiet onair-catalog-install-btn', 'Install →');
-        installBtn.type = 'button';
-        installBtn.title = `Open official download page for ${entry.name}`;
-        installBtn.addEventListener('click', () => {
-          void openExternalLink(entry.downloadUrl);
-        });
-        actionCol.appendChild(installBtn);
-      }
-
-      rowCard.append(infoCol, actionCol);
-      catalogList.appendChild(rowCard);
-      catalogCards.push({ entry, card: rowCard, activeBadge, selectBtn });
-    }
     catalogWrap.appendChild(catalogList);
 
     const externalPanel = el('div', 'onair-desk-ext-panel');
@@ -332,7 +373,9 @@ export class DesktopSettingsModal {
         const lower = picked.toLowerCase();
         selectedPreset = lower.includes('mpv')
           ? 'mpv'
-          : lower.includes('jellyfinmediaplayer')
+          : lower.includes('jellyfinmediaplayer') ||
+              lower.includes('jellyfindesktop') ||
+              lower.includes('jellyfin desktop')
             ? 'jmp'
             : lower.includes('vlc')
               ? 'vlc'
@@ -357,7 +400,7 @@ export class DesktopSettingsModal {
     externalCard.addEventListener('click', () => {
       selectedMode = 'external';
       if (!selectedPath) {
-        const best = pickBestInstalledExternalPlayer(playerCatalog);
+        const best = pickBestInstalledExternalPlayer(currentCatalog);
         if (best) {
           selectedPreset = best.preset;
           selectedPath = best.executablePath;
@@ -603,15 +646,21 @@ export class DesktopSettingsModal {
     body.append(playerSection, serversSection, updatesSection);
 
     const footer = el('div', 'onair-desk-settings-footer');
-    const signOutBtn = el('button', 'onair-btn-danger', `Sign Out (${session.username})`);
+    const signOutBtn = el('button', 'onair-btn-quiet onair-btn-muted-danger', `Sign Out (${session.username})`);
     signOutBtn.type = 'button';
     signOutBtn.addEventListener('click', () => {
       this.close();
       this.callbacks.onSignOut();
     });
 
-    const saveBtn = el('button', 'onair-btn-primary', 'Save Settings');
+    const footerRight = el('div', 'onair-desk-settings-footer-right');
+    const cancelBtn = el('button', 'onair-settings-cancel-btn', 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => this.close());
+
+    const saveBtn = el('button', 'onair-settings-save-btn');
     saveBtn.type = 'button';
+    saveBtn.append(el('span', 'onair-settings-save-check', '✓'), el('span', '', 'Save Changes'));
     saveBtn.addEventListener('click', async () => {
       saveBtn.disabled = true;
       await this.callbacks.onSavePlayerPrefs({
@@ -622,7 +671,8 @@ export class DesktopSettingsModal {
       this.close();
     });
 
-    footer.append(signOutBtn, saveBtn);
+    footerRight.append(cancelBtn, saveBtn);
+    footer.append(signOutBtn, footerRight);
     surface.append(header, body, footer);
     dialog.appendChild(surface);
 

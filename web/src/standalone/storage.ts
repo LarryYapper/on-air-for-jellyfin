@@ -22,7 +22,7 @@ export interface PersistedStandaloneState {
 export function defaultPlayerPreferences(): DesktopPlayerPreferences {
   return {
     mode: 'integrated',
-    externalPreset: 'mpv',
+    externalPreset: 'jmp',
     externalExecutablePath: '',
   };
 }
