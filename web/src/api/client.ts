@@ -310,9 +310,15 @@ export const onAirApi = {
     return requestJson<DayPlanResponse>(`OnAir/Plan/Day?${localContextParams().toString()}`);
   },
 
-  async getWeekPlan(): Promise<WeekPlanResponse> {
-    const res = await requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${localContextParams().toString()}`);
-    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+  async getWeekPlan(localDateOverride?: string): Promise<WeekPlanResponse> {
+    const params = localContextParams();
+    if (localDateOverride && localDateOverride.trim()) {
+      params.set('localDate', localDateOverride.trim());
+    }
+    const res = await requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${params.toString()}`);
+    if (!localDateOverride) {
+      cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    }
     return res;
   },
 

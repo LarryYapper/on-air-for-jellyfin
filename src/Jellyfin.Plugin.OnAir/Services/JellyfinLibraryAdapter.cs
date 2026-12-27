@@ -573,6 +573,10 @@ public sealed class JellyfinLibraryAdapter
         {
             trackedById.TryGetValue(series.Id, out var tracked);
             var userData = _userDataManager.GetUserData(user, series);
+            if (unwatchedOnly && userData?.Played == true)
+            {
+                continue;
+            }
             var title = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(series.OriginalTitle)
                 ? series.OriginalTitle!
                 : (series.Name ?? "Unknown Series");

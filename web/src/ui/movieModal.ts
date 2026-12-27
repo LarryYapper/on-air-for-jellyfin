@@ -474,7 +474,12 @@ export class MovieModalController {
   private renderShelfOnly(): void {
     const shelf = this.managedDialog?.element.querySelector<HTMLElement>('#onair-movie-shelf');
     if (shelf && this.data) {
+      const prevScroll = shelf.querySelector<HTMLElement>('.onair-movie-shelf-scroll')?.scrollTop ?? 0;
       this.populateShelf(shelf, this.data);
+      const nextScroll = shelf.querySelector<HTMLElement>('.onair-movie-shelf-scroll');
+      if (nextScroll && prevScroll > 0) {
+        nextScroll.scrollTop = prevScroll;
+      }
     }
   }
 

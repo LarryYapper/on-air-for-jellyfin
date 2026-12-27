@@ -5912,3 +5912,35 @@
     flex: 1 1 220px;
     max-width: 340px;
   }
+
+  .onair-week-nav-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--onair-hairline, rgba(244, 240, 230, 0.08));
+    background: var(--onair-surface-1, #151412);
+  }
+
+  .onair-week-nav-left {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .onair-week-nav-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--onair-ivory, #f4f0e6);
+  }
+
+  .onair-week-nav-range {
+    font-size: 11.5px;
+    color: var(--onair-text-muted, rgba(244, 240, 230, 0.58));
+  }
+
+  .onair-week-nav-loading {
+    font-size: 11px;
+    color: var(--onair-accent-hi, #ffbeb3);
+  }

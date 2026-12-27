@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '3-part base version (e.g. 2.5.0; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
+        description: '3-part base version (e.g. 2.5.1; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
         required: true
-        default: '2.5.0'
+        default: '2.5.1'
 
 permissions:
   contents: write

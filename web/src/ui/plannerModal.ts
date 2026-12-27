@@ -8,6 +8,7 @@ import {
   type SlotCoord,
 } from '../core/dragDrop';
 import { preloadWeekPlanArtwork } from '../core/imagePreloader';
+import { addDaysIso } from '../core/movieSchedule';
 import {
   applyOptimisticDeleteShow,
   applyOptimisticDismissUnassigned,
@@ -15,7 +16,7 @@ import {
   applyOptimisticUpsertShow,
   type OptimisticShowSeed,
 } from '../core/optimistic';
-import { formatDuration } from '../core/time';
+import { formatDuration, formatShortDate, getLocalDateString } from '../core/time';
 import type {
   IsoWeekday,
   LibraryShowSearchItem,
@@ -70,6 +71,9 @@ export class PlannerModalController {
   private browseHasMore = false;
   private browseSearchTimer: number | null = null;
   private browseAbort: AbortController | null = null;
+  // Week Grid navigation (0 = This week, 1 = Next week, etc.)
+  private weekOffset = 0;
+  private weekLoading = false;
   private mutationSeq = 0;
   private mutationChain: Promise<void> = Promise.resolve();
   private transientNotice: string | null = null;
@@ -411,6 +415,7 @@ export class PlannerModalController {
     }
 
     if (this.activeTab === 'week') {
+      mainPane.appendChild(this.renderWeekNavBar(plan));
       mainPane.appendChild(
         renderMatrixView(plan, {
           selectedSeriesId: this.selectedSeriesId,
@@ -724,9 +729,13 @@ export class PlannerModalController {
       ...plan.waitingShows.map((s) => s.seriesId),
     ]);
 
-    const visibleShows = this.browseQuery.trim()
-      ? this.browseShows
-      : this.browseShows.filter((s) => !this.browseExcludeTracked || !trackedIds.has(s.seriesId));
+    const visibleShows = this.browseShows.filter((s) => {
+      if (this.browseUnwatchedOnly && s.isPlayed) return false;
+      if (!this.browseQuery.trim() && this.browseExcludeTracked && trackedIds.has(s.seriesId)) {
+        return false;
+      }
+      return true;
+    });
 
     if (this.browseLoading && visibleShows.length === 0) {
       wrap.appendChild(el('div', 'onair-movie-empty', 'Loading TV show library…'));
@@ -746,6 +755,18 @@ export class PlannerModalController {
       return wrap;
     }
 
+    const formatAddedRel = (isoUtc?: string | null): string | null => {
+      if (!isoUtc) return null;
+      const dt = new Date(isoUtc);
+      if (Number.isNaN(dt.getTime())) return null;
+      const diffDays = Math.floor((Date.now() - dt.getTime()) / 86_400_000);
+      if (diffDays <= 0) return 'Added today';
+      if (diffDays === 1) return 'Added yesterday';
+      if (diffDays < 30) return `Added ${diffDays}d ago`;
+      return `Added ${formatShortDate(isoUtc.slice(0, 10))}`;
+    };
+
+    const showAddedDate = this.browseSortBy === 'dateAdded';
     const grid = el('div', 'onair-movie-grid onair-show-browse-grid');
     for (const show of visibleShows) {
       const isTracked = trackedIds.has(show.seriesId) || show.isTracked;
@@ -766,7 +787,12 @@ export class PlannerModalController {
       const metaParts: string[] = [];
       if (show.productionYear) metaParts.push(String(show.productionYear));
       if (show.defaultRuntimeMinutes > 0) metaParts.push(`${formatDuration(show.defaultRuntimeMinutes)}/ep`);
-      if (show.seriesStatus) metaParts.push(show.seriesStatus);
+      if (showAddedDate) {
+        const added = formatAddedRel(show.dateCreatedUtc);
+        if (added) metaParts.push(added);
+      } else if (show.seriesStatus) {
+        metaParts.push(show.seriesStatus);
+      }
       const metaEl = el('div', 'onair-movie-card-meta', metaParts.join(' · '));
 
       const actRow = el('div', 'onair-movie-card-actions');
@@ -849,6 +875,92 @@ export class PlannerModalController {
       seriesStatus: show.seriesStatus,
       isEnded: show.isEnded,
     });
+  }
+
+  private renderWeekNavBar(plan: WeekPlanResponse): HTMLElement {
+    const bar = el('div', 'onair-week-nav-bar');
+
+    const labelText = this.weekOffset === 0
+      ? 'This week'
+      : this.weekOffset === 1
+        ? 'Next week'
+        : this.weekOffset === -1
+          ? 'Last week'
+          : this.weekOffset > 1
+            ? `In ${this.weekOffset} weeks`
+            : `${Math.abs(this.weekOffset)} weeks ago`;
+
+    const rangeText =
+      plan.weekStartDate && plan.weekEndDate
+        ? `${formatShortDate(plan.weekStartDate)} – ${formatShortDate(plan.weekEndDate)}`
+        : '';
+
+    const left = el('div', 'onair-week-nav-left');
+    left.appendChild(el('span', 'onair-week-nav-title', labelText));
+    if (rangeText) {
+      left.appendChild(el('span', 'onair-week-nav-range', rangeText));
+    }
+    if (this.weekLoading) {
+      left.appendChild(el('span', 'onair-week-nav-loading', 'Loading…'));
+    }
+
+    const nav = el('div', 'onair-movie-cal-nav');
+    const prevBtn = el('button', 'onair-cal-nav-btn');
+    prevBtn.type = 'button';
+    prevBtn.disabled = this.weekLoading || this.weekOffset <= 0;
+    prevBtn.title = 'Previous week';
+    prevBtn.setAttribute('aria-label', 'Previous week');
+    prevBtn.appendChild(ICONS.chevronLeft(13));
+    prevBtn.addEventListener('click', () => {
+      if (this.weekOffset > 0) {
+        void this.switchWeekOffset(this.weekOffset - 1);
+      }
+    });
+
+    const todayBtn = el('button', 'onair-cal-nav-today', 'This week');
+    todayBtn.type = 'button';
+    todayBtn.disabled = this.weekLoading || this.weekOffset === 0;
+    todayBtn.addEventListener('click', () => {
+      void this.switchWeekOffset(0);
+    });
+
+    const nextBtn = el('button', 'onair-cal-nav-btn');
+    nextBtn.type = 'button';
+    nextBtn.disabled = this.weekLoading;
+    nextBtn.title = 'Next week';
+    nextBtn.setAttribute('aria-label', 'Next week');
+    nextBtn.appendChild(ICONS.chevronRight(13));
+    nextBtn.addEventListener('click', () => {
+      void this.switchWeekOffset(this.weekOffset + 1);
+    });
+
+    nav.append(prevBtn, todayBtn, nextBtn);
+    bar.append(left, nav);
+    return bar;
+  }
+
+  private async switchWeekOffset(nextOffset: number): Promise<void> {
+    if (this.weekLoading) return;
+    this.weekOffset = Math.max(0, nextOffset);
+    this.weekLoading = true;
+    this.render();
+    try {
+      const targetDate =
+        this.weekOffset === 0
+          ? undefined
+          : addDaysIso(getLocalDateString(new Date()), this.weekOffset * 7);
+      const fresh = await onAirApi.getWeekPlan(targetDate);
+      if (this.managedDialog) {
+        this.plan = fresh;
+      }
+    } catch {
+      this.showNotice('Could not load that week.');
+    } finally {
+      this.weekLoading = false;
+      if (this.managedDialog) {
+        this.render();
+      }
+    }
   }
 
   private makeTabButton(tab: ModalTab, label: string): HTMLButtonElement {
