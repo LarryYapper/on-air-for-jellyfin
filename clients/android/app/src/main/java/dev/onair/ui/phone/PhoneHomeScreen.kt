@@ -32,11 +32,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CalendarViewWeek
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -83,12 +86,14 @@ import dev.onair.data.PlaybackMode
 import dev.onair.data.ScheduledMovieItem
 import dev.onair.data.ServerProfileSlot
 import dev.onair.data.WaitingShowItem
+import dev.onair.data.WeekGridEntryItem
 import dev.onair.ui.AppNavTab
 import dev.onair.ui.AppUpdateBanner
 import dev.onair.ui.NewSeasonAlertBanner
 import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirUiState
 import dev.onair.ui.SettingsScreen
+import dev.onair.ui.WeekPlannerView
 import dev.onair.ui.theme.ConnectionPill
 import dev.onair.ui.theme.DayPartEmblem
 import dev.onair.ui.theme.MovieDateHelpers
@@ -111,6 +116,7 @@ private data class SelectedMovieSheetTarget(
     val productionYear: Int?,
     val runtimeMinutes: Int,
     val imageTag: String?,
+    val isPlayed: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -121,6 +127,7 @@ fun PhoneHomeScreen(
     onSelectTab: (AppNavTab) -> Unit,
     onRefresh: () -> Unit,
     onPlayItem: (itemId: String, startTicks: Long?, title: String) -> Unit,
+    onPlaySeriesNextEpisode: (seriesId: String, title: String) -> Unit,
     onToggleWatched: (DayPlanItem) -> Unit,
     onRestoreWaitingShow: (WaitingShowItem) -> Unit,
     onDismissReadyWaiting: () -> Unit,
@@ -128,7 +135,9 @@ fun PhoneHomeScreen(
     onScheduleMovie: (movieId: String, isoDate: String) -> Unit,
     onUnscheduleMovie: (movieId: String, isoDate: String) -> Unit,
     onToggleMovieWatchlist: (movieId: String, currentlyInWatchlist: Boolean) -> Unit,
+    onToggleMovieWatched: (movieId: String, played: Boolean) -> Unit,
     onUpdatePlayback: (PlaybackMode, String, String) -> Unit,
+    onOpenPlayerWizard: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (String, String) -> Unit,
     onSignOut: () -> Unit,
@@ -138,6 +147,7 @@ fun PhoneHomeScreen(
 ) {
     var detailItem by remember { mutableStateOf<DayPlanItem?>(null) }
     var movieSheetTarget by remember { mutableStateOf<SelectedMovieSheetTarget?>(null) }
+    var weekShowSheetTarget by remember { mutableStateOf<WeekGridEntryItem?>(null) }
 
     Scaffold(
         containerColor = OnAirColors.Obsidian,
@@ -186,14 +196,21 @@ fun PhoneHomeScreen(
                     selected = state.activeTab == AppNavTab.ON_AIR,
                     onClick = { onSelectTab(AppNavTab.ON_AIR) },
                     icon = { Icon(Icons.Default.Tv, contentDescription = null) },
-                    label = { Text("On Air") },
+                    label = { Text("On Air", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = itemColors,
+                )
+                NavigationBarItem(
+                    selected = state.activeTab == AppNavTab.WEEK,
+                    onClick = { onSelectTab(AppNavTab.WEEK) },
+                    icon = { Icon(Icons.Default.CalendarViewWeek, contentDescription = null) },
+                    label = { Text("Week", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AppNavTab.MOVIES,
                     onClick = { onSelectTab(AppNavTab.MOVIES) },
                     icon = { Icon(Icons.Default.Movie, contentDescription = null) },
-                    label = { Text("Movies") },
+                    label = { Text("Movies", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
@@ -212,7 +229,7 @@ fun PhoneHomeScreen(
                             }
                         }
                     },
-                    label = { Text("Waiting") },
+                    label = { Text("Waiting", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
@@ -231,7 +248,7 @@ fun PhoneHomeScreen(
                             }
                         }
                     },
-                    label = { Text("Settings") },
+                    label = { Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = itemColors,
                 )
             }
@@ -256,6 +273,24 @@ fun PhoneHomeScreen(
                     onDownloadUpdate = onDownloadUpdate,
                     onDismissUpdate = onDismissUpdate,
                 )
+                AppNavTab.WEEK -> WeekPlannerView(
+                    baseUrl = state.session.activeUrl,
+                    weekPlan = state.weekPlan,
+                    isLoading = state.isLoadingWeek,
+                    isTv = false,
+                    onSelectShow = { entry -> weekShowSheetTarget = entry },
+                    onSelectMovie = { mv ->
+                        movieSheetTarget = SelectedMovieSheetTarget(
+                            movieId = mv.movieId,
+                            title = mv.title,
+                            productionYear = mv.productionYear,
+                            runtimeMinutes = mv.runtimeMinutes,
+                            imageTag = mv.imageTag,
+                            isPlayed = mv.isPlayed,
+                        )
+                    },
+                    onRefresh = onRefresh,
+                )
                 AppNavTab.MOVIES -> PhoneMoviesTab(
                     state = state,
                     onLoadBrowseMovies = onLoadBrowseMovies,
@@ -271,6 +306,7 @@ fun PhoneHomeScreen(
                     isTv = false,
                     state = state,
                     onUpdatePlayback = onUpdatePlayback,
+                    onOpenPlayerWizard = onOpenPlayerWizard,
                     onSwitchServerProfile = onSwitchServerProfile,
                     onUpdateServerUrls = onUpdateServerUrls,
                     onSignOut = onSignOut,
@@ -302,6 +338,23 @@ fun PhoneHomeScreen(
         }
     }
 
+    val openWeekShow = weekShowSheetTarget
+    if (openWeekShow != null) {
+        ModalBottomSheet(
+            onDismissRequest = { weekShowSheetTarget = null },
+            containerColor = OnAirColors.Surface,
+        ) {
+            PhoneWeekShowSheet(
+                baseUrl = state.session.activeUrl,
+                entry = openWeekShow,
+                onWatchNext = {
+                    weekShowSheetTarget = null
+                    onPlaySeriesNextEpisode(openWeekShow.seriesId, openWeekShow.title)
+                },
+            )
+        }
+    }
+
     val movieTarget = movieSheetTarget
     if (movieTarget != null) {
         val scheduledDatesForMovie = state.scheduledMovies
@@ -310,6 +363,10 @@ fun PhoneHomeScreen(
             .distinct()
             .sorted()
         val inWatchlist = state.watchlistMovies.any { it.movieId == movieTarget.movieId }
+        val isPlayedNow = state.browseMovies.firstOrNull { it.movieId == movieTarget.movieId }?.isPlayed
+            ?: state.scheduledMovies.firstOrNull { it.movieId == movieTarget.movieId }?.isPlayed
+            ?: state.watchlistMovies.firstOrNull { it.movieId == movieTarget.movieId }?.isPlayed
+            ?: movieTarget.isPlayed
 
         ModalBottomSheet(
             onDismissRequest = { movieSheetTarget = null },
@@ -317,7 +374,7 @@ fun PhoneHomeScreen(
         ) {
             PhoneMovieScheduleSheet(
                 baseUrl = state.session.activeUrl,
-                movie = movieTarget,
+                movie = movieTarget.copy(isPlayed = isPlayedNow),
                 scheduledDates = scheduledDatesForMovie,
                 inWatchlist = inWatchlist,
                 onWatchNow = {
@@ -332,6 +389,11 @@ fun PhoneHomeScreen(
                 },
                 onToggleWatchlist = {
                     onToggleMovieWatchlist(movieTarget.movieId, inWatchlist)
+                },
+                onToggleWatched = {
+                    val nextPlayed = !isPlayedNow
+                    movieSheetTarget = movieTarget.copy(isPlayed = nextPlayed)
+                    onToggleMovieWatched(movieTarget.movieId, nextPlayed)
                 },
             )
         }
@@ -858,6 +920,7 @@ private fun PhoneMoviesTab(
                                             productionYear = mv.productionYear,
                                             runtimeMinutes = mv.runtimeMinutes,
                                             imageTag = mv.imageTag,
+                                            isPlayed = mv.isPlayed,
                                         )
                                     )
                                 },
@@ -905,6 +968,7 @@ private fun PhoneMoviesTab(
                                             productionYear = mv.productionYear,
                                             runtimeMinutes = mv.runtimeMinutes,
                                             imageTag = mv.imageTag,
+                                            isPlayed = mv.isPlayed,
                                         )
                                     )
                                 },
@@ -992,17 +1056,18 @@ private fun PhoneMoviesTab(
                     }
                 }
 
+                val displayedBrowse = state.visibleBrowseMovies
                 if (state.isLoadingBrowseMovies) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = OnAirColors.Terracotta)
                     }
-                } else if (state.browseMovies.isEmpty()) {
+                } else if (displayedBrowse.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No matching movies found.", color = OnAirColors.Muted, fontSize = 14.sp)
+                        Text("No matching unwatched movies found.", color = OnAirColors.Muted, fontSize = 14.sp)
                     }
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(state.browseMovies, key = { it.movieId }) { mv ->
+                        items(displayedBrowse, key = { it.movieId }) { mv ->
                             val badges = buildList {
                                 mv.scheduledDates.firstOrNull()?.let { add("Planned ${MovieDateHelpers.formatShortMovieDate(it)}") }
                                 if (mv.inWatchlist) add("Watchlist")
@@ -1024,6 +1089,7 @@ private fun PhoneMoviesTab(
                                             productionYear = mv.productionYear,
                                             runtimeMinutes = mv.runtimeMinutes,
                                             imageTag = mv.imageTag,
+                                            isPlayed = mv.isPlayed,
                                         )
                                     )
                                 },
@@ -1121,6 +1187,82 @@ private fun PhoneMovieRowCard(
 }
 
 @Composable
+private fun PhoneWeekShowSheet(
+    baseUrl: String,
+    entry: WeekGridEntryItem,
+    onWatchNext: () -> Unit,
+) {
+    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 280)
+    val weekdayName = when (entry.weekday) {
+        1 -> "Monday"
+        2 -> "Tuesday"
+        3 -> "Wednesday"
+        4 -> "Thursday"
+        5 -> "Friday"
+        6 -> "Saturday"
+        else -> "Sunday"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .width(72.dp)
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OnAirColors.Obsidian)
+            ) {
+                if (poster != null) {
+                    AsyncImage(model = poster, contentDescription = entry.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.title, color = OnAirColors.Cream, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                val meta = listOfNotNull(
+                    "$weekdayName · ${dayPartDisplayName(entry.dayPart)}",
+                    entry.episodeCode?.takeIf { it.isNotBlank() },
+                    formatDurationMinutes(entry.effectiveRuntimeMinutes).takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                Text(meta, color = OnAirColors.Amber, fontSize = 12.sp)
+                if (entry.mode.equals("airing", ignoreCase = true)) {
+                    val statusText = if (entry.isHiatus) {
+                        if (!entry.nextAirDate.isNullOrBlank()) "On hiatus · Returns ${entry.nextAirDate}" else "Currently on hiatus"
+                    } else {
+                        if (!entry.airDate.isNullOrBlank()) "Airing weekly · ${entry.airDate}" else "Airing weekly"
+                    }
+                    Text(
+                        text = statusText,
+                        color = if (entry.isHiatus) OnAirColors.Amber else OnAirColors.SageGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = onWatchNext,
+            colors = ButtonDefaults.buttonColors(containerColor = OnAirColors.Terracotta),
+            shape = RoundedCornerShape(9.dp),
+            modifier = Modifier.fillMaxWidth().height(46.dp),
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (!entry.episodeCode.isNullOrBlank()) "Watch ${entry.episodeCode}" else "Watch Next Episode",
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
 private fun PhoneMovieScheduleSheet(
     baseUrl: String,
     movie: SelectedMovieSheetTarget,
@@ -1130,6 +1272,7 @@ private fun PhoneMovieScheduleSheet(
     onScheduleDate: (String) -> Unit,
     onUnscheduleDate: (String) -> Unit,
     onToggleWatchlist: () -> Unit,
+    onToggleWatched: () -> Unit,
 ) {
     val poster = JellyfinApiClient.posterUrl(baseUrl, movie.movieId, movie.imageTag, 280)
     val today = remember { MovieDateHelpers.todayIso() }
@@ -1268,6 +1411,25 @@ private fun PhoneMovieScheduleSheet(
                 Spacer(Modifier.width(4.dp))
                 Text("Watch Now", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
+        }
+
+        // Mark Watched / Unwatched action
+        OutlinedButton(
+            onClick = onToggleWatched,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                imageVector = if (movie.isPlayed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (movie.isPlayed) OnAirColors.SageGreen else OnAirColors.Cream,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (movie.isPlayed) "Watched · Mark Unwatched" else "Mark Watched",
+                color = OnAirColors.Cream,
+                fontSize = 13.sp,
+            )
         }
 
         Spacer(Modifier.height(10.dp))

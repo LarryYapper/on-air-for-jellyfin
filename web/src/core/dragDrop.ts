@@ -79,8 +79,21 @@ function normalizeRequest(req: UpsertShowRequest): UpsertShowRequest {
 
 /**
  * Builds an UpsertShowRequest for adding a brand-new show from Library Search onto a grid cell.
+ * Airing shows default to "On air day" (empty weekdays) unless explicitly constrained via "Hold for days".
  */
 export function createShowAtSlot(target: SlotCoord, mode: ShowMode = 'library'): UpsertShowRequest {
+  if (mode === 'airing') {
+    return normalizeRequest({
+      mode: 'airing',
+      status: 'active',
+      weekdays: [],
+      weekdayTimeSlots: {},
+      preferredTimeOfDay: target.dayPart,
+      airOffsetDays: 0,
+      runtimeOverrideMinutes: null,
+    });
+  }
+
   return normalizeRequest({
     mode,
     status: 'active',
@@ -242,5 +255,6 @@ export function setAiringImmediate(show: TrackedShowView): UpsertShowRequest {
   req.mode = 'airing';
   req.weekdays = [];
   req.weekdayTimeSlots = {};
+  req.constrainAiringWeekdays = false;
   return normalizeRequest(req);
 }

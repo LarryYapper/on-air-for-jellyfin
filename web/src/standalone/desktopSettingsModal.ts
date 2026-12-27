@@ -1,5 +1,12 @@
 import { el, ICONS } from '../ui/dom';
 import { resolveBestServerUrl } from './connection';
+import {
+  formatActivePlayerSummary,
+  mergeCatalogWithDetected,
+  normalizePlayerPreset,
+  pickBestInstalledExternalPlayer,
+  type CatalogPlayerEntry,
+} from './playerCatalog';
 import type {
   DesktopPlayerMode,
   DesktopPlayerPreferences,
@@ -29,6 +36,7 @@ export interface DesktopSettingsCallbacks {
   onSwitchServerProfile: (profileId: string) => Promise<void>;
   onAddServerProfile: () => void;
   onRemoveServerProfile: (profileId: string) => Promise<void>;
+  onOpenPlayerWizard?: () => void;
   onSignOut: () => void;
 }
 
@@ -37,104 +45,10 @@ export interface DesktopSettingsOpenOptions {
   servers: SavedServerProfile[];
   activeServerId: string | null;
   currentPrefs: DesktopPlayerPreferences;
+  detectedPlayersOverride?: DetectedExternalPlayer[];
+  forceNativeMode?: boolean;
   cachedUpdateInfo?: UpdateCheckResult | null;
   focusSection?: 'playback' | 'servers' | 'updates';
-}
-
-interface CatalogPlayerEntry {
-  preset: ExternalPlayerPreset;
-  name: string;
-  executablePath: string;
-  supportsIpcSync: boolean;
-  installed: boolean;
-  downloadUrl: string;
-  description: string;
-  category: 'client' | 'player';
-}
-
-const RECOMMENDED_PLAYERS_CATALOG: ReadonlyArray<Omit<CatalogPlayerEntry, 'executablePath' | 'installed'>> = [
-  {
-    preset: 'mpv',
-    name: 'mpv',
-    supportsIpcSync: true,
-    downloadUrl: 'https://mpv.io/installation/',
-    description:
-      'Recommended external player — ultra-lightweight Direct Play with automatic Jellyfin watch-progress & resume sync via IPC.',
-    category: 'player',
-  },
-  {
-    preset: 'jmp',
-    name: 'Jellyfin Media Player',
-    supportsIpcSync: false,
-    downloadUrl: 'https://github.com/jellyfin/jellyfin-media-player/releases',
-    description:
-      'Official Jellyfin desktop client with built-in mpv playback, full codec/HDR support, and native Jellyfin sync.',
-    category: 'client',
-  },
-  {
-    preset: 'vlc',
-    name: 'VLC Media Player',
-    supportsIpcSync: false,
-    downloadUrl: 'https://www.videolan.org/vlc/',
-    description:
-      'Popular universal media player supporting virtually every video, audio, and subtitle format.',
-    category: 'player',
-  },
-  {
-    preset: 'potplayer',
-    name: 'PotPlayer',
-    supportsIpcSync: false,
-    downloadUrl: 'https://potplayer.daum.net/',
-    description:
-      'Hardware-accelerated Windows video player with rich subtitle, audio, and HDR playback controls.',
-    category: 'player',
-  },
-  {
-    preset: 'mpchc',
-    name: 'MPC-HC',
-    supportsIpcSync: false,
-    downloadUrl: 'https://github.com/clsid2/mpc-hc/releases',
-    description:
-      'Fast, lightweight classic Windows media player (actively maintained clsid2 fork).',
-    category: 'player',
-  },
-];
-
-function normalizePreset(raw: string): ExternalPlayerPreset {
-  const lower = raw.trim().toLowerCase();
-  if (lower === 'mpv') return 'mpv';
-  if (lower === 'jmp' || lower === 'jellyfin' || lower === 'jellyfin-media-player') return 'jmp';
-  if (lower === 'vlc') return 'vlc';
-  if (lower === 'potplayer') return 'potplayer';
-  if (lower === 'mpchc' || lower === 'mpc-hc') return 'mpchc';
-  return 'custom';
-}
-
-function mergeCatalogWithDetected(detected: DetectedExternalPlayer[]): CatalogPlayerEntry[] {
-  const byPreset = new Map<string, DetectedExternalPlayer>();
-  for (const item of detected) {
-    byPreset.set(normalizePreset(item.preset), item);
-  }
-
-  return RECOMMENDED_PLAYERS_CATALOG.map((base) => {
-    const hit = byPreset.get(base.preset);
-    const installed = hit
-      ? hit.installed !== undefined
-        ? Boolean(hit.installed)
-        : Boolean(hit.executablePath)
-      : false;
-
-    return {
-      preset: base.preset,
-      name: hit?.name || base.name,
-      executablePath: hit?.executablePath || '',
-      supportsIpcSync: hit?.supportsIpcSync ?? base.supportsIpcSync,
-      installed,
-      downloadUrl: hit?.downloadUrl || base.downloadUrl,
-      description: hit?.description || base.description,
-      category: hit?.category || base.category,
-    };
-  });
 }
 
 export class DesktopSettingsModal {
@@ -150,11 +64,14 @@ export class DesktopSettingsModal {
     this.close();
 
     const { session, servers, activeServerId, currentPrefs } = opts;
+    const isNative = Boolean(opts.forceNativeMode || window.__onAirDesktop?.isNativeDesktop);
 
     const [detectedRaw, appVersion] = await Promise.all([
-      window.__onAirDesktop?.detectExternalPlayers
-        ? window.__onAirDesktop.detectExternalPlayers().catch(() => [] as DetectedExternalPlayer[])
-        : Promise.resolve([] as DetectedExternalPlayer[]),
+      opts.detectedPlayersOverride
+        ? Promise.resolve(opts.detectedPlayersOverride)
+        : window.__onAirDesktop?.detectExternalPlayers
+          ? window.__onAirDesktop.detectExternalPlayers().catch(() => [] as DetectedExternalPlayer[])
+          : Promise.resolve([] as DetectedExternalPlayer[]),
       getCurrentAppVersion().catch(() => FALLBACK_APP_VERSION),
     ]);
 
@@ -183,40 +100,69 @@ export class DesktopSettingsModal {
 
     const body = el('div', 'onair-desk-settings-body');
 
-    // ── 1. Playback Engine + Recommended Clients & Players Explainer ──
+    // ── 1. Playback Engine + Unmistakable Active Status + Collapsible External Players ──
     const playerSection = el('section', 'onair-desk-section');
-    playerSection.appendChild(el('h2', '', 'Video Playback & Recommended Players'));
+    const playerSectionHeader = el('div', 'onair-desk-section-header');
+    playerSectionHeader.appendChild(el('h2', '', 'Video Playback'));
+
+    if (this.callbacks.onOpenPlayerWizard) {
+      const wizardBtn = el('button', 'onair-btn-quiet onair-btn-sm', 'Player Setup Wizard');
+      wizardBtn.type = 'button';
+      wizardBtn.addEventListener('click', () => {
+        this.close();
+        this.callbacks.onOpenPlayerWizard?.();
+      });
+      playerSectionHeader.appendChild(wizardBtn);
+    }
+    playerSection.appendChild(playerSectionHeader);
 
     let selectedMode: DesktopPlayerMode = currentPrefs.mode;
-    let selectedPreset: ExternalPlayerPreset = normalizePreset(currentPrefs.externalPreset);
+    let selectedPreset: ExternalPlayerPreset = normalizePlayerPreset(currentPrefs.externalPreset);
     let selectedPath = currentPrefs.externalExecutablePath;
+    let builtinDisclosureOpen = false;
+
+    // Prominent "Currently Active" status pill right at the top of Video Playback
+    const activePill = el('div', 'onair-active-player-pill');
+    const activeDot = el('span', 'onair-active-player-dot');
+    activeDot.setAttribute('aria-hidden', 'true');
+    const activePillText = el('span', 'onair-active-player-text', '');
+    activePill.append(activeDot, activePillText);
+    playerSection.appendChild(activePill);
 
     const modeGrid = el('div', 'onair-desk-mode-grid');
 
     const integratedCard = el('button', 'onair-desk-mode-card');
     integratedCard.type = 'button';
+    const intHead = el('div', 'onair-desk-mode-head');
+    intHead.appendChild(el('strong', '', 'Built-in Seamless Player'));
+    const intActiveBadge = el('span', 'onair-catalog-tag is-active-emerald', 'Active ✓');
+    intHead.appendChild(intActiveBadge);
     integratedCard.append(
-      el('strong', '', 'Built-in Seamless Player'),
+      intHead,
       el(
         'span',
         '',
-        'Plays inside On Air with cinema icon controls, audio & subtitle pickers, live subtitle styling, and automatic Jellyfin resume sync.',
+        'Plays inside On Air with cinema controls, live subtitle border & styling, and instant Jellyfin resume sync.',
       ),
     );
 
     const externalCard = el('button', 'onair-desk-mode-card');
     externalCard.type = 'button';
+    const extHead = el('div', 'onair-desk-mode-head');
+    extHead.appendChild(el('strong', '', 'External Windows Client / Player'));
+    const extActiveBadge = el('span', 'onair-catalog-tag is-active-emerald', 'Active ✓');
+    extHead.appendChild(extActiveBadge);
     externalCard.append(
-      el('strong', '', 'External Windows Client / Player'),
+      extHead,
       el(
         'span',
         '',
-        window.__onAirDesktop?.isNativeDesktop
-          ? 'Hands off raw Direct Play to mpv (with live IPC resume sync), Jellyfin Media Player, VLC, PotPlayer, or MPC-HC.'
+        isNative
+          ? 'Hands off direct-play MKV/HDR to mpv (auto resume sync), PotPlayer, VLC, MPC-HC, or Jellyfin Media Player.'
           : 'Available when running the native Windows Desktop app (OnAir.exe).',
       ),
     );
-    if (!window.__onAirDesktop?.isNativeDesktop) {
+    if (!isNative) {
       externalCard.disabled = true;
     }
 
@@ -228,19 +174,39 @@ export class DesktopSettingsModal {
     pathInput.value = selectedPath;
     pathInput.addEventListener('input', () => {
       selectedPath = pathInput.value.trim();
+      syncModeUi();
     });
 
-    // Playback Clients & Players Catalog Explainer
+    // Collapsed secondary disclosure button shown ONLY when Built-in Seamless Player is active
+    const extDisclosureBtn = el('button', 'onair-ext-disclosure-btn');
+    extDisclosureBtn.type = 'button';
+    extDisclosureBtn.setAttribute('aria-expanded', 'false');
+    const extDisclosureLabel = el(
+      'span',
+      '',
+      `External Players (${installedPlayers.length} installed) — click to switch`,
+    );
+    const extDisclosureChevron = el('span', 'onair-ext-disclosure-chevron', '▸');
+    extDisclosureChevron.setAttribute('aria-hidden', 'true');
+    extDisclosureBtn.append(extDisclosureLabel, extDisclosureChevron);
+
+    // External Players catalog container
+    const externalArea = el('div', 'onair-external-players-area');
     const catalogWrap = el('div', 'onair-player-catalog');
     const catalogIntro = el(
       'p',
       'onair-field-hint',
-      'Installed Windows players are auto-detected below for 1-click selection. For native Direct Play with automatic Jellyfin watch-progress sync, we recommend mpv or Jellyfin Media Player.',
+      'Installed Windows players are auto-detected below. For direct-play MKV/HDR with automatic Jellyfin watch-progress sync, we recommend mpv.',
     );
     catalogWrap.appendChild(catalogIntro);
 
     const catalogList = el('div', 'onair-player-catalog-list');
-    const catalogCards: Array<{ entry: CatalogPlayerEntry; card: HTMLElement; selectBtn?: HTMLButtonElement }> = [];
+    const catalogCards: Array<{
+      entry: CatalogPlayerEntry;
+      card: HTMLElement;
+      activeBadge: HTMLElement;
+      selectBtn?: HTMLButtonElement;
+    }> = [];
 
     const syncCatalogSelection = () => {
       for (const item of catalogCards) {
@@ -248,22 +214,51 @@ export class DesktopSettingsModal {
           selectedMode === 'external' &&
           Boolean(item.entry.executablePath) &&
           selectedPath.toLowerCase() === item.entry.executablePath.toLowerCase();
+
         item.card.classList.toggle('is-selected', isChosen);
+        item.card.classList.toggle('is-dimmed', selectedMode === 'external' && !isChosen);
+        item.activeBadge.classList.toggle('is-hidden', !isChosen);
+
         if (item.selectBtn) {
-          item.selectBtn.textContent = isChosen ? 'Selected' : 'Select';
+          item.selectBtn.textContent = isChosen ? 'Active ✓' : 'Select';
           item.selectBtn.classList.toggle('is-selected', isChosen);
         }
       }
     };
 
     const syncModeUi = () => {
-      integratedCard.classList.toggle('is-selected', selectedMode === 'integrated');
-      integratedCard.setAttribute('aria-pressed', String(selectedMode === 'integrated'));
-      externalCard.classList.toggle('is-selected', selectedMode === 'external');
-      externalCard.setAttribute('aria-pressed', String(selectedMode === 'external'));
-      externalPanel.classList.toggle('is-hidden', selectedMode !== 'external');
+      const isExternal = selectedMode === 'external';
+
+      activePillText.textContent = `Currently Active: ${formatActivePlayerSummary({
+        mode: selectedMode,
+        externalPreset: selectedPreset,
+        externalExecutablePath: selectedPath,
+      })}`;
+      activePill.classList.toggle('is-external', isExternal);
+
+      integratedCard.classList.toggle('is-selected', !isExternal);
+      integratedCard.setAttribute('aria-pressed', String(!isExternal));
+      intActiveBadge.classList.toggle('is-hidden', isExternal);
+
+      externalCard.classList.toggle('is-selected', isExternal);
+      externalCard.setAttribute('aria-pressed', String(isExternal));
+      extActiveBadge.classList.toggle('is-hidden', !isExternal);
+
+      // When Built-in is selected, collapse external players behind a clear secondary disclosure!
+      extDisclosureBtn.classList.toggle('is-hidden', isExternal);
+      extDisclosureBtn.setAttribute('aria-expanded', String(builtinDisclosureOpen));
+      extDisclosureChevron.textContent = builtinDisclosureOpen ? '▾' : '▸';
+
+      const showExternalArea = isExternal || builtinDisclosureOpen;
+      externalArea.classList.toggle('is-hidden', !showExternalArea);
+      externalPanel.classList.toggle('is-hidden', !isExternal);
       syncCatalogSelection();
     };
+
+    extDisclosureBtn.addEventListener('click', () => {
+      builtinDisclosureOpen = !builtinDisclosureOpen;
+      syncModeUi();
+    });
 
     for (const entry of playerCatalog) {
       const rowCard = el('div', 'onair-catalog-card');
@@ -271,6 +266,8 @@ export class DesktopSettingsModal {
 
       const titleRow = el('div', 'onair-catalog-title-row');
       titleRow.appendChild(el('strong', '', entry.name));
+      const activeBadge = el('span', 'onair-catalog-tag is-active-emerald is-hidden', 'Active ✓');
+      titleRow.appendChild(activeBadge);
       titleRow.appendChild(
         el(
           'span',
@@ -294,7 +291,7 @@ export class DesktopSettingsModal {
       if (entry.installed && entry.executablePath) {
         selectBtn = el('button', 'onair-btn-quiet onair-catalog-action-btn', 'Select');
         selectBtn.type = 'button';
-        selectBtn.disabled = !window.__onAirDesktop?.isNativeDesktop;
+        selectBtn.disabled = !isNative;
         selectBtn.addEventListener('click', () => {
           selectedMode = 'external';
           selectedPreset = entry.preset;
@@ -315,7 +312,7 @@ export class DesktopSettingsModal {
 
       rowCard.append(infoCol, actionCol);
       catalogList.appendChild(rowCard);
-      catalogCards.push({ entry, card: rowCard, selectBtn });
+      catalogCards.push({ entry, card: rowCard, activeBadge, selectBtn });
     }
     catalogWrap.appendChild(catalogList);
 
@@ -344,30 +341,35 @@ export class DesktopSettingsModal {
                 : lower.includes('mpc')
                   ? 'mpchc'
                   : 'custom';
-        syncCatalogSelection();
+        syncModeUi();
       }
     });
     pathRow.append(pathInput, browseBtn);
     pathField.append(pathLabel, pathRow);
     externalPanel.appendChild(pathField);
+    externalArea.append(catalogWrap, externalPanel);
 
     integratedCard.addEventListener('click', () => {
       selectedMode = 'integrated';
+      builtinDisclosureOpen = false;
       syncModeUi();
     });
     externalCard.addEventListener('click', () => {
       selectedMode = 'external';
-      if (!selectedPath && installedPlayers.length > 0) {
-        selectedPreset = installedPlayers[0].preset;
-        selectedPath = installedPlayers[0].executablePath;
-        pathInput.value = selectedPath;
+      if (!selectedPath) {
+        const best = pickBestInstalledExternalPlayer(playerCatalog);
+        if (best) {
+          selectedPreset = best.preset;
+          selectedPath = best.executablePath;
+          pathInput.value = selectedPath;
+        }
       }
       syncModeUi();
     });
     syncModeUi();
 
     modeGrid.append(integratedCard, externalCard);
-    playerSection.append(modeGrid, catalogWrap, externalPanel);
+    playerSection.append(modeGrid, extDisclosureBtn, externalArea);
 
     // ── 2. Servers (Home + Remote Profiles + Structured URL Pickers) ──
     const serversSection = el('section', 'onair-desk-section');

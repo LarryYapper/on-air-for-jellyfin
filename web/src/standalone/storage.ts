@@ -15,6 +15,7 @@ export interface PersistedStandaloneState {
   servers: SavedServerProfile[];
   playerPrefs: DesktopPlayerPreferences;
   subtitleStyle: SubtitleStylePreferences;
+  playerSetupCompleted: boolean;
   deviceId: string;
 }
 
@@ -33,6 +34,19 @@ export function defaultSubtitleStyle(): SubtitleStylePreferences {
     background: 'outline',
     font: 'sans',
     bottomOffset: 'medium',
+    borderStyle: 'medium',
+    borderColor: 'black',
+  };
+}
+
+export function markPlayerSetupCompleted(
+  state: PersistedStandaloneState,
+  playerPrefs?: DesktopPlayerPreferences,
+): PersistedStandaloneState {
+  return {
+    ...state,
+    playerPrefs: playerPrefs ? { ...playerPrefs } : state.playerPrefs,
+    playerSetupCompleted: true,
   };
 }
 
@@ -145,6 +159,7 @@ export function normalizePersistedState(
       ...defaultSubtitleStyle(),
       ...(parsed?.subtitleStyle ?? {}),
     },
+    playerSetupCompleted: Boolean(parsed?.playerSetupCompleted),
     deviceId,
   };
 }

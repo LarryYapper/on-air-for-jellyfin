@@ -127,13 +127,17 @@ class OnAirClientApp {
     };
 
     const observer = new MutationObserver((mutations) => {
+      // Never run Jellyfin DOM scans or style checks while any On Air modal is open (keeps drag-and-drop & clicks 60fps).
+      if (this.hasOpenModal()) return;
       const hasExternalMutation = mutations.some((m) => !isOwnNode(m.target));
       if (!hasExternalMutation) return;
       if (this.observerTimer !== null) return;
       this.observerTimer = window.setTimeout(() => {
         this.observerTimer = null;
-        this.syncUi();
-      }, 150);
+        if (!this.hasOpenModal()) {
+          this.syncUi();
+        }
+      }, 250);
     });
 
     observer.observe(document.body, { childList: true, subtree: true });
@@ -141,11 +145,13 @@ class OnAirClientApp {
     window.addEventListener('hashchange', () => this.syncUi());
     window.addEventListener('popstate', () => this.syncUi());
     document.addEventListener('viewshow', () => {
-      void this.refreshDayPlan(true);
+      if (!this.hasOpenModal()) {
+        void this.refreshDayPlan(true);
+      }
     });
     window.addEventListener('focus', () => {
       // Gently refresh when returning to tab in case episode watched state changed.
-      if (Date.now() - this.lastFetchAt > 15_000) {
+      if (!this.hasOpenModal() && Date.now() - this.lastFetchAt > 15_000) {
         void this.refreshDayPlan(false);
       }
     });
@@ -153,6 +159,7 @@ class OnAirClientApp {
     // Startup bootstrap interval: covers slow ApiClient hydration on Jellyfin 12 modern React boot.
     let attempts = 0;
     this.bootstrapTimer = window.setInterval(() => {
+      if (this.hasOpenModal()) return;
       attempts++;
       this.syncUi();
       const hasHomeSection = Boolean(document.getElementById('onair-home-section'));
@@ -166,6 +173,10 @@ class OnAirClientApp {
     }, 400);
 
     this.syncUi();
+  }
+
+  private hasOpenModal(): boolean {
+    return Boolean(document.querySelector('dialog.onair-modal[open]'));
   }
 
   private async handleDismissSetup(): Promise<void> {
@@ -358,33 +369,38 @@ class OnAirClientApp {
         this.homeSection.mountInto(homeContainer);
       }
 
-      // Warm Week Plan + Movies Plan caches and preload artwork shortly after startup
-      // so switching to Tomorrow, TV Planner, or Movies is instantaneous.
+      // Gently defer Week Plan + Movies Plan prefetch and artwork warming into idle slots
+      // so startup Home rendering and active modal interactions are never starved.
       if (!data.needsSetup && !this.backgroundPrefetchStarted) {
         this.backgroundPrefetchStarted = true;
-        const scheduleIdle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 650));
-        scheduleIdle(() => {
-          if (!isJellyfinAuthenticated()) return;
-          const cachedWeek = onAirApi.peekWeekPlan();
-          if (cachedWeek) {
-            preloadWeekPlanArtwork(cachedWeek);
-          } else {
-            void onAirApi
-              .getWeekPlan()
-              .then((week) => preloadWeekPlanArtwork(week))
-              .catch(() => {});
-          }
+        window.setTimeout(() => {
+          const scheduleIdle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 400));
+          scheduleIdle(() => {
+            if (!isJellyfinAuthenticated() || this.hasOpenModal()) return;
+            const cachedWeek = onAirApi.peekWeekPlan();
+            if (cachedWeek) {
+              preloadWeekPlanArtwork(cachedWeek);
+            } else {
+              void onAirApi
+                .getWeekPlan()
+                .then((week) => preloadWeekPlanArtwork(week))
+                .catch(() => {});
+            }
 
-          const cachedMovies = onAirApi.peekMoviesPlan();
-          if (cachedMovies) {
-            preloadMoviesPlanArtwork(cachedMovies);
-          } else {
-            void onAirApi
-              .getMoviesPlan()
-              .then((movies) => preloadMoviesPlanArtwork(movies))
-              .catch(() => {});
-          }
-        });
+            window.setTimeout(() => {
+              if (!isJellyfinAuthenticated() || this.hasOpenModal()) return;
+              const cachedMovies = onAirApi.peekMoviesPlan();
+              if (cachedMovies) {
+                preloadMoviesPlanArtwork(cachedMovies);
+              } else {
+                void onAirApi
+                  .getMoviesPlan()
+                  .then((movies) => preloadMoviesPlanArtwork(movies))
+                  .catch(() => {});
+              }
+            }, 900);
+          });
+        }, 1800);
       }
     } catch (err) {
       console.warn('[On Air] Failed to load Watch Plan:', err);

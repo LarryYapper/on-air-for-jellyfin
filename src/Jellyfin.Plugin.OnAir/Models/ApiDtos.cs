@@ -349,6 +349,12 @@ public sealed class UpsertShowRequestDto
     public int AirOffsetDays { get; set; }
 
     public int? RuntimeOverrideMinutes { get; set; }
+
+    /// <summary>
+    /// Optional explicit flag for Airing mode: true preserves/sets constrained weekdays ("Hold for days"),
+    /// false/null on newly added or Library->Airing switched shows defaults to Immediate ("On air day").
+    /// </summary>
+    public bool? ConstrainAiringWeekdays { get; set; }
 }
 
 public sealed class UpdateShowStatusRequestDto
@@ -502,6 +508,11 @@ public sealed class ScheduleMovieRequestDto
     public string Date { get; set; } = string.Empty;
 
     public bool? PauseEveningTvOverride { get; set; }
+}
+
+public sealed class SetMoviePlayedRequestDto
+{
+    public bool Played { get; set; }
 }
 
 public sealed class PluginStatusResponseDto

@@ -14,9 +14,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +46,7 @@ import dev.onair.data.PlaybackMode
 import dev.onair.data.ServerConnectionResolver
 import dev.onair.data.ServerProfile
 import dev.onair.data.ServerProfileSlot
+import dev.onair.playback.DetectedClientOption
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.playback.PlayerCategory
 import dev.onair.ui.theme.OnAirColors
@@ -48,6 +56,7 @@ fun SettingsScreen(
     isTv: Boolean,
     state: OnAirUiState,
     onUpdatePlayback: (mode: PlaybackMode, preferredClientId: String, externalPackage: String) -> Unit,
+    onOpenPlayerWizard: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (localUrl: String, remoteUrl: String) -> Unit,
     onSignOut: () -> Unit,
@@ -62,32 +71,38 @@ fun SettingsScreen(
         mutableStateOf(ServerConnectionResolver.parseStructuredUrl(state.session.tailscaleUrl))
     }
 
-    val jellyfinClients = remember(state.detectedClients, isTv) {
-        state.detectedClients
-            .filter { it.descriptor.category == PlayerCategory.JELLYFIN_CLIENT }
-            .sortedWith(
-                compareByDescending<dev.onair.playback.DetectedClientOption> { it.isInstalled }
-                    .thenByDescending { if (isTv) it.descriptor.tvRecommended else it.descriptor.phoneRecommended }
-            )
+    // Platform-filtered catalog: NEVER show TV-only apps (Wholphin, etc.) on Android Phone
+    val deviceCatalog = remember(state.detectedClients, isTv) {
+        state.detectedClients.filter { if (isTv) it.descriptor.supportedOnTv else it.descriptor.supportedOnPhone }
+    }
+    val tvClients = remember(deviceCatalog) {
+        deviceCatalog.filter { it.descriptor.category == PlayerCategory.JELLYFIN_CLIENT }
+    }
+    val externalPlayers = remember(deviceCatalog) {
+        deviceCatalog.filter { it.descriptor.category == PlayerCategory.EXTERNAL_VIDEO }
+    }
+    val installedExternalCount = remember(deviceCatalog) {
+        deviceCatalog.count { it.isInstalled }
     }
 
-    val externalPlayers = remember(state.detectedClients, isTv) {
-        state.detectedClients
-            .filter { it.descriptor.category == PlayerCategory.EXTERNAL_VIDEO }
-            .sortedWith(
-                compareByDescending<dev.onair.playback.DetectedClientOption> { it.isInstalled }
-                    .thenByDescending { if (isTv) it.descriptor.tvRecommended else it.descriptor.phoneRecommended }
-            )
+    val isBuiltInSelected = state.session.playbackMode == PlaybackMode.INTEGRATED
+    // Collapse external player list when Built-in Seamless Player is active so active choice is crystal-clear!
+    var showExternalList by remember(isBuiltInSelected) { mutableStateOf(!isBuiltInSelected) }
+
+    val activePlayerSummary = remember(state.session, deviceCatalog) {
+        resolveActivePlayerSummary(state.session, deviceCatalog)
     }
+
+    val hasSecondServer = state.session.remoteProfile.isAuthenticated || activeSlot == ServerProfileSlot.REMOTE
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (isTv) 48.dp else 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // --- 1. Updates Banner / Version ---
+        // --- 1. Updates Banner ---
         if (state.availableUpdate != null) {
             AppUpdateBanner(
                 update = state.availableUpdate,
@@ -97,144 +112,221 @@ fun SettingsScreen(
             )
         }
 
-        // --- 2. Playback Engine & Multi-Client Explainer ---
-        SectionHeader("Clients & Players")
+        // --- 2. Playback Section with Bold "Active Player" Banner ---
+        SectionHeader("Playback")
 
-        // Explainer Card
+        // Bold Active Player Banner
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
-                .border(1.dp, OnAirColors.Border, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .background(OnAirColors.Terracotta.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .border(1.5.dp, OnAirColors.Terracotta.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "How Playback Handoff Works",
-                color = OnAirColors.Cream,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "• Built-in ExoPlayer: Instant playback inside On Air with live subtitle styling, audio/subtitle switching, and automatic Jellyfin progress sync.\n" +
-                    "• Jellyfin Clients (Wholphin, Moonfin, Official Jellyfin, Findroid, Streamyfin): On Air hands off directly via native deep links so your favorite client handles HDR/Dolby Vision, frame-rate matching, and sync.\n" +
-                    "• External Video Players (mpv, VLC, Nova, Just, MX): On Air sends the direct Jellyfin stream and syncs resume position when you return.",
-                color = OnAirColors.Muted,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayCircleFilled,
+                    contentDescription = null,
+                    tint = OnAirColors.Terracotta,
+                    modifier = Modifier.size(30.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Active Player: ${activePlayerSummary.name}",
+                            color = OnAirColors.Cream,
+                            fontSize = if (isTv) 17.sp else 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = activePlayerSummary.detail,
+                        color = OnAirColors.Cream.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                Text(
+                    text = activePlayerSummary.badge,
+                    color = activePlayerSummary.badgeColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(activePlayerSummary.badgeColor.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                        .border(1.dp, activePlayerSummary.badgeColor.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
+            if (isTv) {
+                TvFocusButton(
+                    label = "Run Player Setup Wizard",
+                    icon = Icons.Default.AutoFixHigh,
+                    onClick = onOpenPlayerWizard,
+                )
+            } else {
+                OnAirFocusableButton(
+                    label = "Run Player Setup Wizard",
+                    isTv = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenPlayerWizard,
+                )
+            }
         }
 
-        // Built-in Seamless ExoPlayer
+        // Built-in Seamless Player Card
         TvFocusableOptionCard(
             title = "Built-in Seamless Player (ExoPlayer)",
-            subtitle = "Plays directly inside On Air with fast startup buffers, custom subtitle size/color/background, and live Jellyfin resume sync.",
-            badgeText = "Built-in",
-            badgeColor = OnAirColors.SageGreen,
-            selected = state.session.playbackMode == PlaybackMode.INTEGRATED,
+            subtitle = "Plays directly inside On Air with customizable subtitle size, color, border & background, plus live Jellyfin resume sync.",
+            badgeText = if (isBuiltInSelected) "Active" else "Built-in",
+            badgeColor = if (isBuiltInSelected) OnAirColors.SageGreen else OnAirColors.Muted,
+            selected = isBuiltInSelected,
             isTv = isTv,
-            onClick = { onUpdatePlayback(PlaybackMode.INTEGRATED, "", "") },
+            onClick = {
+                onUpdatePlayback(PlaybackMode.INTEGRATED, "", "")
+                showExternalList = false
+            },
         )
 
-        // Jellyfin Clients (Wholphin, Moonfin, Official Jellyfin TV/Mobile, Findroid, Streamyfin)
-        SectionHeader(if (isTv) "Jellyfin TV & Mobile Clients (Wholphin Default on TV)" else "Jellyfin Clients")
-
-        jellyfinClients.forEach { opt ->
-            val desc = opt.descriptor
-            val isSelected = when {
-                desc.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN ->
-                    state.session.playbackMode == PlaybackMode.WHOLPHIN ||
-                        (state.session.playbackMode == PlaybackMode.JELLYFIN_CLIENT && state.session.preferredClientId == desc.id)
-                else ->
-                    state.session.playbackMode == PlaybackMode.JELLYFIN_CLIENT && state.session.preferredClientId == desc.id
-            }
-
-            val badgeText = if (opt.isInstalled) "Installed" else "Not installed"
-            val badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Amber
-            val subText = if (opt.isInstalled) {
-                desc.description
-            } else {
-                "${desc.description}\n${desc.installHint}"
-            }
-
-            TvFocusableOptionCard(
-                title = desc.displayName,
-                subtitle = subText,
-                badgeText = badgeText,
-                badgeColor = badgeColor,
-                selected = isSelected,
+        // Visually separated External Player Section: collapsed toggle when Built-in is selected!
+        if (isBuiltInSelected && !showExternalList) {
+            ExternalPlayersToggleRow(
+                installedCount = installedExternalCount,
+                expanded = false,
                 isTv = isTv,
-                onClick = {
-                    val targetMode = if (desc.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN) {
-                        PlaybackMode.WHOLPHIN
-                    } else {
-                        PlaybackMode.JELLYFIN_CLIENT
+                onClick = { showExternalList = true },
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OnAirColors.Obsidian.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .border(1.dp, OnAirColors.Border, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (isTv) "External Players (Recommended for TV)" else "External Direct-Stream Players",
+                            color = OnAirColors.Cream,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "$installedExternalCount installed on this device · Direct-play MKV, HDR & subtitles with resume sync",
+                            color = OnAirColors.Muted,
+                            fontSize = 11.sp,
+                        )
                     }
-                    onUpdatePlayback(targetMode, desc.id, opt.installedPackage.orEmpty())
-                },
-            )
-        }
+                    if (isBuiltInSelected) {
+                        ExternalPlayersToggleChip(
+                            label = "Hide",
+                            isTv = isTv,
+                            onClick = { showExternalList = false },
+                        )
+                    }
+                }
 
-        // External Direct-Stream Video Players
-        SectionHeader("External Direct-Stream Video Players")
+                // Android TV Native Client (Wholphin — TV ONLY, never shown on Phone!)
+                if (isTv && tvClients.isNotEmpty()) {
+                    tvClients.forEach { opt ->
+                        val desc = opt.descriptor
+                        val isSelected = state.session.playbackMode == PlaybackMode.WHOLPHIN ||
+                            (state.session.playbackMode == PlaybackMode.JELLYFIN_CLIENT && state.session.preferredClientId == desc.id)
+                        val subText = if (opt.isInstalled) desc.description else "${desc.description}\n${desc.installHint}"
+                        TvFocusableOptionCard(
+                            title = desc.displayName,
+                            subtitle = subText,
+                            badgeText = if (opt.isInstalled) "Installed · TV Default" else "Not installed",
+                            badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Amber,
+                            selected = isSelected,
+                            isTv = true,
+                            onClick = {
+                                onUpdatePlayback(PlaybackMode.WHOLPHIN, desc.id, opt.installedPackage.orEmpty())
+                            },
+                        )
+                    }
+                }
 
-        TvFocusableOptionCard(
-            title = "External Player — Android System Chooser",
-            subtitle = "Always ask which installed video player app to open for direct stream playback.",
-            badgeText = "Any app",
-            badgeColor = OnAirColors.Muted,
-            selected = state.session.playbackMode == PlaybackMode.EXTERNAL && state.session.externalPlayerPackage.isBlank(),
-            isTv = isTv,
-            onClick = { onUpdatePlayback(PlaybackMode.EXTERNAL, "", "") },
-        )
+                // Direct-Stream External Video Players (mpv, VLC, Nova, Just Player, MX on Phone)
+                externalPlayers.forEach { opt ->
+                    val desc = opt.descriptor
+                    val pkg = opt.installedPackage ?: desc.packages.first()
+                    val isSelected = state.session.playbackMode == PlaybackMode.EXTERNAL &&
+                        state.session.externalPlayerPackage == pkg
+                    val subText = if (opt.isInstalled) desc.description else "${desc.description}\n${desc.installHint}"
 
-        externalPlayers.forEach { opt ->
-            val desc = opt.descriptor
-            val pkg = opt.installedPackage ?: desc.packages.first()
-            val isSelected = state.session.playbackMode == PlaybackMode.EXTERNAL &&
-                state.session.externalPlayerPackage == pkg
-            val subText = if (opt.isInstalled) {
-                desc.description
-            } else {
-                "${desc.description}\n${desc.installHint}"
+                    TvFocusableOptionCard(
+                        title = desc.displayName,
+                        subtitle = subText,
+                        badgeText = if (opt.isInstalled) "Installed" else "Not installed",
+                        badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Muted,
+                        selected = isSelected,
+                        isTv = isTv,
+                        onClick = { onUpdatePlayback(PlaybackMode.EXTERNAL, desc.id, pkg) },
+                    )
+                }
+
+                // System Chooser fallback
+                TvFocusableOptionCard(
+                    title = "Android System Chooser",
+                    subtitle = "Ask Android which installed video player to open for each direct stream.",
+                    badgeText = "Any app",
+                    badgeColor = OnAirColors.Muted,
+                    selected = state.session.playbackMode == PlaybackMode.EXTERNAL && state.session.externalPlayerPackage.isBlank(),
+                    isTv = isTv,
+                    onClick = { onUpdatePlayback(PlaybackMode.EXTERNAL, "", "") },
+                )
+
+                Text(
+                    text = ExternalPlayerLauncher.UNSUPPORTED_CLIENTS_EXPLAINER,
+                    color = OnAirColors.Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
             }
-
-            TvFocusableOptionCard(
-                title = desc.displayName,
-                subtitle = subText,
-                badgeText = if (opt.isInstalled) "Installed" else "Not installed",
-                badgeColor = if (opt.isInstalled) OnAirColors.SageGreen else OnAirColors.Muted,
-                selected = isSelected,
-                isTv = isTv,
-                onClick = { onUpdatePlayback(PlaybackMode.EXTERNAL, desc.id, pkg) },
-            )
         }
 
-        // --- 3. Dual Servers (Home & Remote Profiles) ---
+        // --- 3. Jellyfin Server Connection (Single Clean Card: Home URL + Remote URL) ---
         Spacer(Modifier.height(4.dp))
-        SectionHeader("Servers (Home LAN & Remote)")
+        SectionHeader("Server Connection")
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ServerProfileCard(
-                profile = state.session.homeProfile,
-                isActive = activeSlot == ServerProfileSlot.HOME,
-                isTv = isTv,
-                modifier = Modifier.weight(1f),
-                onSelect = { onSwitchServerProfile(ServerProfileSlot.HOME) },
-            )
-            ServerProfileCard(
-                profile = state.session.remoteProfile,
-                isActive = activeSlot == ServerProfileSlot.REMOTE,
-                isTv = isTv,
-                modifier = Modifier.weight(1f),
-                onSelect = { onSwitchServerProfile(ServerProfileSlot.REMOTE) },
-            )
+        // Only show server switcher cards if the user actually configured a second Jellyfin server
+        if (hasSecondServer) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ServerProfileCard(
+                    profile = state.session.homeProfile,
+                    isActive = activeSlot == ServerProfileSlot.HOME,
+                    isTv = isTv,
+                    modifier = Modifier.weight(1f),
+                    onSelect = { onSwitchServerProfile(ServerProfileSlot.HOME) },
+                )
+                ServerProfileCard(
+                    profile = state.session.remoteProfile,
+                    isActive = activeSlot == ServerProfileSlot.REMOTE,
+                    isTv = isTv,
+                    modifier = Modifier.weight(1f),
+                    onSelect = { onSwitchServerProfile(ServerProfileSlot.REMOTE) },
+                )
+            }
         }
 
-        // Active Profile URL Editor (Structured http/https + host + port)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -243,22 +335,21 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val slotName = if (activeSlot == ServerProfileSlot.HOME) "Home Server" else "Remote Server"
             val connText = if (state.session.connectionKind == ConnectionKind.LOCAL) "Home LAN" else "Remote / Tailscale"
             Text(
-                text = "Editing $slotName · Active via $connText",
+                text = "${state.session.serverName.ifBlank { "Jellyfin Server" }} · Connected via $connText",
                 color = OnAirColors.Cream,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "${state.session.serverName.ifBlank { "Jellyfin" }} (${state.session.username}) · ${state.session.activeUrl}",
+                text = "Signed in as ${state.session.username.ifBlank { "User" }} · ${state.session.activeUrl}",
                 color = OnAirColors.Muted,
                 fontSize = 12.sp,
             )
 
             StructuredUrlInput(
-                title = "Local LAN URL (Primary at home)",
+                title = "Home URL (Local LAN)",
                 value = localStructured,
                 onValueChange = { localStructured = it },
                 hostPlaceholder = "192.168.1.50",
@@ -266,7 +357,7 @@ fun SettingsScreen(
             )
 
             StructuredUrlInput(
-                title = "Remote / Tailscale URL (Automatic failover)",
+                title = "Remote URL (Tailscale / Public — optional)",
                 value = remoteStructured,
                 onValueChange = { remoteStructured = it },
                 hostPlaceholder = "100.x.y.z or jf.example.com",
@@ -289,6 +380,15 @@ fun SettingsScreen(
                     isTv = isTv,
                     modifier = Modifier.weight(1f),
                     onClick = onSignOut,
+                )
+            }
+
+            if (!hasSecondServer) {
+                OnAirFocusableButton(
+                    label = "+ Add Second Jellyfin Server",
+                    isTv = isTv,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSwitchServerProfile(ServerProfileSlot.REMOTE) },
                 )
             }
         }
@@ -331,6 +431,148 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(28.dp))
+    }
+}
+
+private data class ActivePlayerSummary(
+    val name: String,
+    val badge: String,
+    val badgeColor: Color,
+    val detail: String,
+)
+
+private fun resolveActivePlayerSummary(
+    session: dev.onair.data.SessionState,
+    catalog: List<DetectedClientOption>,
+): ActivePlayerSummary {
+    return when (session.playbackMode) {
+        PlaybackMode.INTEGRATED -> ActivePlayerSummary(
+            name = "Built-in Seamless Player",
+            badge = "Built-in",
+            badgeColor = OnAirColors.SageGreen,
+            detail = "Playing inside On Air via ExoPlayer with live subtitle styling and resume sync.",
+        )
+
+        PlaybackMode.WHOLPHIN -> ActivePlayerSummary(
+            name = "Wholphin",
+            badge = "External TV",
+            badgeColor = OnAirColors.Amber,
+            detail = "Handing off streams directly to Wholphin via wholphin://play.",
+        )
+
+        PlaybackMode.JELLYFIN_CLIENT -> {
+            val desc = ExternalPlayerLauncher.descriptorById(session.preferredClientId)
+            ActivePlayerSummary(
+                name = desc?.displayName ?: "External Client",
+                badge = "External",
+                badgeColor = OnAirColors.Amber,
+                detail = desc?.description ?: "Handing off playback to your selected Jellyfin client.",
+            )
+        }
+
+        PlaybackMode.EXTERNAL -> {
+            val pkg = session.externalPlayerPackage
+            val matched = catalog.firstOrNull {
+                it.installedPackage == pkg || pkg in it.descriptor.packages || it.descriptor.id == session.preferredClientId
+            }
+            val name = matched?.descriptor?.displayName
+                ?: if (pkg.isBlank()) "Android System Chooser" else pkg
+            ActivePlayerSummary(
+                name = name,
+                badge = "External",
+                badgeColor = OnAirColors.Amber,
+                detail = if (pkg.isBlank()) {
+                    "Prompts Android to choose an installed video player on each stream."
+                } else {
+                    "Direct-stream handoff to $name with automatic resume sync on return."
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExternalPlayersToggleRow(
+    installedCount: Int,
+    expanded: Boolean,
+    isTv: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused && isTv) 1.02f else 1f,
+        label = "extToggleScale",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) OnAirColors.FocusFill else OnAirColors.Surface)
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused) OnAirColors.Terracotta else OnAirColors.Border,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Switch to an external player ($installedCount installed)",
+                color = OnAirColors.Cream,
+                fontSize = if (isTv) 15.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (isTv) {
+                    "Wholphin, mpv-android, VLC, Nova, Just Player & system chooser"
+                } else {
+                    "mpv-android, VLC, Nova, Just Player, MX Player & system chooser"
+                },
+                color = OnAirColors.Muted,
+                fontSize = 12.sp,
+            )
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = null,
+            tint = OnAirColors.Cream,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun ExternalPlayersToggleChip(
+    label: String,
+    isTv: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (focused) OnAirColors.FocusFill else OnAirColors.SurfaceElevated)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) OnAirColors.Terracotta else OnAirColors.Border,
+                RoundedCornerShape(8.dp),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(label, color = OnAirColors.Cream, fontSize = if (isTv) 12.sp else 11.sp, fontWeight = FontWeight.Medium)
+        Icon(Icons.Default.ExpandLess, contentDescription = null, tint = OnAirColors.Muted, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -386,7 +628,7 @@ private fun ServerProfileCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = (if (focused) "▸ " else "") + if (profile.slot == ServerProfileSlot.HOME) "Home Server" else "Remote Server",
+                text = (if (focused) "▸ " else "") + if (profile.slot == ServerProfileSlot.HOME) "Primary Server" else "Second Server",
                 color = OnAirColors.Cream,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -446,7 +688,7 @@ private fun TvFocusableOptionCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused && isTv) 1.025f else 1f,
+        targetValue = if (focused && isTv) 1.02f else 1f,
         label = "optCardFocusScale",
     )
 
@@ -456,13 +698,13 @@ private fun TvFocusableOptionCard(
         else -> OnAirColors.Surface
     }
     val borderWidth = when {
-        focused -> 3.dp
+        focused -> 2.5.dp
         selected -> 1.5.dp
         else -> 1.dp
     }
     val borderColor = when {
         focused -> OnAirColors.Terracotta
-        selected -> OnAirColors.Terracotta.copy(alpha = 0.8f)
+        selected -> OnAirColors.Terracotta.copy(alpha = 0.85f)
         else -> OnAirColors.Border
     }
 
@@ -476,7 +718,7 @@ private fun TvFocusableOptionCard(
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick)
-            .padding(16.dp),
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
@@ -491,7 +733,7 @@ private fun TvFocusableOptionCard(
             Text(
                 text = "$prefix$title",
                 color = OnAirColors.Cream,
-                fontSize = if (isTv) 16.sp else 15.sp,
+                fontSize = if (isTv) 15.sp else 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )

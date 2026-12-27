@@ -303,6 +303,9 @@ const MOVIE_CATALOG: MockMovie[] = [
   { id: '22222222-2222-2222-2222-222222222204', name: 'Past Lives', year: 2023, runtime: 106, played: false, addedDaysAgo: 1, accent: ['#6d28d9', '#1e1b4b'] },
   { id: '22222222-2222-2222-2222-222222222205', name: 'Parasite', originalTitle: '기생충', year: 2019, runtime: 132, played: true, addedDaysAgo: 45, accent: ['#166534', '#052e16'] },
   { id: '22222222-2222-2222-2222-222222222206', name: 'Interstellar', year: 2014, runtime: 169, played: false, addedDaysAgo: 5, accent: ['#1e40af', '#020617'] },
+  { id: '22222222-2222-2222-2222-222222222207', name: 'Anatomy of a Fall', year: 2023, runtime: 151, played: false, addedDaysAgo: 0, accent: ['#334155', '#0f172a'] },
+  { id: '22222222-2222-2222-2222-222222222208', name: 'The Holdovers', year: 2023, runtime: 133, played: false, addedDaysAgo: 3, accent: ['#78350f', '#1c1917'] },
+  { id: '22222222-2222-2222-2222-222222222209', name: 'Poor Things', year: 2023, runtime: 141, played: false, addedDaysAgo: 7, accent: ['#0f766e', '#1e1b4b'] },
 ];
 
 function getIsoDay(date: Date): IsoWeekday {
@@ -1273,13 +1276,26 @@ export function installMockJellyfinEnvironment(): void {
     if (path === 'Library/Movies' && method === 'GET') {
       const q = (url.searchParams.get('query') ?? '').trim().toLowerCase();
       const unwatchedOnly = url.searchParams.get('unwatchedOnly') === 'true';
+      const excludePlannedParam = url.searchParams.get('excludePlanned');
+      const excludePlanned =
+        excludePlannedParam !== null
+          ? excludePlannedParam === 'true'
+          : unwatchedOnly && !q;
       const sortBy = (url.searchParams.get('sortBy') ?? 'name').toLowerCase();
       const skip = Math.max(0, parseInt(url.searchParams.get('skip') ?? '0', 10) || 0);
       const limit = Math.max(1, parseInt(url.searchParams.get('limit') ?? '36', 10) || 36);
+      const todayStr = getLocalDateString(new Date());
+      const plannedIds = excludePlanned
+        ? new Set<string>([
+            ...state.movieWatchlist,
+            ...state.scheduledMovies.filter((s) => s.date >= todayStr).map((s) => s.movieId),
+          ])
+        : null;
 
       const filtered = MOVIE_CATALOG.filter(
         (m) =>
           (!unwatchedOnly || !m.played) &&
+          (!plannedIds || !plannedIds.has(m.id)) &&
           (!q || m.name.toLowerCase().includes(q) || m.originalTitle?.toLowerCase().includes(q)),
       );
 
@@ -1337,6 +1353,15 @@ export function installMockJellyfinEnvironment(): void {
           date,
           pauseEveningTvOverride: pauseEveningTvOverride ?? null,
         });
+      }
+      return json(buildMoviesPlan());
+    }
+
+    if (path.startsWith('Movies/') && path.endsWith('/Played') && method === 'POST') {
+      const id = decodeURIComponent(path.slice('Movies/'.length, -'/Played'.length));
+      const movie = MOVIE_CATALOG.find((m) => m.id === id);
+      if (movie) {
+        movie.played = Boolean(body?.played);
       }
       return json(buildMoviesPlan());
     }

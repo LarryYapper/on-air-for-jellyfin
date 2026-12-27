@@ -1,4 +1,5 @@
 import type { DragPayload, SlotCoord } from '../core/dragDrop';
+import { pauseImagePreloading, resumeImagePreloading } from '../core/imagePreloader';
 import { computeCellMetrics, computeDaySummary } from '../core/matrix';
 import {
   ALL_DAY_PARTS,
@@ -12,7 +13,26 @@ import type { IsoWeekday, WeekCell, WeekGridEntry, WeekMovieEntry, WeekPlanRespo
 import { createPosterElement, dayPartIcon, el, ICONS } from './dom';
 
 const DRAG_MIME = 'application/x-onair-drag';
+const DRAG_PRELOAD_PAUSE = 'onair-grid-drag';
 let activeDragPayload: DragPayload | null = null;
+
+// Hot-path cache: the single grid cell currently highlighted as a drop target. DOM classes are only
+// mutated when the pointer enters a DIFFERENT cell, so 60Hz dragover events cause zero redundant writes.
+let hoveredDropCell: HTMLElement | null = null;
+
+function setHoveredDropCell(cell: HTMLElement | null): void {
+  if (hoveredDropCell === cell) return;
+  hoveredDropCell?.classList.remove('is-drop-target', 'is-drag-over');
+  hoveredDropCell = cell;
+  cell?.classList.add('is-drop-target', 'is-drag-over');
+}
+
+function setDraggingDialogClass(active: boolean): void {
+  const openDialog = document.querySelector<HTMLElement>('dialog.onair-modal[open]');
+  if (openDialog) {
+    openDialog.classList.toggle('is-dragging-active', active);
+  }
+}
 
 export interface MatrixViewCallbacks {
   selectedSeriesId: string | null;
@@ -25,6 +45,9 @@ export interface MatrixViewCallbacks {
 
 export function serializeDragPayload(dt: DataTransfer | null, payload: DragPayload): void {
   activeDragPayload = payload;
+  // Keep the browser's connection pool + main thread free while dragging.
+  pauseImagePreloading(DRAG_PRELOAD_PAUSE);
+  setDraggingDialogClass(true);
   if (!dt) return;
   const raw = JSON.stringify(payload);
   try {
@@ -38,9 +61,9 @@ export function serializeDragPayload(dt: DataTransfer | null, payload: DragPaylo
 
 export function clearActiveDragPayload(): void {
   activeDragPayload = null;
-  document.querySelectorAll('.onair-matrix-cell.is-drop-target').forEach((node) => {
-    node.classList.remove('is-drop-target');
-  });
+  setHoveredDropCell(null);
+  setDraggingDialogClass(false);
+  resumeImagePreloading(DRAG_PRELOAD_PAUSE);
 }
 
 export function parseDragPayload(dt: DataTransfer | null): DragPayload | null {
@@ -187,15 +210,16 @@ function renderCell(
   cellEl.appendChild(barEl);
 
   // Drag-and-drop cell target handlers (matching effectAllowed strictly so Chromium/Edge/Firefox NEVER reject drops!)
-  let dragDepth = 0;
   cellEl.addEventListener('dragenter', (e) => {
     e.preventDefault();
-    dragDepth++;
-    cellEl.classList.add('is-drop-target');
+    setHoveredDropCell(cellEl);
   });
 
   cellEl.addEventListener('dragover', (e) => {
     e.preventDefault();
+    if (hoveredDropCell !== cellEl) {
+      setHoveredDropCell(cellEl);
+    }
     if (e.dataTransfer) {
       const allowed = e.dataTransfer.effectAllowed;
       const wantsCopy =
@@ -213,17 +237,17 @@ function renderCell(
     }
   });
 
-  cellEl.addEventListener('dragleave', () => {
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) {
-      cellEl.classList.remove('is-drop-target');
+  cellEl.addEventListener('dragleave', (e) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && cellEl.contains(next)) return;
+    if (hoveredDropCell === cellEl) {
+      setHoveredDropCell(null);
     }
   });
 
   cellEl.addEventListener('drop', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    dragDepth = 0;
     const payload = parseDragPayload(e.dataTransfer);
     clearActiveDragPayload();
     if (!payload) return;

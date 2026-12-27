@@ -939,6 +939,9 @@ export class SetupWizardModalController {
       btn.addEventListener('click', () => {
         if (disabled) return;
         draft.action = m.id;
+        if (m.id === 'airing') {
+          draft.constrainAiringDays = false;
+        }
         this.autoSpreadFeedback = null;
         this.render();
       });

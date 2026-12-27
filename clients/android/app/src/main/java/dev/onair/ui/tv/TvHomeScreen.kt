@@ -26,7 +26,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -58,6 +71,7 @@ import dev.onair.data.JellyfinApiClient
 import dev.onair.data.PlaybackMode
 import dev.onair.data.ServerProfileSlot
 import dev.onair.data.WaitingShowItem
+import dev.onair.data.WeekGridEntryItem
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.ui.AppNavTab
 import dev.onair.ui.AppUpdateBanner
@@ -66,6 +80,10 @@ import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirFocusableTextField
 import dev.onair.ui.OnAirUiState
 import dev.onair.ui.SettingsScreen
+import dev.onair.ui.TvCircularIconButton
+import dev.onair.ui.TvFocusButton
+import dev.onair.ui.TvOverlayToast
+import dev.onair.ui.WeekPlannerView
 import dev.onair.ui.theme.ConnectionPill
 import dev.onair.ui.theme.DayPartEmblem
 import dev.onair.ui.theme.MovieDateHelpers
@@ -75,6 +93,7 @@ import dev.onair.ui.theme.dayPartDisplayName
 import dev.onair.ui.theme.formatClockMs
 import dev.onair.ui.theme.formatDurationMinutes
 import java.time.DayOfWeek
+import java.time.LocalDate
 
 private data class TvMovieOverlayTarget(
     val movieId: String,
@@ -82,6 +101,7 @@ private data class TvMovieOverlayTarget(
     val productionYear: Int?,
     val runtimeMinutes: Int,
     val imageTag: String?,
+    val isPlayed: Boolean = false,
 )
 
 @Composable
@@ -91,6 +111,7 @@ fun TvHomeScreen(
     onSelectTab: (AppNavTab) -> Unit,
     onRefresh: () -> Unit,
     onPlayItem: (itemId: String, startTicks: Long?, title: String) -> Unit,
+    onPlaySeriesNextEpisode: (seriesId: String, title: String) -> Unit,
     onToggleWatched: (DayPlanItem) -> Unit,
     onRestoreWaitingShow: (WaitingShowItem) -> Unit,
     onDismissReadyWaiting: () -> Unit,
@@ -98,13 +119,16 @@ fun TvHomeScreen(
     onScheduleMovie: (movieId: String, isoDate: String) -> Unit,
     onUnscheduleMovie: (movieId: String, isoDate: String) -> Unit,
     onToggleMovieWatchlist: (movieId: String, currentlyInWatchlist: Boolean) -> Unit,
+    onToggleMovieWatched: (movieId: String, played: Boolean) -> Unit,
     onUpdatePlayback: (PlaybackMode, String, String) -> Unit,
+    onOpenPlayerWizard: () -> Unit,
     onSwitchServerProfile: (ServerProfileSlot) -> Unit,
     onUpdateServerUrls: (String, String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onClearBanner: () -> Unit,
 ) {
     val plan = state.dayPlan
     val schedule = if (state.selectedDay == "today") plan?.today else plan?.tomorrow
@@ -118,6 +142,7 @@ fun TvHomeScreen(
     }
 
     var movieOverlayTarget by remember { mutableStateOf<TvMovieOverlayTarget?>(null) }
+    var weekShowOverlayTarget by remember { mutableStateOf<WeekGridEntryItem?>(null) }
 
     LaunchedEffect(dayItems) {
         if (focusedItem == null || dayItems.none { it.itemId == focusedItem?.itemId }) {
@@ -150,37 +175,39 @@ fun TvHomeScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xAA141311), Color(0xCC141311), OnAirColors.Obsidian),
+                            colors = listOf(Color(0xAA141311), Color(0xC8141311), OnAirColors.Obsidian),
                         )
                     )
             )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top TV Navigation Bar
+            // --- Clean TV Top Navigation Bar ---
+            // Left: ● On Air + Connection Pill | Center: Today, Tomorrow, Week, Movies, Waiting | Right: Circular Refresh & Settings Icon Buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 48.dp, vertical = 20.dp),
+                    .padding(horizontal = 44.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OnAirBrandTitle(fontSize = 26.sp, dotSize = 11.dp)
+                    OnAirBrandTitle(fontSize = 24.sp, dotSize = 10.dp)
                     ConnectionPill(
                         kind = state.session.connectionKind,
                         profileSlot = state.session.activeProfileSlot,
                     )
                 }
 
+                // Clean center text tabs
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    TvNavChip(
+                    TvNavTextTab(
                         label = "Today",
                         selected = state.activeTab == AppNavTab.ON_AIR && state.selectedDay == "today",
                         onClick = {
@@ -188,7 +215,7 @@ fun TvHomeScreen(
                             onSelectDay("today")
                         },
                     )
-                    TvNavChip(
+                    TvNavTextTab(
                         label = "Tomorrow",
                         selected = state.activeTab == AppNavTab.ON_AIR && state.selectedDay == "tomorrow",
                         onClick = {
@@ -196,32 +223,51 @@ fun TvHomeScreen(
                             onSelectDay("tomorrow")
                         },
                     )
-                    TvNavChip(
+                    TvNavTextTab(
+                        label = "Week",
+                        selected = state.activeTab == AppNavTab.WEEK,
+                        onClick = { onSelectTab(AppNavTab.WEEK) },
+                    )
+                    TvNavTextTab(
                         label = "Movies",
                         selected = state.activeTab == AppNavTab.MOVIES,
                         onClick = { onSelectTab(AppNavTab.MOVIES) },
                     )
-                    TvNavChip(
-                        label = if (state.visibleReadyWaitingShows.isNotEmpty() || (plan?.waitingNewSeasonCount ?: 0) > 0) "Waiting •" else "Waiting",
+                    TvNavTextTab(
+                        label = "Waiting",
                         selected = state.activeTab == AppNavTab.WAITING,
+                        showDot = state.visibleReadyWaitingShows.isNotEmpty() || (plan?.waitingNewSeasonCount ?: 0) > 0,
+                        dotColor = OnAirColors.Emerald,
                         onClick = { onSelectTab(AppNavTab.WAITING) },
                     )
-                    TvNavChip(
-                        label = if (state.availableUpdate != null) "Settings •" else "Settings",
-                        selected = state.activeTab == AppNavTab.SETTINGS,
-                        onClick = { onSelectTab(AppNavTab.SETTINGS) },
-                    )
-                    TvNavChip(
-                        label = "Refresh",
-                        selected = false,
+                }
+
+                // Right: Crisp circular Icon Buttons (Refresh & Settings) with terracotta D-pad focus rings
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvCircularIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "Refresh",
                         onClick = onRefresh,
+                    )
+                    TvCircularIconButton(
+                        icon = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        selected = state.activeTab == AppNavTab.SETTINGS,
+                        showBadgeDot = state.availableUpdate != null,
+                        badgeColor = OnAirColors.Amber,
+                        onClick = { onSelectTab(AppNavTab.SETTINGS) },
                     )
                 }
             }
 
             when (state.activeTab) {
                 AppNavTab.ON_AIR -> {
-                    // Prominent Emerald "New Season Available!" Banner on TV Home
+                    val hasAlertBanner = state.visibleReadyWaitingShows.isNotEmpty() ||
+                        (state.availableUpdate != null && !state.updateBannerDismissed)
+
                     if (state.visibleReadyWaitingShows.isNotEmpty()) {
                         NewSeasonAlertBanner(
                             baseUrl = state.session.activeUrl,
@@ -229,11 +275,10 @@ fun TvHomeScreen(
                             isTv = true,
                             onRestoreShow = onRestoreWaitingShow,
                             onDismiss = onDismissReadyWaiting,
-                            modifier = Modifier.padding(horizontal = 48.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
                     }
 
-                    // In-App Update Banner on TV Home
                     if (state.availableUpdate != null && !state.updateBannerDismissed) {
                         AppUpdateBanner(
                             update = state.availableUpdate,
@@ -241,7 +286,7 @@ fun TvHomeScreen(
                             isTv = true,
                             onDownloadAndInstall = onDownloadUpdate,
                             onDismiss = onDismissUpdate,
-                            modifier = Modifier.padding(horizontal = 48.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
                     }
 
@@ -253,7 +298,7 @@ fun TvHomeScreen(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
                                     text = if (state.selectedDay == "today") "Nothing planned today" else "Nothing planned tomorrow",
@@ -262,31 +307,41 @@ fun TvHomeScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Plan a movie tonight from the Movies tab, or schedule shows on your computer.",
+                                    text = "Plan a movie tonight from the Movies tab, or check your Week schedule.",
                                     color = OnAirColors.Muted,
                                     fontSize = 15.sp,
                                 )
-                                OnAirFocusableButton(
-                                    label = "Open Movies Planner",
-                                    primary = true,
-                                    isTv = true,
-                                    onClick = { onSelectTab(AppNavTab.MOVIES) },
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    TvFocusButton(
+                                        label = "Open Movies Planner",
+                                        icon = Icons.Default.CalendarMonth,
+                                        primary = true,
+                                        onClick = { onSelectTab(AppNavTab.MOVIES) },
+                                    )
+                                    TvFocusButton(
+                                        label = "View Full Week",
+                                        icon = Icons.Default.Event,
+                                        onClick = { onSelectTab(AppNavTab.WEEK) },
+                                    )
+                                }
                             }
                         }
                     } else {
-                        // Upper Hero Stage for Focused Item
+                        // Upper Hero Stage for Focused Item — carefully budgeted for 960x540dp TV so Hero buttons NEVER clip!
                         val active = focusedItem ?: dayItems.first()
                         val resumeTicks = if (active.isCompleted) 0L else active.playbackPositionTicks
                         val resumeMs = resumeTicks / 10_000L
-                        val clientName = ExternalPlayerLauncher.descriptorById(state.session.preferredClientId)?.displayName
+                        val externalName = ExternalPlayerLauncher.descriptorById(state.session.preferredClientId)?.displayName
                         val playerVerb = when (state.session.playbackMode) {
                             PlaybackMode.WHOLPHIN -> if (resumeMs > 10_000L) "Resume in Wholphin (${formatClockMs(resumeMs)})" else "Watch in Wholphin"
                             PlaybackMode.JELLYFIN_CLIENT -> {
-                                val target = clientName ?: "Client"
+                                val target = externalName ?: "Client"
                                 if (resumeMs > 10_000L) "Resume in $target (${formatClockMs(resumeMs)})" else "Watch in $target"
                             }
-                            PlaybackMode.EXTERNAL -> if (resumeMs > 10_000L) "Resume (${formatClockMs(resumeMs)})" else "Watch in External Player"
+                            PlaybackMode.EXTERNAL -> {
+                                val target = externalName ?: "External Player"
+                                if (resumeMs > 10_000L) "Resume in $target (${formatClockMs(resumeMs)})" else "Watch in $target"
+                            }
                             PlaybackMode.INTEGRATED -> if (resumeMs > 10_000L) "Resume (${formatClockMs(resumeMs)})" else "Watch Now"
                         }
 
@@ -294,7 +349,7 @@ fun TvHomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .padding(horizontal = 48.dp, vertical = 6.dp),
+                                .padding(horizontal = 44.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.Bottom,
                         ) {
                             Row(
@@ -305,7 +360,7 @@ fun TvHomeScreen(
                                     kind = active.kind,
                                     dayPart = active.dayPart,
                                     isNow = state.selectedDay == "today" && !active.isCompleted && active.dayPart == plan?.activeDayPart,
-                                    size = 26.dp,
+                                    size = 24.dp,
                                 )
                                 val kicker = listOfNotNull(
                                     if (active.kind == "movie") "Evening Movie" else dayPartDisplayName(active.dayPart),
@@ -313,13 +368,13 @@ fun TvHomeScreen(
                                     formatDurationMinutes(active.runtimeMinutes).takeIf { it.isNotBlank() },
                                     if (active.isCompleted) "Watched" else null,
                                 ).joinToString(" · ")
-                                Text(kicker, color = OnAirColors.Amber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(kicker, color = OnAirColors.Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = active.title,
                                 color = OnAirColors.Cream,
-                                fontSize = 34.sp,
+                                fontSize = if (hasAlertBanner) 26.sp else 30.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -327,59 +382,66 @@ fun TvHomeScreen(
                             if (!active.subtitle.isNullOrBlank()) {
                                 Text(
                                     text = active.subtitle,
-                                    color = OnAirColors.Cream.copy(alpha = 0.8f),
-                                    fontSize = 16.sp,
+                                    color = OnAirColors.Cream.copy(alpha = 0.82f),
+                                    fontSize = 15.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (!active.overview.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
+                            if (!active.overview.isNullOrBlank() && !hasAlertBanner) {
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = active.overview,
                                     color = OnAirColors.Muted,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth(0.68f),
                                 )
                             }
-                            Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Spacer(Modifier.height(10.dp))
+
+                            // Properly sized (requiredHeightIn >= 44.dp), unmistakable Hero TvFocusButtons with icon + label
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 if (active.isAvailableInLibrary) {
-                                    OnAirFocusableButton(
+                                    TvFocusButton(
                                         label = playerVerb,
+                                        icon = Icons.Default.PlayArrow,
                                         primary = true,
-                                        isTv = true,
                                         onClick = { onPlayItem(active.itemId, resumeTicks, active.title) },
                                     )
                                     if (resumeMs > 10_000L) {
-                                        OnAirFocusableButton(
+                                        TvFocusButton(
                                             label = "Start Over",
-                                            isTv = true,
+                                            icon = Icons.Default.Replay,
                                             onClick = { onPlayItem(active.itemId, 0L, active.title) },
                                         )
                                     }
-                                    OnAirFocusableButton(
+                                    TvFocusButton(
                                         label = if (active.isCompleted) "Mark Unwatched" else "Mark Watched",
-                                        isTv = true,
+                                        icon = if (active.isCompleted) Icons.Default.RadioButtonUnchecked else Icons.Default.CheckCircle,
                                         onClick = { onToggleWatched(active) },
                                     )
                                 } else {
                                     Text(
-                                        "Not in library yet · Airs ${active.airDateLabel ?: "soon"}",
+                                        text = "Not in library yet · Airs ${active.airDateLabel ?: "soon"}",
                                         color = OnAirColors.Amber,
                                         fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(8.dp))
                         }
 
                         // Lower Poster Row (D-pad scrollable)
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(horizontal = 44.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             items(dayItems, key = { "${it.kind}-${it.dayPart}-${it.itemId}" }) { item ->
@@ -397,8 +459,29 @@ fun TvHomeScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
                     }
+                }
+
+                AppNavTab.WEEK -> {
+                    WeekPlannerView(
+                        baseUrl = state.session.activeUrl,
+                        weekPlan = state.weekPlan,
+                        isLoading = state.isLoadingWeek,
+                        isTv = true,
+                        onSelectShow = { entry -> weekShowOverlayTarget = entry },
+                        onSelectMovie = { mv ->
+                            movieOverlayTarget = TvMovieOverlayTarget(
+                                movieId = mv.movieId,
+                                title = mv.title,
+                                productionYear = mv.productionYear,
+                                runtimeMinutes = mv.runtimeMinutes,
+                                imageTag = mv.imageTag,
+                                isPlayed = mv.isPlayed,
+                            )
+                        },
+                        onRefresh = onRefresh,
+                    )
                 }
 
                 AppNavTab.MOVIES -> {
@@ -413,7 +496,7 @@ fun TvHomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 48.dp, vertical = 16.dp),
+                            .padding(horizontal = 44.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text("Waiting for Next Season", color = OnAirColors.Cream, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -449,6 +532,7 @@ fun TvHomeScreen(
                         isTv = true,
                         state = state,
                         onUpdatePlayback = onUpdatePlayback,
+                        onOpenPlayerWizard = onOpenPlayerWizard,
                         onSwitchServerProfile = onSwitchServerProfile,
                         onUpdateServerUrls = onUpdateServerUrls,
                         onSignOut = onSignOut,
@@ -459,7 +543,33 @@ fun TvHomeScreen(
             }
         }
 
-        // TV Remote Movie Action Overlay (Press OK on any movie to plan Tonight/Tomorrow/Fri/Sat/Watchlist/Watch!)
+        // --- Floating Top-Right Error / Status Overlay Toast (zIndex 50f, auto-dismisses after 5s) ---
+        val toastMessage = state.errorMessage?.takeIf { it.isNotBlank() } ?: state.statusBanner?.takeIf { it.isNotBlank() }
+        val toastIsError = !state.errorMessage.isNullOrBlank()
+        TvOverlayToast(
+            message = toastMessage,
+            isError = toastIsError,
+            onDismiss = onClearBanner,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 68.dp, end = 44.dp),
+        )
+
+        // --- TV Week Show Quick Action Overlay ---
+        val showTarget = weekShowOverlayTarget
+        if (showTarget != null) {
+            TvWeekShowOverlay(
+                baseUrl = state.session.activeUrl,
+                entry = showTarget,
+                onWatchNext = {
+                    weekShowOverlayTarget = null
+                    onPlaySeriesNextEpisode(showTarget.seriesId, showTarget.title)
+                },
+                onDismiss = { weekShowOverlayTarget = null },
+            )
+        }
+
+        // --- Calm, Minimal 4-Button D-pad Movie Action Overlay ---
         val overlayTarget = movieOverlayTarget
         if (overlayTarget != null) {
             val scheduledDates = state.scheduledMovies
@@ -468,10 +578,14 @@ fun TvHomeScreen(
                 .distinct()
                 .sorted()
             val inWatchlist = state.watchlistMovies.any { it.movieId == overlayTarget.movieId }
+            val isPlayedNow = state.browseMovies.firstOrNull { it.movieId == overlayTarget.movieId }?.isPlayed
+                ?: state.scheduledMovies.firstOrNull { it.movieId == overlayTarget.movieId }?.isPlayed
+                ?: state.watchlistMovies.firstOrNull { it.movieId == overlayTarget.movieId }?.isPlayed
+                ?: overlayTarget.isPlayed
 
             TvMovieActionOverlay(
                 baseUrl = state.session.activeUrl,
-                movie = overlayTarget,
+                movie = overlayTarget.copy(isPlayed = isPlayedNow),
                 scheduledDates = scheduledDates,
                 inWatchlist = inWatchlist,
                 onPlanDate = { iso ->
@@ -486,6 +600,10 @@ fun TvHomeScreen(
                     onToggleMovieWatchlist(overlayTarget.movieId, inWatchlist)
                     movieOverlayTarget = null
                 },
+                onToggleWatched = {
+                    onToggleMovieWatched(overlayTarget.movieId, !isPlayedNow)
+                    movieOverlayTarget = null
+                },
                 onWatchNow = {
                     movieOverlayTarget = null
                     onPlayItem(overlayTarget.movieId, null, overlayTarget.title)
@@ -496,12 +614,19 @@ fun TvHomeScreen(
     }
 }
 
+/**
+ * Calm, serene 2-section Android TV Movies view:
+ * - Header row with compact Search icon button (inline search bar expands only when needed).
+ * - Section 1: Planned Evenings (Scheduled evening movies + Watchlist picks).
+ * - Section 2: Browse Unwatched Library (automatically hides already scheduled/watchlisted/watched movies).
+ */
 @Composable
 private fun TvMoviesPlannerTab(
     state: OnAirUiState,
     onLoadBrowseMovies: (query: String, unwatchedOnly: Boolean, sortBy: String) -> Unit,
     onSelectMovie: (TvMovieOverlayTarget) -> Unit,
 ) {
+    var searchOpen by rememberSaveable { mutableStateOf(state.movieQuery.isNotBlank()) }
     var searchText by rememberSaveable { mutableStateOf(state.movieQuery) }
 
     LaunchedEffect(Unit) {
@@ -510,71 +635,143 @@ private fun TvMoviesPlannerTab(
         }
     }
 
+    val scheduledIds = remember(state.scheduledMovies) { state.scheduledMovies.map { it.movieId }.toSet() }
+    val unscheduledWatchlist = remember(state.watchlistMovies, scheduledIds) {
+        state.watchlistMovies.filter { it.movieId !in scheduledIds }
+    }
+    val browseList = state.visibleBrowseMovies
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 44.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        // Quick TV Search Bar
-        item(key = "tv_movie_search") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OnAirFocusableTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    label = "Quick Movie Search",
-                    placeholder = "Type a movie title…",
-                    isTv = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OnAirFocusableButton(
-                    label = "Search",
-                    primary = true,
-                    isTv = true,
-                    onClick = { onLoadBrowseMovies(searchText, state.movieUnwatchedOnly, "dateAdded") },
-                )
-                if (searchText.isNotBlank() || state.movieQuery.isNotBlank()) {
-                    OnAirFocusableButton(
-                        label = "Clear",
-                        isTv = true,
+        // Calm Header + Compact Search Icon Button
+        item(key = "tv_movies_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Movies",
+                            color = OnAirColors.Cream,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Press OK on any poster to plan an evening, watch now, or mark watched",
+                            color = OnAirColors.Muted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    TvCircularIconButton(
+                        icon = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = if (searchOpen) "Close Search" else "Search Movies",
+                        selected = searchOpen || state.movieQuery.isNotBlank(),
                         onClick = {
-                            searchText = ""
-                            onLoadBrowseMovies("", true, "dateAdded")
+                            if (searchOpen) {
+                                searchOpen = false
+                                if (searchText.isNotBlank() || state.movieQuery.isNotBlank()) {
+                                    searchText = ""
+                                    onLoadBrowseMovies("", true, "dateAdded")
+                                }
+                            } else {
+                                searchOpen = true
+                            }
                         },
                     )
+                }
+
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OnAirFocusableTextField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            label = "Search movie library",
+                            placeholder = "Type a title…",
+                            isTv = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TvFocusButton(
+                            label = "Search",
+                            icon = Icons.Default.Search,
+                            primary = true,
+                            onClick = { onLoadBrowseMovies(searchText, state.movieUnwatchedOnly, "dateAdded") },
+                        )
+                        if (searchText.isNotBlank() || state.movieQuery.isNotBlank()) {
+                            TvFocusButton(
+                                label = "Clear",
+                                icon = Icons.Default.Close,
+                                onClick = {
+                                    searchText = ""
+                                    onLoadBrowseMovies("", true, "dateAdded")
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Search Results Row (when a query is active)
-        if (state.movieQuery.isNotBlank()) {
-            item(key = "tv_search_results") {
+        // Section 1: Planned Evenings (Scheduled + Watchlist)
+        if (state.movieQuery.isBlank()) {
+            item(key = "tv_planned_evenings") {
+                val plannedCount = state.scheduledMovies.size + unscheduledWatchlist.size
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Search Results for \"${state.movieQuery}\" (${state.browseMovies.size})",
+                        text = if (plannedCount > 0) "Planned Evenings ($plannedCount)" else "Planned Evenings",
                         color = OnAirColors.Cream,
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (state.isLoadingBrowseMovies) {
-                        CircularProgressIndicator(color = OnAirColors.Terracotta)
-                    } else if (state.browseMovies.isEmpty()) {
-                        Text("No movies matched your search.", color = OnAirColors.Muted, fontSize = 14.sp)
+                    if (plannedCount == 0) {
+                        Text(
+                            text = "No movies planned yet — pick an unwatched movie below to schedule Tonight or Tomorrow.",
+                            color = OnAirColors.Muted,
+                            fontSize = 13.sp,
+                        )
                     } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            items(state.browseMovies, key = { "search-${it.movieId}" }) { mv ->
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            items(state.scheduledMovies, key = { "sched-${it.movieId}-${it.date}" }) { mv ->
+                                TvSimpleCard(
+                                    posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, mv.movieId, mv.imageTag, 320),
+                                    title = mv.title,
+                                    subtitle = listOfNotNull(
+                                        MovieDateHelpers.formatShortMovieDate(mv.date),
+                                        formatDurationMinutes(mv.runtimeMinutes).takeIf { it.isNotBlank() },
+                                    ).joinToString(" · "),
+                                    accentBorder = OnAirColors.Amber.copy(alpha = 0.72f),
+                                    onClick = {
+                                        onSelectMovie(
+                                            TvMovieOverlayTarget(
+                                                movieId = mv.movieId,
+                                                title = mv.title,
+                                                productionYear = mv.productionYear,
+                                                runtimeMinutes = mv.runtimeMinutes,
+                                                imageTag = mv.imageTag,
+                                                isPlayed = mv.isPlayed,
+                                            )
+                                        )
+                                    },
+                                )
+                            }
+                            items(unscheduledWatchlist, key = { "wl-${it.movieId}" }) { mv ->
                                 TvSimpleCard(
                                     posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, mv.movieId, mv.imageTag, 320),
                                     title = mv.displayTitle,
                                     subtitle = listOfNotNull(
-                                        mv.scheduledDates.firstOrNull()?.let { MovieDateHelpers.formatShortMovieDate(it) },
+                                        "Watchlist",
                                         mv.productionYear?.toString(),
                                         formatDurationMinutes(mv.runtimeMinutes).takeIf { it.isNotBlank() },
                                     ).joinToString(" · "),
-                                    accentBorder = if (mv.scheduledDates.isNotEmpty()) OnAirColors.Amber else OnAirColors.Border,
+                                    accentBorder = OnAirColors.Terracotta.copy(alpha = 0.5f),
                                     onClick = {
                                         onSelectMovie(
                                             TvMovieOverlayTarget(
@@ -583,6 +780,7 @@ private fun TvMoviesPlannerTab(
                                                 productionYear = mv.productionYear,
                                                 runtimeMinutes = mv.runtimeMinutes,
                                                 imageTag = mv.imageTag,
+                                                isPlayed = mv.isPlayed,
                                             )
                                         )
                                     },
@@ -594,77 +792,42 @@ private fun TvMoviesPlannerTab(
             }
         }
 
-        // Row 1: Scheduled Movies
-        item(key = "tv_scheduled_movies") {
+        // Section 2: Browse Unwatched Library (or Search Results)
+        item(key = "tv_browse_unwatched") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Scheduled Movies (${state.scheduledMovies.size}) · Press OK to reschedule or watch",
+                    text = if (state.movieQuery.isNotBlank()) {
+                        "Results for \"${state.movieQuery}\" (${browseList.size})"
+                    } else {
+                        "Browse Unwatched Library"
+                    },
                     color = OnAirColors.Cream,
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (state.scheduledMovies.isEmpty()) {
+                if (state.isLoadingBrowseMovies && browseList.isEmpty()) {
+                    CircularProgressIndicator(color = OnAirColors.Terracotta)
+                } else if (browseList.isEmpty()) {
                     Text(
-                        text = "No movies scheduled yet — press OK on any movie below to plan Tonight, Tomorrow, or the weekend.",
+                        text = if (state.movieQuery.isNotBlank()) {
+                            "No movies matched your search."
+                        } else {
+                            "All recent unwatched movies are already planned or watched."
+                        },
                         color = OnAirColors.Muted,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                     )
                 } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        items(state.scheduledMovies, key = { "sched-${it.movieId}-${it.date}" }) { mv ->
-                            TvSimpleCard(
-                                posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, mv.movieId, mv.imageTag, 320),
-                                title = mv.title,
-                                subtitle = listOfNotNull(
-                                    MovieDateHelpers.formatShortMovieDate(mv.date),
-                                    formatDurationMinutes(mv.runtimeMinutes).takeIf { it.isNotBlank() },
-                                ).joinToString(" · "),
-                                accentBorder = OnAirColors.Amber.copy(alpha = 0.7f),
-                                onClick = {
-                                    onSelectMovie(
-                                        TvMovieOverlayTarget(
-                                            movieId = mv.movieId,
-                                            title = mv.title,
-                                            productionYear = mv.productionYear,
-                                            runtimeMinutes = mv.runtimeMinutes,
-                                            imageTag = mv.imageTag,
-                                        )
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Row 2: Watchlist
-        item(key = "tv_watchlist_movies") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Watchlist (${state.watchlistMovies.size})",
-                    color = OnAirColors.Cream,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (state.watchlistMovies.isEmpty()) {
-                    Text(
-                        text = "Press OK on any movie below and choose Add to Watchlist.",
-                        color = OnAirColors.Muted,
-                        fontSize = 14.sp,
-                    )
-                } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        items(state.watchlistMovies, key = { "wl-${it.movieId}" }) { mv ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(browseList, key = { "browse-${it.movieId}" }) { mv ->
                             TvSimpleCard(
                                 posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, mv.movieId, mv.imageTag, 320),
                                 title = mv.displayTitle,
                                 subtitle = listOfNotNull(
-                                    mv.scheduledDates.firstOrNull()?.let { MovieDateHelpers.formatShortMovieDate(it) },
                                     mv.productionYear?.toString(),
                                     formatDurationMinutes(mv.runtimeMinutes).takeIf { it.isNotBlank() },
                                 ).joinToString(" · "),
-                                accentBorder = OnAirColors.Terracotta.copy(alpha = 0.55f),
+                                accentBorder = OnAirColors.Border,
                                 onClick = {
                                     onSelectMovie(
                                         TvMovieOverlayTarget(
@@ -673,6 +836,7 @@ private fun TvMoviesPlannerTab(
                                             productionYear = mv.productionYear,
                                             runtimeMinutes = mv.runtimeMinutes,
                                             imageTag = mv.imageTag,
+                                            isPlayed = mv.isPlayed,
                                         )
                                     )
                                 },
@@ -683,54 +847,18 @@ private fun TvMoviesPlannerTab(
             }
         }
 
-        // Row 3: Recently Added Unwatched Movies
-        if (state.movieQuery.isBlank()) {
-            item(key = "tv_recent_unwatched") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Recently Added Unwatched Movies",
-                        color = OnAirColors.Cream,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (state.isLoadingBrowseMovies && state.browseMovies.isEmpty()) {
-                        CircularProgressIndicator(color = OnAirColors.Terracotta)
-                    } else if (state.browseMovies.isEmpty()) {
-                        Text("No unwatched movies found in library.", color = OnAirColors.Muted, fontSize = 14.sp)
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            items(state.browseMovies, key = { "recent-${it.movieId}" }) { mv ->
-                                TvSimpleCard(
-                                    posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, mv.movieId, mv.imageTag, 320),
-                                    title = mv.displayTitle,
-                                    subtitle = listOfNotNull(
-                                        mv.productionYear?.toString(),
-                                        formatDurationMinutes(mv.runtimeMinutes).takeIf { it.isNotBlank() },
-                                    ).joinToString(" · "),
-                                    accentBorder = OnAirColors.Border,
-                                    onClick = {
-                                        onSelectMovie(
-                                            TvMovieOverlayTarget(
-                                                movieId = mv.movieId,
-                                                title = mv.displayTitle,
-                                                productionYear = mv.productionYear,
-                                                runtimeMinutes = mv.runtimeMinutes,
-                                                imageTag = mv.imageTag,
-                                            )
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item { Spacer(Modifier.height(20.dp)) }
+        item { Spacer(Modifier.height(18.dp)) }
     }
 }
 
+/**
+ * Calm, minimal 4-button D-pad Movie Action overlay:
+ * 1. Plan Tonight
+ * 2. Plan Tomorrow
+ * 3. Pick Another Day… (expands Fri / Sat / Sun / Next Week)
+ * 4. Watch Now
+ * Plus Mark Watched / Watchlist / Unschedule actions cleanly below.
+ */
 @Composable
 private fun TvMovieActionOverlay(
     baseUrl: String,
@@ -740,14 +868,23 @@ private fun TvMovieActionOverlay(
     onPlanDate: (String) -> Unit,
     onUnscheduleDate: (String) -> Unit,
     onToggleWatchlist: () -> Unit,
+    onToggleWatched: () -> Unit,
     onWatchNow: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val poster = JellyfinApiClient.posterUrl(baseUrl, movie.movieId, movie.imageTag, 320)
     val today = remember { MovieDateHelpers.todayIso() }
     val tomorrow = remember { MovieDateHelpers.tomorrowIso() }
-    val nextFri = remember { MovieDateHelpers.nextWeekdayIso(DayOfWeek.FRIDAY) }
-    val nextSat = remember { MovieDateHelpers.nextWeekdayIso(DayOfWeek.SATURDAY) }
+    val extraDayChoices = remember {
+        val now = LocalDate.now()
+        listOf(
+            "Fri" to MovieDateHelpers.nextWeekdayIso(DayOfWeek.FRIDAY, now),
+            "Sat" to MovieDateHelpers.nextWeekdayIso(DayOfWeek.SATURDAY, now),
+            "Sun" to MovieDateHelpers.nextWeekdayIso(DayOfWeek.SUNDAY, now),
+            "Next Week" to now.plusDays(7).toString(),
+        ).distinctBy { it.second }
+    }
+    var showMoreDays by remember { mutableStateOf(false) }
     val initialFocus = remember { FocusRequester() }
 
     BackHandler(onBack = onDismiss)
@@ -758,26 +895,26 @@ private fun TvMovieActionOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xD90C0B0A))
+            .background(Color(0xDE0C0B0A))
             .clickable(onClick = onDismiss)
-            .padding(48.dp),
+            .padding(44.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 660.dp)
+                .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(OnAirColors.Surface)
-                .border(2.dp, OnAirColors.Terracotta.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                .border(1.5.dp, OnAirColors.Terracotta.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
                 .clickable(enabled = false, onClick = {})
-                .padding(26.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .width(86.dp)
+                        .width(78.dp)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(OnAirColors.Obsidian)
@@ -786,11 +923,11 @@ private fun TvMovieActionOverlay(
                         AsyncImage(model = poster, contentDescription = movie.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = movie.title,
                         color = OnAirColors.Cream,
-                        fontSize = 24.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -798,13 +935,14 @@ private fun TvMovieActionOverlay(
                     val meta = listOfNotNull(
                         movie.productionYear?.toString(),
                         formatDurationMinutes(movie.runtimeMinutes).takeIf { it.isNotBlank() },
+                        if (movie.isPlayed) "Watched" else null,
                     ).joinToString(" · ")
                     if (meta.isNotBlank()) {
-                        Text(meta, color = OnAirColors.Muted, fontSize = 14.sp)
+                        Text(meta, color = OnAirColors.Muted, fontSize = 13.sp)
                     }
                     if (scheduledDates.isNotEmpty()) {
                         Text(
-                            text = "Currently scheduled: " + scheduledDates.joinToString(", ") { MovieDateHelpers.formatShortMovieDate(it) },
+                            text = "Planned: " + scheduledDates.joinToString(", ") { MovieDateHelpers.formatShortMovieDate(it) },
                             color = OnAirColors.Amber,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -813,74 +951,84 @@ private fun TvMovieActionOverlay(
                 }
             }
 
-            // Big Unmistakable TV Remote Buttons
+            // Primary 4-button D-pad grid
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OnAirFocusableButton(
+                TvFocusButton(
                     label = "Plan Tonight",
+                    icon = Icons.Default.Today,
                     selected = today in scheduledDates,
-                    isTv = true,
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(initialFocus),
                     onClick = { onPlanDate(today) },
                 )
-                OnAirFocusableButton(
+                TvFocusButton(
                     label = "Plan Tomorrow",
+                    icon = Icons.Default.Event,
                     selected = tomorrow in scheduledDates,
-                    isTv = true,
                     modifier = Modifier.weight(1f),
                     onClick = { onPlanDate(tomorrow) },
                 )
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OnAirFocusableButton(
-                    label = "Next Friday",
-                    selected = nextFri in scheduledDates,
-                    isTv = true,
+                TvFocusButton(
+                    label = if (showMoreDays) "Hide Other Days" else "Pick Another Day…",
+                    icon = Icons.Default.CalendarMonth,
+                    selected = showMoreDays,
                     modifier = Modifier.weight(1f),
-                    onClick = { onPlanDate(nextFri) },
+                    onClick = { showMoreDays = !showMoreDays },
                 )
-                OnAirFocusableButton(
-                    label = "Next Saturday",
-                    selected = nextSat in scheduledDates,
-                    isTv = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onPlanDate(nextSat) },
-                )
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OnAirFocusableButton(
-                    label = if (inWatchlist) "Remove from Watchlist" else "Add to Watchlist",
-                    selected = inWatchlist,
-                    isTv = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleWatchlist,
-                )
-                OnAirFocusableButton(
+                TvFocusButton(
                     label = "Watch Now",
+                    icon = Icons.Default.PlayArrow,
                     primary = true,
-                    isTv = true,
                     modifier = Modifier.weight(1f),
                     onClick = onWatchNow,
                 )
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                scheduledDates.firstOrNull()?.let { firstDate ->
-                    OnAirFocusableButton(
-                        label = "Unschedule (${MovieDateHelpers.formatShortMovieDate(firstDate)})",
-                        isTv = true,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onUnscheduleDate(firstDate) },
-                    )
+            // Expandable Fri / Sat / Sun / Next Week strip
+            if (showMoreDays) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    extraDayChoices.forEach { (label, isoDate) ->
+                        TvFocusButton(
+                            label = label,
+                            selected = isoDate in scheduledDates,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onPlanDate(isoDate) },
+                        )
+                    }
                 }
-                OnAirFocusableButton(
-                    label = "Close",
-                    isTv = true,
+            }
+
+            // Secondary actions: Mark Watched + Watchlist + Unschedule (if planned)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvFocusButton(
+                    label = if (movie.isPlayed) "Mark Unwatched" else "Mark Watched",
+                    icon = if (movie.isPlayed) Icons.Default.RadioButtonUnchecked else Icons.Default.CheckCircle,
                     modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
+                    onClick = onToggleWatched,
+                )
+                TvFocusButton(
+                    label = if (inWatchlist) "In Watchlist" else "Watchlist",
+                    icon = if (inWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    selected = inWatchlist,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleWatchlist,
+                )
+            }
+
+            if (scheduledDates.isNotEmpty()) {
+                val firstDate = scheduledDates.first()
+                TvFocusButton(
+                    label = "Remove from ${MovieDateHelpers.formatShortMovieDate(firstDate)}",
+                    icon = Icons.Default.Close,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onUnscheduleDate(firstDate) },
                 )
             }
         }
@@ -888,41 +1036,165 @@ private fun TvMovieActionOverlay(
 }
 
 @Composable
-private fun TvNavChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun TvWeekShowOverlay(
+    baseUrl: String,
+    entry: WeekGridEntryItem,
+    onWatchNext: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (focused) 1.06f else 1f, label = "tvNavScale")
-    val bg = when {
-        focused -> OnAirColors.Terracotta
-        selected -> OnAirColors.SurfaceElevated
-        else -> Color(0x14F4F0E6)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 320)
+    val initialFocus = remember { FocusRequester() }
+    val weekdayName = when (entry.weekday) {
+        1 -> "Monday"
+        2 -> "Tuesday"
+        3 -> "Wednesday"
+        4 -> "Thursday"
+        5 -> "Friday"
+        6 -> "Saturday"
+        else -> "Sunday"
     }
-    val borderColor = when {
-        focused -> OnAirColors.Cream
-        selected -> OnAirColors.Terracotta.copy(alpha = 0.7f)
-        else -> OnAirColors.Border
+
+    BackHandler(onBack = onDismiss)
+    LaunchedEffect(entry.seriesId) {
+        runCatching { initialFocus.requestFocus() }
     }
 
     Box(
         modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDE0C0B0A))
+            .clickable(onClick = onDismiss)
+            .padding(48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(OnAirColors.Surface)
+                .border(1.5.dp, OnAirColors.Terracotta.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                .clickable(enabled = false, onClick = {})
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .width(78.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OnAirColors.Obsidian)
+                ) {
+                    if (poster != null) {
+                        AsyncImage(model = poster, contentDescription = entry.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = entry.title,
+                        color = OnAirColors.Cream,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOfNotNull(
+                        "$weekdayName · ${dayPartDisplayName(entry.dayPart)}",
+                        entry.episodeCode?.takeIf { it.isNotBlank() },
+                        formatDurationMinutes(entry.effectiveRuntimeMinutes).takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    Text(meta, color = OnAirColors.Amber, fontSize = 13.sp)
+                    if (entry.mode.equals("airing", ignoreCase = true)) {
+                        val badge = if (entry.isHiatus) {
+                            if (!entry.nextAirDate.isNullOrBlank()) "On hiatus · Returns ${entry.nextAirDate}" else "On hiatus"
+                        } else {
+                            "Airing weekly"
+                        }
+                        Text(badge, color = if (entry.isHiatus) OnAirColors.Amber else OnAirColors.SageGreen, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvFocusButton(
+                    label = if (!entry.episodeCode.isNullOrBlank()) "Watch ${entry.episodeCode}" else "Watch Next Episode",
+                    icon = Icons.Default.PlayArrow,
+                    primary = true,
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .focusRequester(initialFocus),
+                    onClick = onWatchNext,
+                )
+                TvFocusButton(
+                    label = "Close",
+                    icon = Icons.Default.Close,
+                    modifier = Modifier.weight(0.8f),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Clean center TV text tab (Today, Tomorrow, Week, Movies, Waiting) with crisp terracotta indicator & D-pad focus ring.
+ */
+@Composable
+private fun TvNavTextTab(
+    label: String,
+    selected: Boolean,
+    showDot: Boolean = false,
+    dotColor: Color = OnAirColors.Emerald,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (focused) 1.06f else 1f, label = "tvTabScale")
+
+    val bg = when {
+        focused -> OnAirColors.FocusFill
+        selected -> OnAirColors.Terracotta.copy(alpha = 0.16f)
+        else -> Color.Transparent
+    }
+    val borderWidth = if (focused) 2.dp else if (selected) 1.dp else 0.dp
+    val borderColor = when {
+        focused -> OnAirColors.Terracotta
+        selected -> OnAirColors.Terracotta.copy(alpha = 0.55f)
+        else -> Color.Transparent
+    }
+
+    Row(
+        modifier = Modifier
             .scale(scale)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(if (focused) 3.dp else 1.dp, borderColor, RoundedCornerShape(8.dp))
+            .then(
+                if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, RoundedCornerShape(999.dp))
+                else Modifier
+            )
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 15.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (focused) "▸ $label" else label,
-            color = if (focused || selected) OnAirColors.Cream else OnAirColors.Muted,
-            fontSize = 13.sp,
-            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
+            text = label,
+            color = when {
+                focused || selected -> OnAirColors.Cream
+                else -> OnAirColors.Muted
+            },
+            fontSize = 14.sp,
+            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Medium,
         )
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(dotColor, CircleShape)
+            )
+        }
     }
 }
 
@@ -940,7 +1212,7 @@ private fun TvPosterCard(
 
     Column(
         modifier = Modifier
-            .width(136.dp)
+            .width(120.dp)
             .scale(scale)
             .alpha(if (item.isCompleted && !focused) 0.56f else 1f)
             .onFocusChanged {
@@ -949,7 +1221,7 @@ private fun TvPosterCard(
             }
             .focusable()
             .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -980,21 +1252,21 @@ private fun TvPosterCard(
                 kind = item.kind,
                 dayPart = item.dayPart,
                 isNow = isActiveWindow,
-                size = 26.dp,
+                size = 24.dp,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(7.dp),
+                    .padding(6.dp),
             )
             if (item.isCompleted) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(7.dp)
-                        .size(22.dp)
+                        .padding(6.dp)
+                        .size(20.dp)
                         .background(OnAirColors.SageGreen, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = "Watched", tint = Color.Black, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Check, contentDescription = "Watched", tint = Color.Black, modifier = Modifier.size(13.dp))
                 }
             }
             val pct = item.playbackProgressPercent ?: 0
@@ -1018,7 +1290,7 @@ private fun TvPosterCard(
         Text(
             text = item.title,
             color = OnAirColors.Cream,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1044,7 +1316,7 @@ private fun TvSimpleCard(
 
     Column(
         modifier = Modifier
-            .width(142.dp)
+            .width(136.dp)
             .scale(scale)
             .onFocusChanged { focused = it.isFocused }
             .focusable()

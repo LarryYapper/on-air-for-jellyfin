@@ -44,8 +44,14 @@ public sealed class OnAirService
         var movieMap = _library.GetMovieSnapshots(user, movieIds);
 
         // Stale-while-revalidate TMDB metadata: 0ms when warm in cache, max 450ms soft-wait on cold start,
-        // while background refreshes always complete and populate the cache.
+        // while background refreshes always complete and populate the cache. Skip Ended Library shows.
         var tmdbIds = plan.Shows
+            .Where(s =>
+                s.Mode == ShowMode.Airing ||
+                s.Status == ShowStatus.Waiting ||
+                (s.Status == ShowStatus.Active &&
+                 seriesMap.TryGetValue(s.SeriesId, out var srCheck) &&
+                 !SeriesStatusHelper.IsEnded(srCheck.SeriesStatus)))
             .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
             .ToList();
         var tmdbMap = await FetchTmdbBoundedAsync(
@@ -445,7 +451,15 @@ public sealed class OnAirService
             .Select(m => m.MovieId);
         var movieMap = _library.GetMovieSnapshots(user, weekMovieIds);
 
+        // Only fetch TMDB for shows that actually require it (Airing, Waiting, or Active non-ended Library during auto-waiting checks).
         var tmdbIds = plan.Shows
+            .Where(s =>
+                s.Mode == ShowMode.Airing ||
+                s.Status == ShowStatus.Waiting ||
+                (reconcileAutoWaiting &&
+                 s.Status == ShowStatus.Active &&
+                 seriesMap.TryGetValue(s.SeriesId, out var srCheck) &&
+                 !SeriesStatusHelper.IsEnded(srCheck.SeriesStatus)))
             .Select(s => seriesMap.TryGetValue(s.SeriesId, out var sr) ? sr.TmdbId : null)
             .ToList();
         var tmdbMap = await FetchTmdbBoundedAsync(
@@ -479,27 +493,37 @@ public sealed class OnAirService
         DateOnly localToday,
         CancellationToken cancellationToken = default)
     {
+        var snapshots = _library.GetSeriesSnapshots(user, [seriesId]);
+        snapshots.TryGetValue(seriesId, out var targetSnapshot);
+
         // Enforce server-side rule: ended shows cannot be switched to Airing mode.
         var effectiveMode = request.Mode;
-        if (effectiveMode == ShowMode.Airing && _library.IsSeriesEnded(user, seriesId))
+        if (effectiveMode == ShowMode.Airing &&
+            (targetSnapshot is not null
+                ? SeriesStatusHelper.IsEnded(targetSnapshot.SeriesStatus)
+                : _library.IsSeriesEnded(user, seriesId)))
         {
             effectiveMode = ShowMode.Library;
         }
 
-        var snapshotsForRestore = request.Status == ShowStatus.Active
-            ? _library.GetSeriesSnapshots(user, [seriesId])
-            : null;
-
-        var restoredSnapshot = snapshotsForRestore is not null && snapshotsForRestore.TryGetValue(seriesId, out var sr)
-            ? sr
-            : null;
+        var restoredSnapshot = request.Status == ShowStatus.Active ? targetSnapshot : null;
 
         await _store.UpdateAsync(user.Id, plan =>
         {
             ApplyUpsertShowToPlan(plan, seriesId, request, effectiveMode, restoredSnapshot);
         }, cancellationToken).ConfigureAwait(false);
 
-        // Mutations return immediately from cache (0ms TMDB wait) for snappy responsiveness!
+        // Fast single-show TMDB summary warm for Airing shows (never waits on unrelated shows or full season lists;
+        // tightly capped at 900ms, 0ms if already warm, falling back cleanly to local Jellyfin episodes + AirDays).
+        if (effectiveMode == ShowMode.Airing && !string.IsNullOrWhiteSpace(targetSnapshot?.TmdbId))
+        {
+            await _tmdb.WarmShowSummaryFastAsync(
+                targetSnapshot.TmdbId,
+                TimeSpan.FromMilliseconds(900),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Mutations return immediately from cache (0ms wait on other shows) for snappy responsiveness!
         return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
             .ConfigureAwait(false);
     }
@@ -659,6 +683,8 @@ public sealed class OnAirService
         SeriesSnapshot? restoredSnapshot = null)
     {
         var existing = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
+        var isNew = existing is null;
+        var previousMode = existing?.Mode;
         if (existing is null)
         {
             existing = new TrackedShow
@@ -674,10 +700,26 @@ public sealed class OnAirService
         var wasWaiting = existing.Status == ShowStatus.Waiting;
         existing.Mode = effectiveMode;
         existing.Status = request.Status;
-        existing.Weekdays = request.Weekdays?.ToList() ?? new List<int>();
-        existing.WeekdayTimeSlots = request.WeekdayTimeSlots is not null
-            ? request.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
-            : new Dictionary<int, List<DayPart>>();
+
+        // Default Airing behavior = "On air day" (Immediate, empty Weekdays) whenever a show is newly added
+        // in Airing mode or switched from Library -> Airing, unless constrained weekdays were explicitly chosen.
+        var defaultAiringToImmediate = effectiveMode == ShowMode.Airing &&
+            (request.ConstrainAiringWeekdays == false ||
+             ((isNew || previousMode != ShowMode.Airing) && request.ConstrainAiringWeekdays != true));
+
+        if (defaultAiringToImmediate)
+        {
+            existing.Weekdays = new List<int>();
+            existing.WeekdayTimeSlots = new Dictionary<int, List<DayPart>>();
+        }
+        else
+        {
+            existing.Weekdays = request.Weekdays?.ToList() ?? new List<int>();
+            existing.WeekdayTimeSlots = request.WeekdayTimeSlots is not null
+                ? request.WeekdayTimeSlots.ToDictionary(k => k.Key, v => v.Value?.ToList() ?? new List<DayPart>())
+                : new Dictionary<int, List<DayPart>>();
+        }
+
         existing.PreferredTimeOfDay = request.PreferredTimeOfDay;
         existing.AirOffsetDays = Math.Clamp(request.AirOffsetDays, 0, 3);
         existing.RuntimeOverrideMinutes = request.RuntimeOverrideMinutes is > 0 ? request.RuntimeOverrideMinutes : null;
@@ -790,10 +832,28 @@ public sealed class OnAirService
         bool unwatchedOnly = false,
         string? sortBy = null,
         int skip = 0,
+        bool excludePlanned = false,
         CancellationToken cancellationToken = default)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        return _library.SearchMovies(user, query, limit, plan, localToday, unwatchedOnly, sortBy, skip);
+        return _library.SearchMovies(user, query, limit, plan, localToday, unwatchedOnly, sortBy, skip, excludePlanned);
+    }
+
+    public async Task<MoviesPlanResponseDto?> SetMoviePlayedAsync(
+        JellyfinUser user,
+        Guid movieId,
+        bool played,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        var updated = _library.SetMoviePlayed(user, movieId, played, cancellationToken);
+        if (!updated)
+        {
+            return null;
+        }
+
+        var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        return BuildMoviesPlanResponse(user, plan, localToday);
     }
 
     public async Task<MoviesPlanResponseDto> GetMoviesPlanAsync(

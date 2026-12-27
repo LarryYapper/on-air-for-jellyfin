@@ -1,5 +1,9 @@
 import { onAirApi } from '../api/client';
-import { preloadMoviesPlanArtwork } from '../core/imagePreloader';
+import {
+  pauseImagePreloading,
+  preloadMoviesPlanArtwork,
+  resumeImagePreloading,
+} from '../core/imagePreloader';
 import {
   addDaysIso,
   collectOccupiedMovieDates,
@@ -11,7 +15,9 @@ import {
   resolveNextWeekday,
 } from '../core/movieSchedule';
 import {
+  applyOptimisticMoveMovie,
   applyOptimisticScheduleMovie,
+  applyOptimisticSetMoviePlayed,
   applyOptimisticUnscheduleMovie,
   applyOptimisticWatchlistToggle,
   findNextFreeEvenings,
@@ -35,15 +41,75 @@ export interface MovieModalCallbacks {
 type WeekdayAssignMode = 'closestFree' | 'next';
 type ShelfMode = 'watchlist' | 'browse';
 
+export interface MovieDragPayload {
+  kind: 'schedule' | 'move';
+  movieId: string;
+  fromDate?: string;
+}
+
 const MOVIE_DRAG_MIME = 'application/x-onair-movie';
+const MOVIE_DRAG_PRELOAD_PAUSE = 'onair-movie-drag';
 const BROWSE_PAGE_SIZE = 48;
-let activeMovieDragId: string | null = null;
+
+let activeMovieDragPayload: MovieDragPayload | null = null;
+let hoveredMovieDayCol: HTMLElement | null = null;
+
+function setHoveredMovieDayCol(col: HTMLElement | null): void {
+  if (hoveredMovieDayCol === col) return;
+  hoveredMovieDayCol?.classList.remove('is-drop-target', 'is-drag-over');
+  hoveredMovieDayCol = col;
+  col?.classList.add('is-drop-target', 'is-drag-over');
+}
+
+function setDraggingDialogClass(active: boolean): void {
+  const openDialog = document.querySelector<HTMLElement>('dialog.onair-modal[open]');
+  if (openDialog) {
+    openDialog.classList.toggle('is-dragging-active', active);
+  }
+}
+
+function serializeMovieDragPayload(dt: DataTransfer | null, payload: MovieDragPayload): void {
+  activeMovieDragPayload = payload;
+  pauseImagePreloading(MOVIE_DRAG_PRELOAD_PAUSE);
+  setDraggingDialogClass(true);
+  if (!dt) return;
+  const raw = JSON.stringify(payload);
+  try {
+    dt.setData(MOVIE_DRAG_MIME, raw);
+    dt.setData('text/plain', raw);
+    dt.effectAllowed = 'copyMove';
+  } catch {
+    // Fallback to in-memory activeMovieDragPayload.
+  }
+}
+
+function parseMovieDragPayload(dt: DataTransfer | null): MovieDragPayload | null {
+  if (dt) {
+    const raw = dt.getData(MOVIE_DRAG_MIME) || dt.getData('text/plain');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<MovieDragPayload>;
+        if (parsed && typeof parsed.movieId === 'string') {
+          return {
+            kind: parsed.kind === 'move' ? 'move' : 'schedule',
+            movieId: parsed.movieId,
+            fromDate: typeof parsed.fromDate === 'string' ? parsed.fromDate : undefined,
+          };
+        }
+      } catch {
+        // Legacy raw movieId string fallback.
+        return { kind: 'schedule', movieId: raw };
+      }
+    }
+  }
+  return activeMovieDragPayload;
+}
 
 function clearActiveMovieDrag(): void {
-  activeMovieDragId = null;
-  document.querySelectorAll('.onair-movie-cal-day.is-drop-target').forEach((n) => {
-    n.classList.remove('is-drop-target');
-  });
+  activeMovieDragPayload = null;
+  setHoveredMovieDayCol(null);
+  setDraggingDialogClass(false);
+  resumeImagePreloading(MOVIE_DRAG_PRELOAD_PAUSE);
 }
 
 function formatAddedRelative(isoUtc?: string | null): string | null {
@@ -82,6 +148,8 @@ export class MovieModalController {
   private mutationChain: Promise<void> = Promise.resolve();
   private transientNotice: string | null = null;
   private noticeTimer: number | null = null;
+  private savedShelfScrollTop = 0;
+  private savedRailScrollTop = 0;
   private readonly callbacks: MovieModalCallbacks;
 
   constructor(callbacks: MovieModalCallbacks) {
@@ -89,19 +157,25 @@ export class MovieModalController {
   }
 
   public async open(): Promise<void> {
-    this.selectedMovie = null;
-    this.selectedTargetDate = null;
     this.draftPauseEveningTv = null;
-    this.weekOffset = 0;
     this.mountDialog();
 
-    // Stale-while-revalidate: open in 0ms from cached MoviesPlan if available!
+    // Instant 0ms SWR render from cached MoviesPlan with zero spinner flash;
+    // only revalidate silently in background when cache is missing, stale, or >60s old.
     const cached = onAirApi.peekMoviesPlan();
+    const isFresh = onAirApi.isMoviesPlanFresh(60_000);
     const openSeq = this.mutationSeq;
     if (cached) {
       this.data = cached;
-      preloadMoviesPlanArtwork(cached);
+      if (cached.watchlist.length === 0 && !this.browseLoaded && !this.searchQuery.trim()) {
+        this.shelfMode = 'browse';
+        void this.ensureBrowseLoaded();
+      }
       this.render();
+      this.restoreSavedScroll();
+      if (isFresh) {
+        return;
+      }
     } else {
       this.renderLoading();
     }
@@ -117,6 +191,7 @@ export class MovieModalController {
           void this.ensureBrowseLoaded();
         }
         this.render();
+        if (!cached) this.restoreSavedScroll();
       }
     } catch {
       if (!this.data) {
@@ -125,7 +200,26 @@ export class MovieModalController {
     }
   }
 
+  private captureScrollPositions(): void {
+    const dialog = this.managedDialog?.element;
+    if (!dialog) return;
+    const shelf = dialog.querySelector<HTMLElement>('.onair-movie-shelf-scroll');
+    if (shelf) this.savedShelfScrollTop = shelf.scrollTop;
+    const rail = dialog.querySelector<HTMLElement>('.onair-inspector-body');
+    if (rail) this.savedRailScrollTop = rail.scrollTop;
+  }
+
+  private restoreSavedScroll(): void {
+    const dialog = this.managedDialog?.element;
+    if (!dialog) return;
+    const shelf = dialog.querySelector<HTMLElement>('.onair-movie-shelf-scroll');
+    if (shelf && this.savedShelfScrollTop > 0) shelf.scrollTop = this.savedShelfScrollTop;
+    const rail = dialog.querySelector<HTMLElement>('.onair-inspector-body');
+    if (rail && this.savedRailScrollTop > 0) rail.scrollTop = this.savedRailScrollTop;
+  }
+
   public close(): void {
+    this.captureScrollPositions();
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
       this.searchTimer = null;
@@ -138,8 +232,6 @@ export class MovieModalController {
     }
     const dlg = this.managedDialog;
     this.managedDialog = null;
-    this.selectedMovie = null;
-    this.selectedTargetDate = null;
     void dlg?.close();
   }
 
@@ -256,6 +348,7 @@ export class MovieModalController {
     try {
       const page = await onAirApi.searchMovies('', BROWSE_PAGE_SIZE, {
         unwatchedOnly: this.browseUnwatchedOnly,
+        excludePlanned: this.browseUnwatchedOnly,
         sortBy: this.browseSortBy,
         skip,
       });
@@ -442,6 +535,7 @@ export class MovieModalController {
       const tvCount = load ? load.libraryShowCount + load.airingShowCount : 0;
 
       const dayCol = el('div', 'onair-movie-cal-day');
+      dayCol.dataset.date = iso;
       if (iso === data.todayDate) dayCol.classList.add('is-today');
       if (this.selectedTargetDate === iso) dayCol.classList.add('is-target');
       if (movies.length > 0) dayCol.classList.add('has-movie');
@@ -477,19 +571,65 @@ export class MovieModalController {
       if (movies.length > 0) {
         for (const m of movies) {
           const item = el('div', 'onair-movie-cal-item');
+          item.draggable = true;
+          item.dataset.movieId = m.movieId;
+          item.dataset.date = m.date;
           if (m.isPlayed) item.classList.add('is-played');
           if (this.selectedMovie?.movieId === m.movieId) item.classList.add('is-selected');
-          item.title = `${m.title} (${formatDuration(m.runtimeMinutes)}) — click to adjust`;
+          item.title = `${m.title} (${formatDuration(m.runtimeMinutes)}) — drag to another evening to replan, or click to adjust`;
+
+          item.addEventListener('dragstart', (e) => {
+            item.classList.add('is-dragging');
+            serializeMovieDragPayload(e.dataTransfer, {
+              kind: 'move',
+              movieId: m.movieId,
+              fromDate: m.date,
+            });
+          });
+          item.addEventListener('dragend', () => {
+            item.classList.remove('is-dragging');
+            clearActiveMovieDrag();
+          });
 
           item.appendChild(
             createPosterElement(m.movieId, m.imageTag, m.title, 'onair-movie-cal-poster', 120),
           );
 
+          const watchedBtn = el(
+            'button',
+            `onair-movie-cal-watched${m.isPlayed ? ' is-played' : ''}`,
+          );
+          watchedBtn.type = 'button';
+          watchedBtn.draggable = false;
+          watchedBtn.title = m.isPlayed ? `Mark ${m.title} as unwatched` : `Mark ${m.title} as watched`;
+          watchedBtn.setAttribute(
+            'aria-label',
+            m.isPlayed ? `Mark ${m.title} as unwatched` : `Mark ${m.title} as watched`,
+          );
+          watchedBtn.setAttribute('aria-pressed', String(m.isPlayed));
+          watchedBtn.appendChild(ICONS.check());
+          watchedBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+          watchedBtn.addEventListener('dragstart', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          watchedBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void this.handleToggleMoviePlayed(m.movieId, !m.isPlayed);
+          });
+          item.appendChild(watchedBtn);
+
           const rmBtn = el('button', 'onair-movie-cal-rm');
           rmBtn.type = 'button';
+          rmBtn.draggable = false;
           rmBtn.title = `Remove ${m.title}`;
           rmBtn.setAttribute('aria-label', `Remove ${m.title} from ${dayTitle}`);
           rmBtn.appendChild(ICONS.close(10));
+          rmBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+          rmBtn.addEventListener('dragstart', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
           rmBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             void this.handleUnschedule(m.movieId, m.date);
@@ -504,9 +644,14 @@ export class MovieModalController {
               effectivePause ? 'TV paused' : '+ TV',
             );
             clashDot.type = 'button';
+            clashDot.draggable = false;
             clashDot.title = effectivePause
               ? 'Pauses evening Library TV on Home. Click to show both.'
               : 'Shows alongside evening TV on Home. Click to pause Library TV.';
+            clashDot.addEventListener('dragstart', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            });
             clashDot.addEventListener('click', (e) => {
               e.stopPropagation();
               const nextPause = !effectivePause;
@@ -548,35 +693,48 @@ export class MovieModalController {
       }
       dayCol.appendChild(slotBody);
 
-      // Drag-and-drop dropzone onto any evening column
-      let dragDepth = 0;
+      // Drag-and-drop dropzone onto any evening column (hot-path cached to avoid 60Hz DOM writes)
       dayCol.addEventListener('dragenter', (e) => {
         e.preventDefault();
-        dragDepth++;
-        dayCol.classList.add('is-drop-target');
+        setHoveredMovieDayCol(dayCol);
       });
       dayCol.addEventListener('dragover', (e) => {
         e.preventDefault();
+        if (hoveredMovieDayCol !== dayCol) {
+          setHoveredMovieDayCol(dayCol);
+        }
         if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'move' ? 'move' : 'copy';
+          const allowed = e.dataTransfer.effectAllowed;
+          const wantsMove = activeMovieDragPayload?.kind === 'move';
+          if (allowed === 'copy') {
+            e.dataTransfer.dropEffect = 'copy';
+          } else if (allowed === 'move') {
+            e.dataTransfer.dropEffect = 'move';
+          } else {
+            e.dataTransfer.dropEffect = wantsMove ? 'move' : 'copy';
+          }
         }
       });
-      dayCol.addEventListener('dragleave', () => {
-        dragDepth = Math.max(0, dragDepth - 1);
-        if (dragDepth === 0) dayCol.classList.remove('is-drop-target');
+      dayCol.addEventListener('dragleave', (e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && dayCol.contains(next)) return;
+        if (hoveredMovieDayCol === dayCol) {
+          setHoveredMovieDayCol(null);
+        }
       });
       dayCol.addEventListener('drop', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        dragDepth = 0;
-        const movieId =
-          e.dataTransfer?.getData(MOVIE_DRAG_MIME) ||
-          e.dataTransfer?.getData('text/plain') ||
-          activeMovieDragId;
+        const payload = parseMovieDragPayload(e.dataTransfer);
         clearActiveMovieDrag();
-        if (movieId) {
-          void this.handleSchedule(movieId, iso);
+        if (!payload?.movieId) return;
+        if (payload.kind === 'move' && payload.fromDate) {
+          if (payload.fromDate !== iso) {
+            void this.handleReplanMovie(payload.movieId, payload.fromDate, iso);
+          }
+          return;
         }
+        void this.handleSchedule(payload.movieId, iso);
       });
 
       grid.appendChild(dayCol);
@@ -740,11 +898,20 @@ export class MovieModalController {
     container.appendChild(head);
 
     const scroll = el('div', 'onair-movie-shelf-scroll');
+    const plannedIds = this.browseUnwatchedOnly
+      ? new Set<string>([
+          ...data.watchlist.map((w) => w.movieId),
+          ...this.allScheduled(data).map((s) => s.movieId),
+        ])
+      : null;
+
     const items = isSearching
       ? this.searchResults
       : this.shelfMode === 'watchlist'
         ? data.watchlist
-        : this.browseMovies;
+        : this.browseMovies.filter(
+            (m) => !this.browseUnwatchedOnly || (!m.isPlayed && !plannedIds?.has(m.movieId)),
+          );
 
     if (!isSearching && this.shelfMode === 'browse' && this.browseLoading && items.length === 0) {
       scroll.appendChild(el('div', 'onair-movie-empty', 'Loading library movies…'));
@@ -801,22 +968,17 @@ export class MovieModalController {
     const card = el('div', 'onair-mcard');
     card.draggable = true;
     card.tabIndex = 0;
+    card.dataset.movieId = movie.movieId;
     card.setAttribute('role', 'button');
     if (movie.isPlayed) card.classList.add('is-played');
     if (isSelected) card.classList.add('is-selected');
 
     card.addEventListener('dragstart', (e) => {
-      activeMovieDragId = movie.movieId;
       card.classList.add('is-dragging');
-      if (e.dataTransfer) {
-        try {
-          e.dataTransfer.setData(MOVIE_DRAG_MIME, movie.movieId);
-          e.dataTransfer.setData('text/plain', movie.movieId);
-          e.dataTransfer.effectAllowed = 'copyMove';
-        } catch {
-          // Fallback to activeMovieDragId.
-        }
-      }
+      serializeMovieDragPayload(e.dataTransfer, {
+        kind: 'schedule',
+        movieId: movie.movieId,
+      });
     });
     card.addEventListener('dragend', () => {
       card.classList.remove('is-dragging');
@@ -848,19 +1010,49 @@ export class MovieModalController {
     const titleEl = el('div', 'onair-mcard-title', movie.title);
     titleEl.title = movie.title;
 
+    const topActions = el('div', 'onair-mcard-top-actions');
+
+    const watchedBtn = el('button', `onair-mcard-watched ${movie.isPlayed ? 'is-played' : ''}`);
+    watchedBtn.type = 'button';
+    watchedBtn.draggable = false;
+    watchedBtn.title = movie.isPlayed ? 'Mark as unwatched' : 'Mark as watched';
+    watchedBtn.setAttribute(
+      'aria-label',
+      movie.isPlayed ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`,
+    );
+    watchedBtn.setAttribute('aria-pressed', String(movie.isPlayed));
+    watchedBtn.appendChild(ICONS.check());
+    watchedBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    watchedBtn.addEventListener('dragstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    watchedBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleToggleMoviePlayed(movie.movieId, !movie.isPlayed);
+    });
+
     const bmBtn = el('button', `onair-mcard-bm ${inWatchlist ? 'is-saved' : ''}`);
     bmBtn.type = 'button';
+    bmBtn.draggable = false;
     bmBtn.title = inWatchlist ? 'Remove from Watchlist' : 'Save to Watchlist';
     bmBtn.setAttribute('aria-label', inWatchlist ? `Remove ${movie.title} from Watchlist` : `Save ${movie.title} to Watchlist`);
     bmBtn.setAttribute('aria-pressed', String(inWatchlist));
     bmBtn.appendChild(ICONS.bookmark(inWatchlist, 13));
+    bmBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    bmBtn.addEventListener('dragstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
     bmBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       void (inWatchlist
         ? this.handleRemoveWatchlist(movie)
         : this.handleAddWatchlist(movie));
     });
-    topRow.append(titleEl, bmBtn);
+
+    topActions.append(watchedBtn, bmBtn);
+    topRow.append(titleEl, topActions);
 
     const metaParts: string[] = [];
     if (movie.productionYear) metaParts.push(String(movie.productionYear));
@@ -896,6 +1088,11 @@ export class MovieModalController {
       quickLabel,
     );
     quickBtn.type = 'button';
+    quickBtn.draggable = false;
+    quickBtn.addEventListener('dragstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
     quickBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       void (alreadyOnTarget
@@ -1185,18 +1382,33 @@ export class MovieModalController {
 
     aside.appendChild(body);
 
-    // Footer: Watchlist toggle
-    const footer = el('div', 'onair-inspector-footer');
+    // Footer: Mark Watched + Watchlist toggle
+    const footer = el('div', 'onair-inspector-footer onair-movie-rail-footer');
+
+    const watchedBtn = el(
+      'button',
+      `onair-btn-quiet onair-movie-rail-watched${movie.isPlayed ? ' is-played' : ''}`,
+    );
+    watchedBtn.type = 'button';
+    watchedBtn.setAttribute('aria-pressed', String(movie.isPlayed));
+    watchedBtn.append(
+      ICONS.check(),
+      el('span', '', movie.isPlayed ? 'Watched' : 'Mark Watched'),
+    );
+    watchedBtn.addEventListener('click', () => {
+      void this.handleToggleMoviePlayed(movie.movieId, !movie.isPlayed);
+    });
+
     const wlBtn = el('button', 'onair-btn-quiet');
     wlBtn.type = 'button';
     wlBtn.append(
       ICONS.bookmark(inWatchlist, 13),
-      el('span', '', inWatchlist ? 'In Watchlist' : 'Add to Watchlist'),
+      el('span', '', inWatchlist ? 'In Watchlist' : 'Watchlist'),
     );
     wlBtn.addEventListener('click', () => {
       void (inWatchlist ? this.handleRemoveWatchlist(movie) : this.handleAddWatchlist(movie));
     });
-    footer.appendChild(wlBtn);
+    footer.append(watchedBtn, wlBtn);
     aside.appendChild(footer);
 
     return aside;
@@ -1221,6 +1433,7 @@ export class MovieModalController {
     try {
       this.searchResults = await onAirApi.searchMovies(trimmed, 36, {
         unwatchedOnly: this.browseUnwatchedOnly,
+        excludePlanned: false,
         sortBy: this.browseSortBy,
         signal: ctrl.signal,
       });
@@ -1290,6 +1503,59 @@ export class MovieModalController {
       () => onAirApi.unscheduleMovie(movieId, date),
       true,
       'Could not unschedule movie.',
+    );
+  }
+
+  private handleReplanMovie(movieId: string, fromDate: string, toDate: string): Promise<void> {
+    if (!this.data || fromDate === toDate) return Promise.resolve();
+    const existing = this.allScheduled(this.data).find(
+      (m) => m.movieId === movieId && m.date === fromDate,
+    );
+    const prevOverride = existing?.pauseEveningTvOverride;
+    if (this.selectedTargetDate === fromDate) {
+      this.selectedTargetDate = toDate;
+    }
+
+    return this.enqueueMovieMutation(
+      (cur) => applyOptimisticMoveMovie(cur, movieId, fromDate, toDate),
+      async () => {
+        await onAirApi.unscheduleMovie(movieId, fromDate);
+        return await onAirApi.scheduleMovie(movieId, toDate, prevOverride);
+      },
+      true,
+      'Could not move movie to the new evening.',
+    );
+  }
+
+  private handleToggleMoviePlayed(movieId: string, played: boolean): Promise<void> {
+    const prevBrowse = this.browseMovies;
+    const prevSearch = this.searchResults;
+    const prevSelected = this.selectedMovie;
+
+    this.browseMovies = this.browseMovies.map((m) =>
+      m.movieId === movieId ? { ...m, isPlayed: played } : m,
+    );
+    this.searchResults = this.searchResults.map((m) =>
+      m.movieId === movieId ? { ...m, isPlayed: played } : m,
+    );
+    if (this.selectedMovie?.movieId === movieId) {
+      this.selectedMovie = { ...this.selectedMovie, isPlayed: played };
+    }
+
+    return this.enqueueMovieMutation(
+      (cur) => applyOptimisticSetMoviePlayed(cur, movieId, played),
+      async () => {
+        try {
+          return await onAirApi.setMoviePlayed(movieId, played);
+        } catch (err) {
+          this.browseMovies = prevBrowse;
+          this.searchResults = prevSearch;
+          this.selectedMovie = prevSelected;
+          throw err;
+        }
+      },
+      true,
+      'Could not update watched status.',
     );
   }
 

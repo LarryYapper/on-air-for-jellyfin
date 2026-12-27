@@ -1,6 +1,7 @@
 package dev.onair
 
 import android.app.UiModeManager
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -21,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -32,8 +34,10 @@ import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.UpdateChecker
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.playback.PlayerActivity
+import dev.onair.playback.TvChannelSync
 import dev.onair.ui.LoginScreen
 import dev.onair.ui.OnAirViewModel
+import dev.onair.ui.SetupWizardScreen
 import dev.onair.ui.phone.PhoneHomeScreen
 import dev.onair.ui.theme.OnAirBrandTitle
 import dev.onair.ui.theme.OnAirColors
@@ -47,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingExternalPlan: ResolvedAndroidPlayback? = null
     private var launchedExternalClient = false
+    private val pendingDeepLinkItemId = mutableStateOf<String?>(null)
 
     private val integratedPlayerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -74,18 +79,34 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        captureDeepLinkIntent(intent)
+
         val isTv = (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
             Configuration.UI_MODE_TYPE_TELEVISION
 
         setContent {
             OnAirTheme {
                 val state by viewModel.uiState.collectAsState()
+                val deepLinkItem by pendingDeepLinkItemId
 
-                LaunchedEffect(state.statusBanner) {
-                    val banner = state.statusBanner
-                    if (!banner.isNullOrBlank()) {
-                        Toast.makeText(this@MainActivity, banner, Toast.LENGTH_SHORT).show()
-                        viewModel.clearBanner()
+                // Handle Projectivy Launcher / Android TV Home Channel deep links (`onair://play?itemId=...`)
+                LaunchedEffect(deepLinkItem, state.isBooting, state.session.isAuthenticated) {
+                    val targetId = deepLinkItem
+                    if (!targetId.isNullOrBlank() && !state.isBooting && state.session.isAuthenticated) {
+                        pendingDeepLinkItemId.value = null
+                        launchPlayback(targetId, null, "")
+                    }
+                }
+
+                // On Android Phone, show quick Toast for status banners; on Android TV, TvHomeScreen renders
+                // a floating Top-Right overlay toast (zIndex 50f) for both errors and status banners.
+                if (!isTv) {
+                    LaunchedEffect(state.statusBanner) {
+                        val banner = state.statusBanner
+                        if (!banner.isNullOrBlank()) {
+                            Toast.makeText(this@MainActivity, banner, Toast.LENGTH_SHORT).show()
+                            viewModel.clearBanner()
+                        }
                     }
                 }
 
@@ -112,9 +133,20 @@ class MainActivity : ComponentActivity() {
                         LoginScreen(
                             isTv = isTv,
                             state = state,
+                            onDiscoverServers = viewModel::discoverServers,
                             onSelectProfileSlot = viewModel::switchServerProfile,
                             onSignInPassword = viewModel::signInWithPassword,
                             onStartQuickConnect = viewModel::startQuickConnect,
+                        )
+                    }
+
+                    state.needsPlayerSetup -> {
+                        SetupWizardScreen(
+                            isTv = isTv,
+                            state = state,
+                            onRefreshPlayers = viewModel::refreshDetectedClients,
+                            onComplete = viewModel::completePlayerSetup,
+                            onSkip = viewModel::skipPlayerSetup,
                         )
                     }
 
@@ -125,6 +157,11 @@ class MainActivity : ComponentActivity() {
                             onSelectTab = viewModel::selectTab,
                             onRefresh = viewModel::refreshAll,
                             onPlayItem = { itemId, startTicks, title -> launchPlayback(itemId, startTicks, title) },
+                            onPlaySeriesNextEpisode = { seriesId, title ->
+                                viewModel.resolveAndPlaySeriesNextEpisode(seriesId, title) { epId, startTicks, resolvedTitle ->
+                                    launchPlayback(epId, startTicks, resolvedTitle)
+                                }
+                            },
                             onToggleWatched = viewModel::toggleItemWatched,
                             onRestoreWaitingShow = viewModel::restoreWaitingShow,
                             onDismissReadyWaiting = viewModel::dismissReadyWaitingBanner,
@@ -132,13 +169,16 @@ class MainActivity : ComponentActivity() {
                             onScheduleMovie = viewModel::scheduleMovie,
                             onUnscheduleMovie = viewModel::unscheduleMovie,
                             onToggleMovieWatchlist = viewModel::toggleMovieWatchlist,
+                            onToggleMovieWatched = viewModel::toggleMovieWatched,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
+                            onOpenPlayerWizard = viewModel::openPlayerSetupWizard,
                             onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                             onDownloadUpdate = { viewModel.downloadUpdateApk(::installDownloadedApk) },
                             onDismissUpdate = viewModel::dismissUpdateBanner,
+                            onClearBanner = viewModel::clearBanner,
                         )
                     }
 
@@ -149,6 +189,11 @@ class MainActivity : ComponentActivity() {
                             onSelectTab = viewModel::selectTab,
                             onRefresh = viewModel::refreshAll,
                             onPlayItem = { itemId, startTicks, title -> launchPlayback(itemId, startTicks, title) },
+                            onPlaySeriesNextEpisode = { seriesId, title ->
+                                viewModel.resolveAndPlaySeriesNextEpisode(seriesId, title) { epId, startTicks, resolvedTitle ->
+                                    launchPlayback(epId, startTicks, resolvedTitle)
+                                }
+                            },
                             onToggleWatched = viewModel::toggleItemWatched,
                             onRestoreWaitingShow = viewModel::restoreWaitingShow,
                             onDismissReadyWaiting = viewModel::dismissReadyWaitingBanner,
@@ -156,7 +201,9 @@ class MainActivity : ComponentActivity() {
                             onScheduleMovie = viewModel::scheduleMovie,
                             onUnscheduleMovie = viewModel::unscheduleMovie,
                             onToggleMovieWatchlist = viewModel::toggleMovieWatchlist,
+                            onToggleMovieWatched = viewModel::toggleMovieWatched,
                             onUpdatePlayback = viewModel::updatePlaybackSettings,
+                            onOpenPlayerWizard = viewModel::openPlayerSetupWizard,
                             onSwitchServerProfile = viewModel::switchServerProfile,
                             onUpdateServerUrls = viewModel::updateServerUrls,
                             onSignOut = viewModel::signOut,
@@ -167,6 +214,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureDeepLinkIntent(intent)
+    }
+
+    private fun captureDeepLinkIntent(intent: Intent?) {
+        val itemId = TvChannelSync.parsePlayItemId(intent?.data)
+        if (!itemId.isNullOrBlank()) {
+            pendingDeepLinkItemId.value = itemId
         }
     }
 

@@ -137,7 +137,7 @@ public static class AiringScheduleHelper
         DateOnly afterDate)
     {
         var nextFromList = episodes
-            .Where(e => e.AirDate > afterDate)
+            .Where(e => e.AirDate > afterDate || e.ScheduledDate > afterDate)
             .OrderBy(e => e.AirDate)
             .ThenBy(e => e.SeasonNumber)
             .ThenBy(e => e.EpisodeNumber)
@@ -160,23 +160,11 @@ public static class AiringScheduleHelper
         TrackedShow show,
         IReadOnlyList<ResolvedAiringEpisode> episodes,
         DateOnly? nextAirDate,
-        DateOnly localToday)
+        DateOnly localToday,
+        IReadOnlyList<IsoWeekday>? seriesAirDays = null)
     {
-        var normalizedWeekdays = show.GetNormalizedWeekdays();
-        if (normalizedWeekdays.Count > 0)
-        {
-            var firstDay = normalizedWeekdays[0];
-            var firstSlot = show.GetSlotsForWeekday(firstDay)[0];
-            return (firstDay, firstSlot);
-        }
-
         var offset = Math.Clamp(show.AirOffsetDays, 0, 3);
-
-        if (nextAirDate.HasValue)
-        {
-            var projected = nextAirDate.Value.AddDays(offset);
-            return (TimeSlotHelpers.ToIsoWeekday(projected), show.PreferredTimeOfDay);
-        }
+        var normalizedWeekdays = show.GetNormalizedWeekdays();
 
         var mostRecentPast = episodes
             .Where(e => e.AirDate <= localToday)
@@ -185,13 +173,68 @@ public static class AiringScheduleHelper
             .ThenByDescending(e => e.EpisodeNumber)
             .FirstOrDefault();
 
+        if (normalizedWeekdays.Count > 0)
+        {
+            IsoWeekday targetDay;
+            if (nextAirDate.HasValue)
+            {
+                var scheduled = FindFirstPreferredDateOnOrAfter(nextAirDate.Value.AddDays(offset), normalizedWeekdays);
+                targetDay = TimeSlotHelpers.ToIsoWeekday(scheduled);
+            }
+            else if (mostRecentPast is not null)
+            {
+                var scheduled = FindFirstPreferredDateOnOrAfter(mostRecentPast.AirDate.AddDays(offset), normalizedWeekdays);
+                targetDay = TimeSlotHelpers.ToIsoWeekday(scheduled);
+            }
+            else if (seriesAirDays is { Count: > 0 })
+            {
+                var shiftedAirDay = TimeSlotHelpers.ShiftIsoWeekday(seriesAirDays[0], offset);
+                targetDay = FindFirstPreferredWeekdayOnOrAfter(shiftedAirDay, normalizedWeekdays);
+            }
+            else
+            {
+                targetDay = normalizedWeekdays[0];
+            }
+
+            var firstSlot = show.GetSlotsForWeekday(targetDay)[0];
+            return (targetDay, firstSlot);
+        }
+
+        if (nextAirDate.HasValue)
+        {
+            var projected = nextAirDate.Value.AddDays(offset);
+            return (TimeSlotHelpers.ToIsoWeekday(projected), show.PreferredTimeOfDay);
+        }
+
         if (mostRecentPast is not null)
         {
             var projected = mostRecentPast.AirDate.AddDays(offset);
             return (TimeSlotHelpers.ToIsoWeekday(projected), show.PreferredTimeOfDay);
         }
 
+        if (seriesAirDays is { Count: > 0 })
+        {
+            var shiftedAirDay = TimeSlotHelpers.ShiftIsoWeekday(seriesAirDays[0], offset);
+            return (shiftedAirDay, show.PreferredTimeOfDay);
+        }
+
         return (IsoWeekday.Monday, show.PreferredTimeOfDay);
+    }
+
+    private static IsoWeekday FindFirstPreferredWeekdayOnOrAfter(
+        IsoWeekday startWeekday,
+        IReadOnlyList<IsoWeekday> preferredWeekdays)
+    {
+        for (var delta = 0; delta < 7; delta++)
+        {
+            var candidate = TimeSlotHelpers.ShiftIsoWeekday(startWeekday, delta);
+            if (preferredWeekdays.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return preferredWeekdays[0];
     }
 
     private static IEnumerable<TmdbEpisodeInfo> EnumerateTmdbEpisodes(TmdbShowInfo info)

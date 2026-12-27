@@ -14,17 +14,26 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,15 +42,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import dev.onair.data.AppUpdateInfo
 import dev.onair.data.JellyfinApiClient
@@ -49,6 +62,7 @@ import dev.onair.data.ServerConnectionResolver
 import dev.onair.data.StructuredServerUrl
 import dev.onair.data.WaitingShowItem
 import dev.onair.ui.theme.OnAirColors
+import kotlinx.coroutines.delay
 
 /**
  * High-contrast, D-pad unmistakable action button for both Android TV & Phone.
@@ -97,6 +111,7 @@ fun OnAirFocusableButton(
 
     Box(
         modifier = modifier
+            .heightIn(min = if (isTv) 44.dp else 40.dp)
             .scale(scale)
             .clip(RoundedCornerShape(9.dp))
             .background(bg)
@@ -104,7 +119,7 @@ fun OnAirFocusableButton(
             .onFocusChanged { focused = it.isFocused }
             .focusable(enabled = enabled)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = if (isTv) 18.dp else 14.dp, vertical = if (isTv) 12.dp else 10.dp),
+            .padding(horizontal = if (isTv) 18.dp else 14.dp, vertical = if (isTv) 11.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -114,6 +129,206 @@ fun OnAirFocusableButton(
             fontWeight = if (primary || selected || focused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Guaranteed non-clipping 10-foot Android TV action button (`requiredHeightIn(min = 44.dp)` + optional icon + clear label).
+ * Designed specifically for Hero action rows & modals so buttons NEVER collapse into thin slivers on 540dp TV viewports.
+ */
+@Composable
+fun TvFocusButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    primary: Boolean = false,
+    selected: Boolean = false,
+    accentColor: Color = OnAirColors.Terracotta,
+    enabled: Boolean = true,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        label = "tvHeroBtnScale",
+    )
+
+    val bg = when {
+        !enabled -> OnAirColors.Surface.copy(alpha = 0.55f)
+        focused && primary -> accentColor
+        focused -> OnAirColors.FocusFill
+        primary -> accentColor.copy(alpha = 0.94f)
+        selected -> accentColor.copy(alpha = 0.24f)
+        else -> OnAirColors.SurfaceElevated.copy(alpha = 0.94f)
+    }
+    val borderWidth = if (focused) 2.5.dp else if (selected) 1.5.dp else 1.dp
+    val borderColor = when {
+        focused -> if (primary) OnAirColors.Cream else OnAirColors.Terracotta
+        selected -> accentColor
+        primary -> accentColor.copy(alpha = 0.9f)
+        else -> OnAirColors.Cream.copy(alpha = 0.18f)
+    }
+    val contentColor = when {
+        !enabled -> OnAirColors.Muted.copy(alpha = 0.5f)
+        primary -> Color.White
+        focused -> OnAirColors.Cream
+        else -> OnAirColors.Cream.copy(alpha = 0.94f)
+    }
+
+    Row(
+        modifier = modifier
+            .requiredHeightIn(min = 44.dp)
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(borderWidth, borderColor, RoundedCornerShape(10.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = enabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 14.sp,
+            fontWeight = if (primary || focused || selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Circular Android TV icon button (e.g. Refresh, Settings, Search) with bright terracotta D-pad focus ring
+ * and optional status dot (for available updates).
+ */
+@Composable
+fun TvCircularIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    showBadgeDot: Boolean = false,
+    badgeColor: Color = OnAirColors.Amber,
+    size: Dp = 40.dp,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.12f else 1f,
+        label = "tvCircleIconScale",
+    )
+
+    val bg = when {
+        focused -> OnAirColors.FocusFill
+        selected -> OnAirColors.Terracotta.copy(alpha = 0.24f)
+        else -> OnAirColors.SurfaceElevated.copy(alpha = 0.85f)
+    }
+    val borderWidth = if (focused) 2.5.dp else if (selected) 1.5.dp else 1.dp
+    val borderColor = when {
+        focused -> OnAirColors.Terracotta
+        selected -> OnAirColors.Terracotta.copy(alpha = 0.85f)
+        else -> OnAirColors.Border
+    }
+    val tint = when {
+        focused || selected -> OnAirColors.Cream
+        else -> OnAirColors.Cream.copy(alpha = 0.82f)
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(bg)
+            .border(borderWidth, borderColor, CircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(size * 0.50f),
+        )
+        if (showBadgeDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(8.dp)
+                    .background(badgeColor, CircleShape)
+            )
+        }
+    }
+}
+
+/**
+ * Floating Top-Right Android TV overlay toast (`Alignment.TopEnd`, `zIndex(50f)`).
+ * Auto-dismisses after [durationMs] (default 5 seconds) with a crisp terracotta border for errors.
+ */
+@Composable
+fun TvOverlayToast(
+    message: String?,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    durationMs: Long = 5000L,
+) {
+    if (message.isNullOrBlank()) return
+
+    LaunchedEffect(message, isError) {
+        delay(durationMs)
+        onDismiss()
+    }
+
+    val accent = if (isError) OnAirColors.Terracotta else OnAirColors.SageGreen
+    Row(
+        modifier = modifier
+            .zIndex(50f)
+            .widthIn(min = 240.dp, max = 440.dp)
+            .shadow(12.dp, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xF21E1B18))
+            .border(1.5.dp, accent, RoundedCornerShape(12.dp))
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (isError) Icons.Default.ErrorOutline else Icons.Default.Info,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = message,
+            color = OnAirColors.Cream,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = Icons.Default.Close,
+            contentDescription = "Dismiss",
+            tint = OnAirColors.Muted,
+            modifier = Modifier.size(16.dp),
         )
     }
 }

@@ -34,7 +34,9 @@ import {
   setItemPlayedStatus,
   TICKS_PER_SECOND,
 } from './playback';
+import { formatActivePlayerSummary } from './playerCatalog';
 import { IntegratedPlayerModal } from './playerModal';
+import { PlayerSetupWizard } from './setupWizard';
 import {
   createServerProfileId,
   defaultPlayerPreferences,
@@ -47,6 +49,8 @@ import {
 } from './storage';
 import type {
   DesktopPlayerPreferences,
+  DetectedExternalPlayer,
+  DiscoveredJellyfinServer,
   ExternalPlaybackStoppedEvent,
   SavedServerProfile,
   ServerProfileRole,
@@ -55,6 +59,33 @@ import type {
 } from './types';
 import { checkForAppUpdate, type UpdateCheckResult } from './updater';
 
+const PREVIEW_DISCOVERED_SERVERS: DiscoveredJellyfinServer[] = [
+  {
+    id: 'mock-lan-1',
+    name: 'Home Theater Jellyfin',
+    address: 'http://192.168.1.50:8096',
+  },
+];
+
+const PREVIEW_DETECTED_PLAYERS: DetectedExternalPlayer[] = [
+  {
+    preset: 'potplayer',
+    name: 'PotPlayer',
+    executablePath: 'C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe',
+    supportsIpcSync: false,
+    installed: true,
+    category: 'player',
+  },
+  {
+    preset: 'vlc',
+    name: 'VLC Media Player',
+    executablePath: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe',
+    supportsIpcSync: false,
+    installed: true,
+    category: 'player',
+  },
+];
+
 class OnAirStandaloneApp {
   private readonly root: HTMLElement;
   private session: StandaloneSession | null = null;
@@ -62,7 +93,9 @@ class OnAirStandaloneApp {
   private activeServerId: string | null = null;
   private playerPrefs: DesktopPlayerPreferences = defaultPlayerPreferences();
   private subtitleStyle: SubtitleStylePreferences = defaultSubtitleStyle();
+  private playerSetupCompleted = false;
   private deviceId = '';
+  private isPreviewMode = false;
   private latestDayPlan: DayPlanResponse | null = null;
   private latestUpdateInfo: UpdateCheckResult | null = null;
   private updateCheckScheduled = false;
@@ -72,6 +105,7 @@ class OnAirStandaloneApp {
   private pendingExternalPlans = new Map<string, Awaited<ReturnType<typeof requestPlaybackPlan>>>();
 
   private readonly playerModal: IntegratedPlayerModal;
+  private readonly playerSetupWizard: PlayerSetupWizard;
   private readonly detailModal: ItemDetailModal;
   private readonly settingsModal: DesktopSettingsModal;
   private readonly plannerModal: PlannerModalController;
@@ -84,6 +118,8 @@ class OnAirStandaloneApp {
 
   constructor(root: HTMLElement) {
     this.root = root;
+
+    this.playerSetupWizard = new PlayerSetupWizard();
 
     this.playerModal = new IntegratedPlayerModal({
       onPlaybackEndedOrClosed: () => {
@@ -107,16 +143,9 @@ class OnAirStandaloneApp {
     this.settingsModal = new DesktopSettingsModal({
       onSavePlayerPrefs: async (prefs) => {
         this.playerPrefs = prefs;
+        this.playerSetupCompleted = true;
         await this.persist();
-        const extLabel =
-          prefs.externalPreset === 'jmp' || prefs.externalPreset === 'jellyfin-media-player'
-            ? 'Jellyfin Media Player'
-            : prefs.externalPreset.toUpperCase();
-        this.showToast(
-          prefs.mode === 'integrated'
-            ? 'Playback set to Built-in Seamless Player'
-            : `Playback set to ${extLabel}`,
-        );
+        this.showToast(`Playback set to ${formatActivePlayerSummary(prefs)}`);
       },
       onUpdateServerUrls: async (localUrl, tailscaleUrl, activeUrl, kind) => {
         if (!this.session) return;
@@ -142,6 +171,9 @@ class OnAirStandaloneApp {
       },
       onRemoveServerProfile: async (profileId) => {
         await this.removeSavedServer(profileId);
+      },
+      onOpenPlayerWizard: () => {
+        void this.openPlayerSetupWizard();
       },
       onSignOut: () => {
         void this.signOut();
@@ -231,18 +263,22 @@ class OnAirStandaloneApp {
     this.deviceId = state.deviceId;
     this.playerPrefs = state.playerPrefs;
     this.subtitleStyle = state.subtitleStyle;
+    this.playerSetupCompleted = state.playerSetupCompleted;
     this.servers = state.servers;
     this.activeServerId = state.activeServerId;
     this.playerModal.setSubtitleStyle(this.subtitleStyle);
 
-    // Optional preview modes via ?preview=mock or ?preview=login for offline UI inspection.
+    // Optional preview modes via ?preview=mock | ?preview=login | ?preview=wizard for offline UI inspection.
     const params = new URLSearchParams(window.location.search);
-    if (params.get('preview') === 'login') {
+    const preview = params.get('preview');
+    if (preview === 'login') {
+      this.isPreviewMode = true;
       this.showLogin({ allowCancel: false });
       return;
     }
-    if (params.get('preview') === 'mock') {
-      await this.bootMockPreview();
+    if (preview === 'mock' || preview === 'wizard') {
+      this.isPreviewMode = true;
+      await this.bootMockPreview(preview === 'wizard');
       return;
     }
 
@@ -296,7 +332,7 @@ class OnAirStandaloneApp {
     this.activeServerId = created.id;
   }
 
-  private async bootMockPreview(): Promise<void> {
+  private async bootMockPreview(openWizard = false): Promise<void> {
     const { installMockJellyfinEnvironment } = await import('../preview/mockServer');
     installMockJellyfinEnvironment();
     const homeSession: StandaloneSession = {
@@ -330,6 +366,9 @@ class OnAirStandaloneApp {
     this.activeServerId = 'home-mock';
     this.session = homeSession;
     await this.enterWorkspace();
+    if (openWizard) {
+      await this.openPlayerSetupWizard();
+    }
   }
 
   private async persist(): Promise<void> {
@@ -339,7 +378,27 @@ class OnAirStandaloneApp {
       servers: this.servers,
       playerPrefs: this.playerPrefs,
       subtitleStyle: this.subtitleStyle,
+      playerSetupCompleted: this.playerSetupCompleted,
       deviceId: this.deviceId,
+    });
+  }
+
+  private async openPlayerSetupWizard(): Promise<void> {
+    await this.playerSetupWizard.open({
+      currentPrefs: this.playerPrefs,
+      detectedPlayersOverride: this.isPreviewMode ? PREVIEW_DETECTED_PLAYERS : undefined,
+      forceNativeMode: this.isPreviewMode || undefined,
+      onComplete: async (prefs) => {
+        this.playerPrefs = prefs;
+        this.playerSetupCompleted = true;
+        await this.persist();
+        this.renderWorkspace();
+        this.showToast(`Player ready: ${formatActivePlayerSummary(prefs)}`);
+      },
+      onSkip: async () => {
+        this.playerSetupCompleted = true;
+        await this.persist();
+      },
     });
   }
 
@@ -356,6 +415,9 @@ class OnAirStandaloneApp {
       initialRole: opts?.initialRole ?? 'home',
       savedServers: this.servers,
       allowCancel: Boolean(opts?.allowCancel && this.session),
+      discoverServersOverride: this.isPreviewMode
+        ? async () => PREVIEW_DISCOVERED_SERVERS
+        : undefined,
       onCancel: () => {
         if (this.session) {
           this.renderWorkspace();
@@ -481,6 +543,15 @@ class OnAirStandaloneApp {
     this.renderWorkspace();
     await this.refreshDayPlan(true);
 
+    // Show the Windows Player Setup Wizard once after first sign-in (focused on reliable external players).
+    if (!this.playerSetupCompleted && !this.isPreviewMode) {
+      window.setTimeout(() => {
+        if (!this.playerSetupCompleted && this.session) {
+          void this.openPlayerSetupWizard();
+        }
+      }, 220);
+    }
+
     // Background prefetch WeekPlan & MoviesPlan + preload all artwork into browser cache so tab/modal switches are instant.
     window.setTimeout(() => {
       void onAirApi
@@ -494,8 +565,7 @@ class OnAirStandaloneApp {
     }, 300);
 
     // Silent background check for newer GitHub Releases once per session.
-    const isMock = new URLSearchParams(window.location.search).get('preview') === 'mock';
-    if (!this.updateCheckScheduled && !isMock) {
+    if (!this.updateCheckScheduled && !this.isPreviewMode) {
       this.updateCheckScheduled = true;
       window.setTimeout(() => {
         void checkForAppUpdate()
@@ -540,6 +610,8 @@ class OnAirStandaloneApp {
       servers: this.servers,
       activeServerId: this.activeServerId,
       currentPrefs: this.playerPrefs,
+      detectedPlayersOverride: this.isPreviewMode ? PREVIEW_DETECTED_PLAYERS : undefined,
+      forceNativeMode: this.isPreviewMode || undefined,
       cachedUpdateInfo: this.latestUpdateInfo,
       focusSection,
     });

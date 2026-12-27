@@ -78,6 +78,9 @@ public sealed class ExternalPlayerService
         var localApp = roots.LocalAppData ?? string.Empty;
         var userProfile = roots.UserProfile ?? string.Empty;
 
+        // Ordered by direct-stream playback reliability so first-run Setup Wizard
+        // auto-preselects the best installed external player:
+        // mpv (IPC resume sync) -> PotPlayer -> VLC -> MPC-HC -> Jellyfin Media Player (client).
         var results = new List<DetectedExternalPlayerDto>
         {
             ResolveCatalogEntry(
@@ -101,21 +104,23 @@ public sealed class ExternalPlayerService
                 fileExists),
 
             ResolveCatalogEntry(
-                preset: "jmp",
-                name: "Jellyfin Media Player",
+                preset: "potplayer",
+                name: "PotPlayer",
                 supportsIpc: false,
-                category: "client",
-                downloadUrl: "https://github.com/jellyfin/jellyfin-media-player/releases",
-                description: "Official Jellyfin desktop client with built-in mpv playback and native Jellyfin sync. Opens directly into the Jellyfin app (for 1-click direct stream + IPC sync from On Air, use mpv).",
+                category: "player",
+                downloadUrl: "https://potplayer.daum.net/",
+                description: "Hardware-accelerated Windows video player with rich subtitle, audio, and HDR playback controls.",
                 candidates: new[]
                 {
-                    findOnPath("JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf86, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(pf, "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
-                    SafeCombine(localApp, "JellyfinMediaPlayer", "JellyfinMediaPlayer.exe"),
+                    findOnPath("PotPlayerMini64.exe"),
+                    findOnPath("PotPlayerMini.exe"),
+                    findOnPath("PotPlayer64.exe"),
+                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayer64.exe"),
+                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+                    SafeCombine(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+                    SafeCombine(pf86, "DAUM", "PotPlayer", "PotPlayer.exe"),
+                    SafeCombine(localApp, "Programs", "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
                 },
                 fileExists),
 
@@ -136,24 +141,6 @@ public sealed class ExternalPlayerService
                 fileExists),
 
             ResolveCatalogEntry(
-                preset: "potplayer",
-                name: "PotPlayer",
-                supportsIpc: false,
-                category: "player",
-                downloadUrl: "https://potplayer.daum.net/",
-                description: "Hardware-accelerated Windows video player with rich subtitle, audio, and HDR playback controls.",
-                candidates: new[]
-                {
-                    findOnPath("PotPlayerMini64.exe"),
-                    findOnPath("PotPlayerMini.exe"),
-                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
-                    SafeCombine(pf, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
-                    SafeCombine(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
-                    SafeCombine(localApp, "Programs", "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
-                },
-                fileExists),
-
-            ResolveCatalogEntry(
                 preset: "mpchc",
                 name: "MPC-HC",
                 supportsIpc: false,
@@ -169,6 +156,25 @@ public sealed class ExternalPlayerService
                     SafeCombine(pf, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"),
                     SafeCombine(pf86, "K-Lite Codec Pack", "MPC-HC", "mpc-hc.exe"),
                     SafeCombine(localApp, "Programs", "MPC-HC", "mpc-hc64.exe"),
+                },
+                fileExists),
+
+            ResolveCatalogEntry(
+                preset: "jmp",
+                name: "Jellyfin Media Player",
+                supportsIpc: false,
+                category: "client",
+                downloadUrl: "https://github.com/jellyfin/jellyfin-media-player/releases",
+                description: "Official Jellyfin desktop client with built-in mpv playback and native Jellyfin sync. Opens directly into the Jellyfin app (for 1-click direct stream + IPC sync from On Air, use mpv).",
+                candidates: new[]
+                {
+                    findOnPath("JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf86, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(pf, "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Programs", "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "Jellyfin", "Jellyfin Media Player", "JellyfinMediaPlayer.exe"),
+                    SafeCombine(localApp, "JellyfinMediaPlayer", "JellyfinMediaPlayer.exe"),
                 },
                 fileExists),
         };

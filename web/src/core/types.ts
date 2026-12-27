@@ -216,6 +216,7 @@ export interface UpsertShowRequest {
   preferredTimeOfDay: DayPart;
   airOffsetDays: number;
   runtimeOverrideMinutes: number | null;
+  constrainAiringWeekdays?: boolean;
 }
 
 export interface LibraryShowSearchItem {

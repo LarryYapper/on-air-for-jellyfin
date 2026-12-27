@@ -136,9 +136,8 @@ export function renderInspectorPanel(
   }
   airBtn.addEventListener('click', () => {
     if (isEnded || show.mode === 'airing') return;
-    const req = toUpsertRequest(show);
-    req.mode = 'airing';
-    callbacks.onUpdateShow(show.seriesId, req);
+    // Default Airing behavior is "On air day" (empty weekdays) unless user picks "Hold for days".
+    callbacks.onUpdateShow(show.seriesId, setAiringImmediate(show));
   });
 
   modeSeg.append(libBtn, airBtn);
@@ -210,6 +209,7 @@ export function renderInspectorPanel(
       const seedDay: IsoWeekday = highlightedDay ?? 6;
       req.weekdays = [seedDay];
       req.weekdayTimeSlots = { [seedDay]: [req.preferredTimeOfDay] };
+      req.constrainAiringWeekdays = true;
       callbacks.onUpdateShow(show.seriesId, req);
     });
 

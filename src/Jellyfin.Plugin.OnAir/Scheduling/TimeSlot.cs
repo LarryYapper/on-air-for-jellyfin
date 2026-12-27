@@ -64,9 +64,20 @@ public static class TimeSlotHelpers
 
     public static IsoWeekday ToIsoWeekday(DateOnly date)
     {
-        return date.DayOfWeek == DayOfWeek.Sunday
+        return ToIsoWeekday(date.DayOfWeek);
+    }
+
+    public static IsoWeekday ToIsoWeekday(DayOfWeek dayOfWeek)
+    {
+        return dayOfWeek == DayOfWeek.Sunday
             ? IsoWeekday.Sunday
-            : (IsoWeekday)(int)date.DayOfWeek;
+            : (IsoWeekday)(int)dayOfWeek;
+    }
+
+    public static IsoWeekday ShiftIsoWeekday(IsoWeekday weekday, int offsetDays)
+    {
+        var zeroBased = (((int)weekday - 1 + offsetDays) % 7 + 7) % 7;
+        return (IsoWeekday)(zeroBased + 1);
     }
 
     public static DateOnly GetIsoWeekStart(DateOnly date)

@@ -62,8 +62,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,7 +93,9 @@ import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.SessionState
 import dev.onair.data.SessionStore
 import dev.onair.data.SubtitleBackgroundPreset
+import dev.onair.data.SubtitleBorderStyle
 import dev.onair.data.SubtitleColorPreset
+import dev.onair.data.SubtitleEdgeKind
 import dev.onair.data.SubtitleSizePreset
 import dev.onair.data.SubtitleStylePrefs
 import dev.onair.ui.OnAirFocusableButton
@@ -502,17 +507,19 @@ private fun applySubtitleStyleToView(view: PlayerView, style: SubtitleStylePrefs
         SubtitleBackgroundPreset.TRANSLUCENT_BOX -> 0x99000000.toInt()
         SubtitleBackgroundPreset.SOLID_BOX -> 0xE6000000.toInt()
     }
-    val edgeType = when (style.background) {
-        SubtitleBackgroundPreset.DROP_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
-        else -> CaptionStyleCompat.EDGE_TYPE_NONE
+    val edgeType = when (style.effectiveEdgeKind()) {
+        SubtitleEdgeKind.OUTLINE -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+        SubtitleEdgeKind.SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        SubtitleEdgeKind.NONE -> CaptionStyleCompat.EDGE_TYPE_NONE
     }
+    val typeface = if (style.border.bold) Typeface.DEFAULT_BOLD else Typeface.SANS_SERIF
     val captionStyle = CaptionStyleCompat(
         style.color.colorArgb,
         bgColor,
         AndroidColor.TRANSPARENT,
         edgeType,
         AndroidColor.BLACK,
-        Typeface.SANS_SERIF,
+        typeface,
     )
     subView.setApplyEmbeddedStyles(false)
     subView.setApplyEmbeddedFontSizes(false)
@@ -880,6 +887,19 @@ private fun PlayerScreen(
                             SubtitleBackgroundPreset.TRANSLUCENT_BOX -> Color(0x99000000)
                             SubtitleBackgroundPreset.SOLID_BOX -> Color(0xE6000000)
                         }
+                        val previewShadow = when (subtitleStyle.effectiveEdgeKind()) {
+                            SubtitleEdgeKind.OUTLINE -> Shadow(
+                                color = Color.Black,
+                                offset = Offset(0f, 0f),
+                                blurRadius = if (subtitleStyle.border.bold) 6f else 4f,
+                            )
+                            SubtitleEdgeKind.SHADOW -> Shadow(
+                                color = Color.Black,
+                                offset = Offset(2f, 2f),
+                                blurRadius = 3f,
+                            )
+                            SubtitleEdgeKind.NONE -> null
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -891,6 +911,8 @@ private fun PlayerScreen(
                                 text = "Preview subtitle appearance",
                                 color = Color(subtitleStyle.color.colorArgb),
                                 fontSize = (subtitleStyle.size.sizeSp * 0.85f).sp,
+                                fontWeight = if (subtitleStyle.border.bold) FontWeight.Bold else FontWeight.Normal,
+                                style = TextStyle(shadow = previewShadow),
                                 modifier = Modifier
                                     .background(previewBg, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -919,6 +941,19 @@ private fun PlayerScreen(
                                     isTv = isTv,
                                     modifier = Modifier.weight(1f),
                                     onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(color = preset)) },
+                                )
+                            }
+                        }
+
+                        Text("BORDER / OUTLINE", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SubtitleBorderStyle.entries.forEach { preset ->
+                                OnAirFocusableButton(
+                                    label = preset.label,
+                                    selected = subtitleStyle.border == preset,
+                                    isTv = isTv,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(border = preset)) },
                                 )
                             }
                         }

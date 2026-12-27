@@ -20,6 +20,8 @@ import {
 import type {
   StandaloneSession,
   SubtitleBackground,
+  SubtitleBorderColor,
+  SubtitleBorderStyle,
   SubtitleBottomOffset,
   SubtitleColor,
   SubtitleFontFamily,
@@ -705,12 +707,18 @@ export class IntegratedPlayerModal {
           large: '17.5px',
           xlarge: '20.5px',
         };
-        const bgRules = getSubtitleBackgroundRules(st.background);
+        const bgRules = getSubtitleBackgroundRules(
+          st.background,
+          st.borderStyle ?? 'medium',
+          st.borderColor ?? 'black',
+        );
         previewSample.style.fontSize = sizeMap[st.size];
         previewSample.style.color = SUBTITLE_COLOR_CSS[st.color];
         previewSample.style.fontFamily = SUBTITLE_FONT_CSS[st.font];
         previewSample.style.backgroundColor = bgRules.backgroundColor;
         previewSample.style.textShadow = bgRules.textShadow;
+        previewSample.style.setProperty('-webkit-text-stroke', bgRules.webkitTextStroke);
+        previewSample.style.setProperty('paint-order', 'stroke fill');
       };
 
       const updateStyle = (patch: Partial<SubtitleStylePreferences>) => {
@@ -789,11 +797,32 @@ export class IntegratedPlayerModal {
           'Backdrop',
           () => this.subtitleStyle.background,
           [
-            { value: 'outline', label: 'Outline' },
+            { value: 'outline', label: 'None' },
             { value: 'translucent', label: 'Glass' },
             { value: 'solid', label: 'Solid' },
           ],
           (background) => updateStyle({ background }),
+        ),
+        buildStyleRow<SubtitleBorderStyle>(
+          'Border',
+          () => this.subtitleStyle.borderStyle ?? 'medium',
+          [
+            { value: 'none', label: 'None' },
+            { value: 'thin', label: 'Thin' },
+            { value: 'medium', label: 'Med' },
+            { value: 'thick', label: 'Thick' },
+          ],
+          (borderStyle) => updateStyle({ borderStyle }),
+        ),
+        buildStyleRow<SubtitleBorderColor>(
+          'Border Color',
+          () => this.subtitleStyle.borderColor ?? 'black',
+          [
+            { value: 'black', label: 'Black', swatch: '#000000' },
+            { value: 'dark', label: 'Dark', swatch: '#2c2824' },
+            { value: 'none', label: 'None' },
+          ],
+          (borderColor) => updateStyle({ borderColor }),
         ),
         buildStyleRow<SubtitleFontFamily>(
           'Font',

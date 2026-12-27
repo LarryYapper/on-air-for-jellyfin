@@ -62,6 +62,8 @@ export type SubtitleColor = 'white' | 'cream' | 'yellow';
 export type SubtitleBackground = 'outline' | 'translucent' | 'solid';
 export type SubtitleFontFamily = 'sans' | 'serif';
 export type SubtitleBottomOffset = 'low' | 'medium' | 'high';
+export type SubtitleBorderStyle = 'none' | 'thin' | 'medium' | 'thick';
+export type SubtitleBorderColor = 'black' | 'dark' | 'none';
 
 export interface SubtitleStylePreferences {
   size: SubtitleFontSize;
@@ -69,6 +71,14 @@ export interface SubtitleStylePreferences {
   background: SubtitleBackground;
   font: SubtitleFontFamily;
   bottomOffset: SubtitleBottomOffset;
+  borderStyle: SubtitleBorderStyle;
+  borderColor: SubtitleBorderColor;
+}
+
+export interface DiscoveredJellyfinServer {
+  id: string;
+  name: string;
+  address: string;
 }
 
 export interface ExternalLaunchRequest {
@@ -105,6 +115,7 @@ export interface DesktopHostBridge {
   readonly isNativeDesktop: boolean;
   loadState(): Promise<string | null>;
   saveState(json: string): Promise<void>;
+  discoverLocalServers(): Promise<DiscoveredJellyfinServer[]>;
   detectExternalPlayers(): Promise<DetectedExternalPlayer[]>;
   browseForPlayerExecutable(): Promise<string | null>;
   launchExternalPlayer(

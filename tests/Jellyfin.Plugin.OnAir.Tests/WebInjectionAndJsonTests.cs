@@ -235,5 +235,21 @@ public class WebInjectionAndJsonTests
         Assert.Contains("Movies/Schedule", scheduleMovie);
         Assert.Contains("Movies/Schedule/{movieId:guid}", unscheduleById);
         Assert.Contains("Movies/Schedule", unscheduleByQuery);
+
+        var setMoviePlayed = controllerType.GetMethod(nameof(OnAirController.SetMoviePlayed))!
+            .GetCustomAttributes<HttpPostAttribute>().Select(a => a.Template).ToList();
+        Assert.Contains("Movies/{movieId:guid}/Played", setMoviePlayed);
+    }
+
+    [Fact]
+    public void SetMoviePlayedRequest_DeserializesCamelCasePayload()
+    {
+        var parsedTrue = JsonSerializer.Deserialize<SetMoviePlayedRequestDto>("""{"played":true}""", OnAirController.CamelCaseJsonOptions);
+        var parsedFalse = JsonSerializer.Deserialize<SetMoviePlayedRequestDto>("""{"played":false}""", OnAirController.CamelCaseJsonOptions);
+
+        Assert.NotNull(parsedTrue);
+        Assert.True(parsedTrue!.Played);
+        Assert.NotNull(parsedFalse);
+        Assert.False(parsedFalse!.Played);
     }
 }

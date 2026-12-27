@@ -32,63 +32,86 @@ class ExternalPlayerLauncherTest {
     }
 
     @Test
-    fun buildMoonfinAndFindroidUris_matchExactDeepLinkSchemes() {
-        assertEquals(
-            "moonfin://play?id=ep-99&userId=usr-2",
-            ExternalPlayerLauncher.buildMoonfinUri("ep-99", "usr-2"),
-        )
-        assertEquals(
-            "moonfin://play?id=ep-99",
-            ExternalPlayerLauncher.buildMoonfinUri("ep-99", null),
-        )
-        assertEquals(
-            "jellyfin://item/mv-55",
-            ExternalPlayerLauncher.buildFindroidUri("mv-55"),
-        )
+    fun catalogDescriptorsForDevice_neverIncludesTvOnlyAppsOnPhone() {
+        val phoneCatalog = ExternalPlayerLauncher.catalogDescriptorsForDevice(isTv = false)
+        val phoneIds = phoneCatalog.map { it.id }.toSet()
+        assertFalse("Wholphin must NEVER appear on Android Phone", ExternalPlayerLauncher.CLIENT_WHOLPHIN in phoneIds)
+        assertTrue(phoneCatalog.none { it.isTvOnly })
+        assertTrue(ExternalPlayerLauncher.CLIENT_MPV in phoneIds)
+        assertTrue(ExternalPlayerLauncher.CLIENT_VLC in phoneIds)
+        assertTrue(ExternalPlayerLauncher.CLIENT_NOVA in phoneIds)
+        assertTrue(ExternalPlayerLauncher.CLIENT_JUST_PLAYER in phoneIds)
+
+        val tvCatalog = ExternalPlayerLauncher.catalogDescriptorsForDevice(isTv = true)
+        assertEquals(ExternalPlayerLauncher.CLIENT_WHOLPHIN, tvCatalog.first().id)
+        assertTrue(tvCatalog.any { it.id == ExternalPlayerLauncher.CLIENT_MPV })
+        assertTrue(tvCatalog.any { it.id == ExternalPlayerLauncher.CLIENT_VLC })
+        assertTrue(tvCatalog.none { it.id == ExternalPlayerLauncher.CLIENT_MX_FREE })
     }
 
     @Test
-    fun selectDefaultPlaybackChoice_tvDefaultsToWholphinWhenInstalledOtherwiseExoPlayer() {
+    fun selectDefaultPlaybackChoice_picksBestVerifiedExternalPlayerPerDevice() {
+        // Android TV with Wholphin installed -> Wholphin default
         val tvWithWholphin = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
             isTv = true,
-            installedClientIds = setOf(ExternalPlayerLauncher.CLIENT_WHOLPHIN, ExternalPlayerLauncher.CLIENT_MOONFIN),
+            installedClientIds = setOf(ExternalPlayerLauncher.CLIENT_WHOLPHIN, ExternalPlayerLauncher.CLIENT_VLC),
         )
         assertEquals(PlaybackMode.WHOLPHIN, tvWithWholphin.mode)
         assertEquals(ExternalPlayerLauncher.CLIENT_WHOLPHIN, tvWithWholphin.preferredClientId)
 
-        val tvWithoutWholphin = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
+        // Android TV without Wholphin, with VLC installed -> External VLC
+        val tvWithVlc = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
             isTv = true,
             installedClientIds = setOf(ExternalPlayerLauncher.CLIENT_VLC),
         )
-        assertEquals(PlaybackMode.INTEGRATED, tvWithoutWholphin.mode)
+        assertEquals(PlaybackMode.EXTERNAL, tvWithVlc.mode)
+        assertEquals(ExternalPlayerLauncher.CLIENT_VLC, tvWithVlc.preferredClientId)
+        assertEquals("org.videolan.vlc", tvWithVlc.externalPackage)
 
-        val phoneWithWholphin = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
+        // Android TV with no external players -> Built-in ExoPlayer
+        val tvNone = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
+            isTv = true,
+            installedClientIds = emptySet(),
+        )
+        assertEquals(PlaybackMode.INTEGRATED, tvNone.mode)
+
+        // Android Phone with Wholphin + mpv -> ignores Wholphin, picks mpv!
+        val phoneWithMpv = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
             isTv = false,
             installedClientIds = setOf(ExternalPlayerLauncher.CLIENT_WHOLPHIN, ExternalPlayerLauncher.CLIENT_MPV),
         )
-        assertEquals(PlaybackMode.INTEGRATED, phoneWithWholphin.mode)
+        assertEquals(PlaybackMode.EXTERNAL, phoneWithMpv.mode)
+        assertEquals(ExternalPlayerLauncher.CLIENT_MPV, phoneWithMpv.preferredClientId)
+        assertEquals("is.xyz.mpv", phoneWithMpv.externalPackage)
+
+        // Android Phone with only Wholphin (TV-only) -> ignores it, falls back to Built-in ExoPlayer
+        val phoneOnlyWholphin = ExternalPlayerLauncher.selectDefaultPlaybackChoice(
+            isTv = false,
+            installedClientIds = setOf(ExternalPlayerLauncher.CLIENT_WHOLPHIN),
+        )
+        assertEquals(PlaybackMode.INTEGRATED, phoneOnlyWholphin.mode)
     }
 
     @Test
-    fun knownClientsRegistry_includesAllRequiredJellyfinClientsAndExternalPlayers() {
+    fun knownClientsRegistry_containsOnlyVerifiedPlaybackPackages() {
         val allPackages = ExternalPlayerLauncher.ALL_KNOWN_CLIENTS.flatMap { it.packages }.toSet()
-        val expected = listOf(
+        listOf(
             "com.github.damontecres.wholphin",
-            "org.moonfin.androidtv",
-            "org.jellyfin.androidtv",
-            "org.jellyfin.mobile",
-            "dev.jdtech.jellyfin",
-            "com.fredrikburmester.streamyfin",
             "is.xyz.mpv",
             "org.videolan.vlc",
             "org.courville.nova",
             "com.brouken.player",
             "com.mxtech.videoplayer.pro",
             "com.mxtech.videoplayer.ad",
-        )
-        expected.forEach { pkg ->
-            assertTrue("Missing package $pkg in ALL_KNOWN_CLIENTS", pkg in allPackages)
+        ).forEach { pkg ->
+            assertTrue("Missing verified package $pkg", pkg in allPackages)
         }
+        // Broken third-party Jellyfin clients without working playback intents must not be listed
+        assertFalse("org.moonfin.androidtv" in allPackages)
+        assertFalse("dev.jdtech.jellyfin" in allPackages)
+        assertFalse("com.fredrikburmester.streamyfin" in allPackages)
+        assertFalse("org.jellyfin.mobile" in allPackages)
+        assertFalse("org.jellyfin.androidtv" in allPackages)
     }
 
     @Test

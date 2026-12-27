@@ -179,7 +179,8 @@ public sealed class JellyfinLibraryAdapter
                 SeriesStatus: item.Status?.ToString(),
                 TmdbId: GetProviderId(item, MetadataProvider.Tmdb),
                 Episodes: episodes,
-                NextUpEpisode: nextUp);
+                NextUpEpisode: nextUp,
+                AirDays: ExtractIsoAirDays(item.AirDays));
 
             result[item.Id] = snapshot;
             cache.Series[item.Id] = (snapshot, now);
@@ -496,8 +497,67 @@ public sealed class JellyfinLibraryAdapter
     }
 
     /// <summary>
+    /// Marks a Jellyfin movie as watched/unwatched for the authenticated user and invalidates snapshot cache.
+    /// </summary>
+    public bool SetMoviePlayed(
+        JellyfinUser user,
+        Guid movieId,
+        bool played,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId == Guid.Empty)
+        {
+            return false;
+        }
+
+        var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            ItemIds = [movieId],
+            IncludeItemTypes = [BaseItemKind.Movie],
+            Recursive = true
+        });
+
+        var movie = items.OfType<Movie>().FirstOrDefault();
+        if (movie is null)
+        {
+            return false;
+        }
+
+        var userData = _userDataManager.GetUserData(user, movie);
+        if (userData is null)
+        {
+            return false;
+        }
+
+        ApplyMoviePlayedState(userData, played, DateTime.UtcNow);
+        _userDataManager.SaveUserData(user, movie, userData, UserDataSaveReason.TogglePlayed, cancellationToken);
+        InvalidateUserCache(user.Id);
+        return true;
+    }
+
+    /// <summary>
+    /// Pure helper updating UserItemData played state cleanly (exposed for unit testing).
+    /// </summary>
+    public static void ApplyMoviePlayedState(UserItemData userData, bool played, DateTime utcNow)
+    {
+        var wasPlayed = userData.Played;
+        userData.Played = played;
+        userData.PlaybackPositionTicks = 0;
+
+        if (played)
+        {
+            userData.LastPlayedDate = utcNow;
+            if (!wasPlayed || userData.PlayCount <= 0)
+            {
+                userData.PlayCount = Math.Max(1, userData.PlayCount + (wasPlayed ? 0 : 1));
+            }
+        }
+    }
+
+    /// <summary>
     /// Searches or browses the user's accessible Jellyfin Movies library with optional
-    /// unwatched filtering, sorting (latest added, A-Z, release year, runtime), and pagination.
+    /// unwatched filtering, sorting (latest added, A-Z, release year, runtime), pagination,
+    /// and optional exclusion of movies already in the user's watchlist or scheduled for today/future.
     /// </summary>
     public List<LibraryMovieItemDto> SearchMovies(
         JellyfinUser user,
@@ -507,7 +567,8 @@ public sealed class JellyfinLibraryAdapter
         DateOnly localToday,
         bool unwatchedOnly = false,
         string? sortBy = null,
-        int skip = 0)
+        int skip = 0,
+        bool excludePlanned = false)
     {
         var clampedLimit = Math.Clamp(limit, 1, 100);
         var clampedSkip = Math.Max(0, skip);
@@ -534,12 +595,15 @@ public sealed class JellyfinLibraryAdapter
             _ => [(ItemSortBy.SortName, JellyfinSortOrder.Ascending)]
         };
 
+        var plannedIds = excludePlanned ? GetPlannedMovieIds(plan, localToday) : null;
+
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             IncludeItemTypes = [BaseItemKind.Movie],
             Recursive = true,
             SearchTerm = string.IsNullOrEmpty(trimmed) ? null : trimmed,
             IsPlayed = unwatchedOnly ? false : null,
+            ExcludeItemIds = plannedIds is { Count: > 0 } ? plannedIds.ToArray() : Array.Empty<Guid>(),
             StartIndex = clampedSkip > 0 ? clampedSkip : null,
             Limit = clampedLimit,
             OrderBy = orderBy
@@ -577,7 +641,61 @@ public sealed class JellyfinLibraryAdapter
             });
         }
 
-        return results;
+        return FilterLibraryMovies(results, plan, localToday, excludePlanned);
+    }
+
+    /// <summary>
+    /// Collects all movie IDs currently planned in the user's watchlist or scheduled for today/future.
+    /// </summary>
+    public static HashSet<Guid> GetPlannedMovieIds(WatchPlanData plan, DateOnly localToday)
+    {
+        var ids = new HashSet<Guid>();
+        if (plan.MovieWatchlist is not null)
+        {
+            foreach (var w in plan.MovieWatchlist)
+            {
+                if (w.MovieId != Guid.Empty)
+                {
+                    ids.Add(w.MovieId);
+                }
+            }
+        }
+
+        if (plan.ScheduledMovies is not null)
+        {
+            foreach (var s in plan.ScheduledMovies)
+            {
+                if (s.MovieId != Guid.Empty && s.Date >= localToday)
+                {
+                    ids.Add(s.MovieId);
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    /// <summary>
+    /// Pure helper filtering library movie browse results when excludePlanned is enabled.
+    /// </summary>
+    public static List<LibraryMovieItemDto> FilterLibraryMovies(
+        IEnumerable<LibraryMovieItemDto> movies,
+        WatchPlanData plan,
+        DateOnly localToday,
+        bool excludePlanned)
+    {
+        if (!excludePlanned)
+        {
+            return movies.ToList();
+        }
+
+        var plannedIds = GetPlannedMovieIds(plan, localToday);
+        if (plannedIds.Count == 0)
+        {
+            return movies.ToList();
+        }
+
+        return movies.Where(m => !plannedIds.Contains(m.MovieId)).ToList();
     }
 
     /// <summary>
@@ -914,7 +1032,8 @@ public sealed class JellyfinLibraryAdapter
                 SeriesStatus: item.Status?.ToString(),
                 TmdbId: GetProviderId(item, MetadataProvider.Tmdb),
                 Episodes: episodes,
-                NextUpEpisode: nextEp);
+                NextUpEpisode: nextEp,
+                AirDays: ExtractIsoAirDays(item.AirDays));
         }
 
         // 7. Movies: In-progress (Continue Watching) + Unwatched Favorites.
@@ -1153,6 +1272,16 @@ public sealed class JellyfinLibraryAdapter
         }
 
         return Math.Max(1, (int)Math.Round(TimeSpan.FromTicks(ticks.Value).TotalMinutes));
+    }
+
+    private static IReadOnlyList<IsoWeekday>? ExtractIsoAirDays(DayOfWeek[]? airDays)
+    {
+        if (airDays is null || airDays.Length == 0)
+        {
+            return null;
+        }
+
+        return airDays.Select(TimeSlotHelpers.ToIsoWeekday).Distinct().ToList();
     }
 
     private static string? GetImageTag(BaseItem item, ImageType type)

@@ -436,6 +436,60 @@ export function applyOptimisticWatchlistToggle(
 }
 
 /**
+ * Pure 0ms optimistic replanning of a scheduled movie from one evening date to another.
+ * Preserves the movie's per-date evening TV pause override cleanly.
+ */
+export function applyOptimisticMoveMovie(
+  data: MoviesPlanResponse,
+  movieId: string,
+  fromDate: string,
+  toDate: string,
+): MoviesPlanResponse {
+  if (fromDate === toDate) return data;
+  const all = [...data.tonight, ...data.tomorrow, ...data.upcoming];
+  const source = all.find((m) => m.movieId === movieId && m.date === fromDate);
+  if (!source) return data;
+
+  const withoutOld = applyOptimisticUnscheduleMovie(data, movieId, fromDate);
+  return applyOptimisticScheduleMovie(
+    withoutOld,
+    {
+      movieId: source.movieId,
+      title: source.title,
+      productionYear: source.productionYear,
+      runtimeMinutes: source.runtimeMinutes,
+      imageTag: source.imageTag,
+      isPlayed: source.isPlayed,
+    },
+    toDate,
+    source.pauseEveningTvOverride,
+  );
+}
+
+/**
+ * Pure 0ms optimistic update for marking a movie as watched or unwatched across
+ * Tonight, Tomorrow, Upcoming, and Watchlist.
+ */
+export function applyOptimisticSetMoviePlayed(
+  data: MoviesPlanResponse,
+  movieId: string,
+  played: boolean,
+): MoviesPlanResponse {
+  const mapScheduled = (list: ScheduledMovieView[]) =>
+    list.map((m) => (m.movieId === movieId ? { ...m, isPlayed: played } : m));
+
+  return {
+    ...data,
+    tonight: mapScheduled(data.tonight),
+    tomorrow: mapScheduled(data.tomorrow),
+    upcoming: mapScheduled(data.upcoming),
+    watchlist: data.watchlist.map((w) =>
+      w.movieId === movieId ? { ...w, isPlayed: played } : w,
+    ),
+  };
+}
+
+/**
  * Finds the next N completely clear evenings (no scheduled movie and ideally 0 evening TV shows).
  */
 export function findNextFreeEvenings(

@@ -22,6 +22,7 @@ public sealed class MainForm : Form
     private readonly AppStateStore _stateStore = new();
     private readonly ExternalPlayerService _externalPlayers = new();
     private readonly UpdateService _updateService = new();
+    private readonly ServerDiscoveryService _serverDiscovery = new();
     private readonly FullscreenStateHelper _fullscreen = new();
     private readonly WebView2 _webView = new();
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -251,6 +252,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        if (string.Equals(action, "discoverLocalServers", StringComparison.Ordinal))
+        {
+            _ = HandleDiscoverLocalServersAsync(requestId, payload);
+            return;
+        }
+
         try
         {
             object? result = action switch
@@ -298,6 +305,28 @@ public sealed class MainForm : Form
 
         _updateService.OpenExternalUrl(url);
         return true;
+    }
+
+    private async Task HandleDiscoverLocalServersAsync(string requestId, JsonNode? payload)
+    {
+        try
+        {
+            var timeoutMs = ServerDiscoveryService.DefaultTimeoutMs;
+            if (payload is JsonObject obj && obj["timeoutMs"] is JsonValue tv && tv.TryGetValue<int>(out var customMs))
+            {
+                timeoutMs = customMs;
+            }
+
+            var servers = await _serverDiscovery
+                .DiscoverLocalServersAsync(timeoutMs, _shutdownCts.Token)
+                .ConfigureAwait(false);
+
+            PostResponseOnUiThread(requestId, ok: true, result: servers);
+        }
+        catch (Exception ex)
+        {
+            PostResponseOnUiThread(requestId, ok: false, error: ex.Message);
+        }
     }
 
     private async Task HandleDownloadAndInstallUpdateAsync(string requestId, JsonNode? payload)

@@ -1,8 +1,8 @@
 ; Inno Setup Script for On Air for Jellyfin (Windows x64 Desktop Client)
-; Compile with: iscc /DMyAppVersion=2.1.0 scripts\windows\OnAir.iss
+; Compile with: iscc /DMyAppVersion=2.2.0 scripts\windows\OnAir.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.0"
+  #define MyAppVersion "2.2.0"
 #endif
 
 #define MyAppName "On Air"

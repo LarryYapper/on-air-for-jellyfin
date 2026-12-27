@@ -7,6 +7,7 @@ import {
   resolveBestServerUrl,
 } from './connection';
 import type {
+  DiscoveredJellyfinServer,
   SavedServerProfile,
   ServerProfileRole,
   StandaloneSession,
@@ -26,6 +27,7 @@ export interface LoginViewOptions {
   initialRole?: ServerProfileRole;
   savedServers?: SavedServerProfile[];
   allowCancel?: boolean;
+  discoverServersOverride?: () => Promise<DiscoveredJellyfinServer[]>;
   onCancel?: () => void;
   onSelectSavedServer?: (profileId: string) => void;
   onAuthenticated: (payload: LoginAuthenticatedPayload) => void;
@@ -39,8 +41,10 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   let pollTimer: number | null = null;
   let activeSecret: string | null = null;
   let activeQcBaseUrl: string | null = null;
+  let disposed = false;
 
   const stopPolling = () => {
+    disposed = true;
     if (pollTimer !== null) {
       window.clearInterval(pollTimer);
       pollTimer = null;
@@ -91,10 +95,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
       chip.type = 'button';
       const dot = el('span', `onair-server-dot is-${srv.role}`);
       dot.setAttribute('aria-hidden', 'true');
-      chip.append(
-        dot,
-        el('span', '', `${srv.label} (${srv.session.username})`),
-      );
+      chip.append(dot, el('span', '', `${srv.label} (${srv.session.username})`));
       chip.addEventListener('click', () => {
         stopPolling();
         options.onSelectSavedServer?.(srv.id);
@@ -109,7 +110,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   form.className = 'onair-login-form';
   form.noValidate = false;
 
-  // Server profile preset (Home Server vs Remote Server) + optional label
+  // Profile type toggle + optional label
   const profileRow = el('div', 'onair-profile-header-row');
   const roleGroup = el('div', 'onair-role-toggle');
   roleGroup.setAttribute('role', 'group');
@@ -136,7 +137,7 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
 
   profileRow.append(roleGroup, labelWrap);
 
-  // Structured URL pickers: Home (Local LAN) + Remote (Tailscale / Public)
+  // Structured URL pickers: BOTH Home (Local LAN) and Remote (Tailscale / Public) stay preserved on the same form.
   const localPicker = createServerUrlPicker({
     idPrefix: 'onair-local',
     label: 'Home Server (Local LAN)',
@@ -153,6 +154,102 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     initialUrl: options.initialTailscaleUrl,
     hostPlaceholder: '100.x.y.z or jf.example.com',
     defaultProtocol: 'http',
+  });
+
+  // Auto-Discovered Local Servers strip (Jellyfin UDP 7359 via Windows host bridge)
+  const canDiscover = Boolean(
+    options.discoverServersOverride || window.__onAirDesktop?.discoverLocalServers,
+  );
+  const discoveryBox = el('div', 'onair-discovery-box');
+  if (!canDiscover) {
+    discoveryBox.classList.add('is-hidden');
+  }
+
+  const discoveryHeader = el('div', 'onair-discovery-header');
+  const discoveryTitleWrap = el('div', 'onair-discovery-title-wrap');
+  const discoveryDot = el('span', 'onair-discovery-dot');
+  discoveryDot.setAttribute('aria-hidden', 'true');
+  const discoveryStatus = el('span', 'onair-discovery-title', 'Auto-Discovered Local Servers');
+  discoveryTitleWrap.append(discoveryDot, discoveryStatus);
+
+  const scanAgainBtn = el('button', 'onair-link-btn onair-discovery-scan-btn', 'Scan again');
+  scanAgainBtn.type = 'button';
+  discoveryHeader.append(discoveryTitleWrap, scanAgainBtn);
+
+  const discoveryBody = el('div', 'onair-discovery-list');
+  discoveryBox.append(discoveryHeader, discoveryBody);
+
+  const runDiscovery = async () => {
+    const discoverFn =
+      options.discoverServersOverride ?? window.__onAirDesktop?.discoverLocalServers;
+    if (!discoverFn) return;
+
+    scanAgainBtn.disabled = true;
+    scanAgainBtn.textContent = 'Scanning…';
+    discoveryBox.classList.add('is-scanning');
+    discoveryBody.replaceChildren(
+      el('span', 'onair-field-hint', 'Scanning local network for Jellyfin servers (UDP 7359)…'),
+    );
+
+    try {
+      const found = await discoverFn();
+      if (disposed) return;
+      discoveryBody.replaceChildren();
+
+      if (!found || found.length === 0) {
+        discoveryBody.appendChild(
+          el(
+            'span',
+            'onair-field-hint',
+            'No Jellyfin servers responded on your LAN — enter your Home or Remote address below.',
+          ),
+        );
+      } else {
+        for (const srv of found) {
+          const itemBtn = el('button', 'onair-discovery-item');
+          itemBtn.type = 'button';
+          const badge = el('span', 'onair-server-dot is-home');
+          badge.setAttribute('aria-hidden', 'true');
+          const textCol = el('span', 'onair-discovery-item-text');
+          textCol.append(
+            el('strong', '', srv.name || 'Jellyfin Server'),
+            el('span', 'onair-discovery-item-addr', srv.address),
+          );
+          const useTag = el('span', 'onair-discovery-use-tag', 'Fill Home URL');
+          itemBtn.append(badge, textCol, useTag);
+
+          itemBtn.addEventListener('click', () => {
+            // Auto-fill Home URL picker cleanly WITHOUT touching Remote / Tailscale URL!
+            localPicker.setUrl(srv.address);
+            if (!labelInput.value.trim() && srv.name) {
+              labelInput.value = srv.name;
+            }
+            selectedRole = 'home';
+            syncRoleUi(false);
+            discoveryBody
+              .querySelectorAll('.onair-discovery-item')
+              .forEach((n) => n.classList.remove('is-selected'));
+            itemBtn.classList.add('is-selected');
+          });
+          discoveryBody.appendChild(itemBtn);
+        }
+      }
+    } catch {
+      if (disposed) return;
+      discoveryBody.replaceChildren(
+        el('span', 'onair-field-hint', 'Could not scan LAN — enter your server address manually below.'),
+      );
+    } finally {
+      if (!disposed) {
+        discoveryBox.classList.remove('is-scanning');
+        scanAgainBtn.disabled = false;
+        scanAgainBtn.textContent = 'Scan again';
+      }
+    }
+  };
+
+  scanAgainBtn.addEventListener('click', () => {
+    void runDiscovery();
   });
 
   const syncRoleUi = (focusRelevant = false) => {
@@ -274,7 +371,12 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
 
   const setMode = (mode: 'password' | 'quickConnect') => {
     authMode = mode;
-    stopPolling();
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    activeSecret = null;
+    activeQcBaseUrl = null;
     setError(null);
     pwdTab.classList.toggle('is-active', mode === 'password');
     pwdTab.setAttribute('aria-selected', String(mode === 'password'));
@@ -347,7 +449,12 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
   });
 
   qcStartBtn.addEventListener('click', async () => {
-    stopPolling();
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    activeSecret = null;
+    activeQcBaseUrl = null;
     setError(null);
     const localUrl = localPicker.getUrl();
     const tailscaleUrl = remotePicker.getUrl();
@@ -415,10 +522,23 @@ export function renderLoginView(container: HTMLElement, options: LoginViewOption
     }
   });
 
-  form.append(profileRow, localPicker.root, remotePicker.root, modeTabs, pwdSection, qcSection, errorBanner);
+  form.append(
+    discoveryBox,
+    profileRow,
+    localPicker.root,
+    remotePicker.root,
+    modeTabs,
+    pwdSection,
+    qcSection,
+    errorBanner,
+  );
   card.append(brand, form);
   main.appendChild(card);
   container.appendChild(main);
+
+  if (canDiscover) {
+    void runDiscovery();
+  }
 
   return stopPolling;
 }

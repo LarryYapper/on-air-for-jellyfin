@@ -59,6 +59,8 @@ export class PlannerModalController {
   private mutationChain: Promise<void> = Promise.resolve();
   private transientNotice: string | null = null;
   private noticeTimer: number | null = null;
+  private savedMainScrollTop = 0;
+  private savedInspScrollTop = 0;
   private readonly sessionAddedIds = new Set<string>();
   private readonly callbacks: PlannerModalCallbacks;
 
@@ -66,17 +68,24 @@ export class PlannerModalController {
     this.callbacks = callbacks;
   }
 
-  public async open(initialTab: ModalTab = 'week'): Promise<void> {
-    this.activeTab = initialTab;
+  public async open(initialTab?: ModalTab): Promise<void> {
+    if (initialTab) {
+      this.activeTab = initialTab;
+    }
     this.mountDialog();
 
-    // Stale-while-revalidate: render cached week plan immediately (0ms!) and refresh silently in background.
+    // Instant 0ms SWR render from cached WeekPlan with zero spinner flash;
+    // only silently revalidate in background when cache is missing, stale, or >60s old.
     const cached = onAirApi.peekWeekPlan();
+    const isFresh = onAirApi.isWeekPlanFresh(60_000);
     const openSeq = this.mutationSeq;
     if (cached) {
       this.plan = cached;
-      preloadWeekPlanArtwork(cached);
       this.render();
+      this.restoreSavedScroll();
+      if (isFresh) {
+        return;
+      }
     } else {
       this.renderLoading();
     }
@@ -88,6 +97,7 @@ export class PlannerModalController {
       if (this.managedDialog && this.mutationSeq === openSeq) {
         this.plan = fresh;
         this.render();
+        if (!cached) this.restoreSavedScroll();
       }
     } catch {
       if (!this.plan) {
@@ -96,7 +106,26 @@ export class PlannerModalController {
     }
   }
 
+  private captureScrollPositions(): void {
+    const dialog = this.managedDialog?.element;
+    if (!dialog) return;
+    const main = dialog.querySelector<HTMLElement>('.onair-planner-main');
+    if (main) this.savedMainScrollTop = main.scrollTop;
+    const insp = dialog.querySelector<HTMLElement>('.onair-inspector-body');
+    if (insp) this.savedInspScrollTop = insp.scrollTop;
+  }
+
+  private restoreSavedScroll(): void {
+    const dialog = this.managedDialog?.element;
+    if (!dialog) return;
+    const main = dialog.querySelector<HTMLElement>('.onair-planner-main');
+    if (main && this.savedMainScrollTop > 0) main.scrollTop = this.savedMainScrollTop;
+    const insp = dialog.querySelector<HTMLElement>('.onair-inspector-body');
+    if (insp && this.savedInspScrollTop > 0) insp.scrollTop = this.savedInspScrollTop;
+  }
+
   public close(): void {
+    this.captureScrollPositions();
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
       this.searchTimer = null;

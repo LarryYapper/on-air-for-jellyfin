@@ -371,6 +371,7 @@ public sealed class OnAirController : ControllerBase
         [FromQuery] bool unwatchedOnly = false,
         [FromQuery] string? sortBy = null,
         [FromQuery] int skip = 0,
+        [FromQuery] bool? excludePlanned = null,
         [FromQuery] string? localDate = null,
         [FromQuery] int? tzOffsetMinutes = null,
         CancellationToken cancellationToken = default)
@@ -381,6 +382,7 @@ public sealed class OnAirController : ControllerBase
         }
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var effectiveExcludePlanned = ResolveExcludePlanned(query, unwatchedOnly, excludePlanned);
         var results = await _service.SearchMoviesAsync(
             user,
             query,
@@ -389,8 +391,19 @@ public sealed class OnAirController : ControllerBase
             unwatchedOnly,
             sortBy,
             skip,
+            effectiveExcludePlanned,
             cancellationToken).ConfigureAwait(false);
         return CamelOk(results);
+    }
+
+    public static bool ResolveExcludePlanned(string? query, bool unwatchedOnly, bool? excludePlanned)
+    {
+        if (excludePlanned.HasValue)
+        {
+            return excludePlanned.Value;
+        }
+
+        return unwatchedOnly && string.IsNullOrWhiteSpace(query);
     }
 
     [HttpGet("Movies")]
@@ -407,6 +420,48 @@ public sealed class OnAirController : ControllerBase
 
         var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
         var result = await _service.GetMoviesPlanAsync(user, today, cancellationToken).ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpPost("Movies/{movieId:guid}/Played")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SetMoviePlayed(
+        [FromRoute] Guid movieId,
+        [FromQuery] string? localDate,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        if (movieId == Guid.Empty)
+        {
+            return BadRequest(new { error = "Invalid movieId." });
+        }
+
+        var request = await ReadJsonBodyAsync<SetMoviePlayedRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
+        }
+
+        var today = ParseLocalDateOrDefault(localDate, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.SetMoviePlayedAsync(
+            user,
+            movieId,
+            request.Played,
+            today,
+            cancellationToken).ConfigureAwait(false);
+
+        if (result is null)
+        {
+            return NotFound(new { error = "Movie not found." });
+        }
+
         return CamelOk(result);
     }
 

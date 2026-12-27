@@ -1,6 +1,7 @@
 import type {
   DesktopHostBridge,
   DetectedExternalPlayer,
+  DiscoveredJellyfinServer,
   ExternalLaunchRequest,
   ExternalPlaybackStoppedEvent,
   UpdateDownloadProgressEvent,
@@ -112,6 +113,7 @@ export function initDesktopHostBridge(): DesktopHostBridge | null {
     isNativeDesktop: true,
     loadState: () => invoke<string | null>('loadState'),
     saveState: (json: string) => invoke<void>('saveState', { json }),
+    discoverLocalServers: () => invoke<DiscoveredJellyfinServer[]>('discoverLocalServers'),
     detectExternalPlayers: () => invoke<DetectedExternalPlayer[]>('detectExternalPlayers'),
     browseForPlayerExecutable: () => invoke<string | null>('browseForPlayerExecutable'),
     launchExternalPlayer: (request: ExternalLaunchRequest) =>

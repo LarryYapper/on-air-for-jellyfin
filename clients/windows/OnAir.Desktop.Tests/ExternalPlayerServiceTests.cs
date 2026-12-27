@@ -96,6 +96,9 @@ public sealed class ExternalPlayerServiceTests
             roots: roots);
 
         Assert.Equal(5, catalog.Count);
+        Assert.Equal(
+            new[] { "mpv", "potplayer", "vlc", "mpchc", "jmp" },
+            catalog.Select(p => p.Preset).ToArray());
         Assert.All(catalog, entry =>
         {
             Assert.False(entry.Installed);
@@ -424,6 +427,7 @@ public sealed class ExternalPlayerServiceTests
 
         var iss = File.ReadAllText(issPath);
         Assert.Contains("#ifndef MyAppVersion", iss);
+        Assert.Contains(@"#define MyAppVersion ""2.2.0""", iss);
         Assert.Contains("PrivilegesRequired=lowest", iss);
         Assert.Contains(@"DefaultDirName={localappdata}\Programs\On Air", iss);
         Assert.Contains(@"SetupIconFile=..\..\clients\windows\OnAir.Desktop\Assets\onair.ico", iss);
@@ -487,12 +491,12 @@ public sealed class ExternalPlayerServiceTests
     [Fact]
     public void UpdateService_VersionHelpers_ReturnCurrentVersionAndNormalizeMetadata()
     {
-        Assert.Equal("2.1.0", UpdateService.GetCurrentAppVersion());
-        Assert.Equal("2.1.0", UpdateService.NormalizeVersion("2.1.0"));
-        Assert.Equal("2.1.0", UpdateService.NormalizeVersion("v2.1.0"));
-        Assert.Equal("2.1.0", UpdateService.NormalizeVersion("2.1.0+abcdef123456"));
-        Assert.Equal("2.1.0", UpdateService.NormalizeVersion("2.1.0.0"));
-        Assert.Equal("2.1.3-rc.1", UpdateService.NormalizeVersion("v2.1.3-rc.1+build99"));
+        Assert.Equal("2.2.0", UpdateService.GetCurrentAppVersion());
+        Assert.Equal("2.2.0", UpdateService.NormalizeVersion("2.2.0"));
+        Assert.Equal("2.2.0", UpdateService.NormalizeVersion("v2.2.0"));
+        Assert.Equal("2.2.0", UpdateService.NormalizeVersion("2.2.0+abcdef123456"));
+        Assert.Equal("2.2.0", UpdateService.NormalizeVersion("2.2.0.0"));
+        Assert.Equal("2.2.3-rc.1", UpdateService.NormalizeVersion("v2.2.3-rc.1+build99"));
         Assert.Equal(string.Empty, UpdateService.NormalizeVersion("   "));
     }
 

@@ -6,7 +6,7 @@ import type {
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.1.0';
+export const CLIENT_VERSION = '2.2.0';
 export const DEVICE_NAME = 'Windows PC';
 export const DEFAULT_HTTP_PORT = '8096';
 

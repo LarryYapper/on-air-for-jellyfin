@@ -611,6 +611,7 @@ describe('On Air v2.1 UX improvements', () => {
 
       class FakeImage {
         public decoding = '';
+        public onload: (() => void) | null = null;
         private _src = '';
         public get src() {
           return this._src;
@@ -618,6 +619,7 @@ describe('On Air v2.1 UX improvements', () => {
         public set src(value: string) {
           this._src = value;
           loadedImages.push({ src: value, decoding: this.decoding });
+          setTimeout(() => this.onload?.(), 5);
         }
       }
 
@@ -631,7 +633,7 @@ describe('On Air v2.1 UX improvements', () => {
         'http://jellyfin.local:8096/a.jpg',
         'http://jellyfin.local:8096/b.jpg',
       ]);
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(loadedImages).toEqual([
         { src: 'http://jellyfin.local:8096/a.jpg', decoding: 'async' },
         { src: 'http://jellyfin.local:8096/b.jpg', decoding: 'async' },
@@ -640,7 +642,7 @@ describe('On Air v2.1 UX improvements', () => {
       // DayPlan: Today + Tomorrow posters + backdrops + readyWaitingShows
       loadedImages.length = 0;
       preloadDayPlanArtwork(makeDayPlan());
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(2000);
       const dayUrls = loadedImages.map((i) => i.src);
       expect(dayUrls.some((u) => u.includes('/Items/show-1/Images/Primary'))).toBe(true);
       expect(dayUrls.some((u) => u.includes('/Items/show-1/Images/Backdrop/0'))).toBe(true);
@@ -651,7 +653,7 @@ describe('On Air v2.1 UX improvements', () => {
       // WeekPlan: tracked, unassigned, waiting posters
       loadedImages.length = 0;
       preloadWeekPlanArtwork(makeWeekPlan());
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(2000);
       const weekUrls = loadedImages.map((i) => i.src);
       expect(weekUrls.some((u) => u.includes('/Items/show-1/Images/Primary') && u.includes('fillWidth=160'))).toBe(true);
       expect(weekUrls.some((u) => u.includes('/Items/watch-1/Images/Primary') && u.includes('fillWidth=96'))).toBe(true);
@@ -671,7 +673,7 @@ describe('On Air v2.1 UX improvements', () => {
           scheduledDates: [],
         },
       ]);
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(2000);
       const movieUrls = loadedImages.map((i) => i.src);
       expect(movieUrls.some((u) => u.includes('/Items/mov-1/Images/Primary'))).toBe(true);
       expect(movieUrls.some((u) => u.includes('/Items/mov-2/Images/Primary'))).toBe(true);

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Centered inside the 66dp adaptive icon safe zone (radius <= 33dp from 54,54) -->
+    <!-- Soft outer terracotta broadcast glow -->
+    <path
+        android:fillColor="#26E05A47"
+        android:pathData="M54,54m-27,0a27,27 0,1 1,54 0a27,27 0,1 1,-54 0" />
+    <!-- Warm halo ring matching images/logo.png -->
+    <path
+        android:fillColor="#4AE05A47"
+        android:pathData="M54,54m-20.5,0a20.5,20.5 0,1 1,41 0a20.5,20.5 0,1 1,-41 0" />
+    <!-- Core glowing terracotta On Air lamp -->
+    <path
+        android:fillColor="#E05A47"
+        android:pathData="M54,54m-13,0a13,13 0,1 1,26 0a13,13 0,1 1,-26 0" />
+    <!-- Subtle warm studio lamp sheen -->
+    <path
+        android:fillColor="#40FFF4EC"
+        android:pathData="M49.5,49.5m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0" />
+</vector>

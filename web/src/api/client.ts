@@ -1,3 +1,4 @@
+import { pauseImagePreloading, resumeImagePreloading } from '../core/imagePreloader';
 import { getLocalDateString, getLocalHour, getTzOffsetMinutes } from '../core/time';
 import type {
   AdminTmdbResponse,
@@ -158,8 +159,17 @@ export function playJellyfinItem(itemId: string, item?: DayPlanItem): void {
   openJellyfinItem(itemId, item);
 }
 
+let activeMutationCounter = 0;
+
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const url = `${getBaseUrl()}/${path.replace(/^\/+/, '')}`;
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isMutation = method !== 'GET';
+  const pauseToken = isMutation ? `api-mut-${++activeMutationCounter}` : null;
+  if (pauseToken) {
+    pauseImagePreloading(pauseToken);
+  }
+
   const headers: Record<string, string> = {
     ...(buildAuthHeaders() as Record<string, string>),
     ...(init.headers as Record<string, string> | undefined),
@@ -168,18 +178,24 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(url, { ...init, headers });
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const errBody = (await response.json()) as { error?: string; title?: string; detail?: string };
-      detail = errBody?.error ?? errBody?.detail ?? errBody?.title ?? '';
-    } catch {
-      // Ignore non-JSON error body.
+  try {
+    const response = await fetch(url, { ...init, headers });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const errBody = (await response.json()) as { error?: string; title?: string; detail?: string };
+        detail = errBody?.error ?? errBody?.detail ?? errBody?.title ?? '';
+      } catch {
+        // Ignore non-JSON error body.
+      }
+      throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status} on ${path}`);
     }
-    throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status} on ${path}`);
+    return (await response.json()) as T;
+  } finally {
+    if (pauseToken) {
+      resumeImagePreloading(pauseToken);
+    }
   }
-  return (await response.json()) as T;
 }
 
 function localContextParams(): URLSearchParams {
@@ -191,12 +207,22 @@ function localContextParams(): URLSearchParams {
   });
 }
 
-// Lightweight client-side stale-while-revalidate caches so reopening modals & typing search feels instant.
-let cachedWeekPlan: { data: WeekPlanResponse; fetchedAt: number } | null = null;
-let cachedMoviesPlan: { data: MoviesPlanResponse; fetchedAt: number } | null = null;
+// Stale-while-revalidate caches (5-minute memory) so switching TV Shows <-> Movies is 0ms instant
+// with zero loading spinner flashes and no redundant fetches.
+interface CachedPlan<T> {
+  data: T;
+  fetchedAt: number;
+  stale: boolean;
+}
+
+const PLAN_CACHE_TTL_MS = 5 * 60_000;
+const DEFAULT_REVALIDATE_AGE_MS = 60_000;
+const SEARCH_CACHE_TTL_MS = 5 * 60_000;
+
+let cachedWeekPlan: CachedPlan<WeekPlanResponse> | null = null;
+let cachedMoviesPlan: CachedPlan<MoviesPlanResponse> | null = null;
 const showSearchCache = new Map<string, { items: LibraryShowSearchItem[]; fetchedAt: number }>();
 const movieSearchCache = new Map<string, { items: LibraryMovieItem[]; fetchedAt: number }>();
-const SEARCH_CACHE_TTL_MS = 30_000;
 
 function trimSearchCache<T>(map: Map<string, T>, max = 24): void {
   if (map.size <= max) return;
@@ -204,13 +230,45 @@ function trimSearchCache<T>(map: Map<string, T>, max = 24): void {
   if (firstKey !== undefined) map.delete(firstKey);
 }
 
+function markWeekPlanStale(): void {
+  if (cachedWeekPlan) {
+    cachedWeekPlan.stale = true;
+  }
+}
+
+function markMoviesPlanStale(): void {
+  if (cachedMoviesPlan) {
+    cachedMoviesPlan.stale = true;
+  }
+}
+
 export const onAirApi = {
   peekWeekPlan(): WeekPlanResponse | null {
-    return cachedWeekPlan?.data ?? null;
+    if (!cachedWeekPlan) return null;
+    if (Date.now() - cachedWeekPlan.fetchedAt > PLAN_CACHE_TTL_MS) {
+      cachedWeekPlan = null;
+      return null;
+    }
+    return cachedWeekPlan.data;
+  },
+
+  isWeekPlanFresh(maxAgeMs = DEFAULT_REVALIDATE_AGE_MS): boolean {
+    if (!cachedWeekPlan || cachedWeekPlan.stale) return false;
+    return Date.now() - cachedWeekPlan.fetchedAt < maxAgeMs;
   },
 
   peekMoviesPlan(): MoviesPlanResponse | null {
-    return cachedMoviesPlan?.data ?? null;
+    if (!cachedMoviesPlan) return null;
+    if (Date.now() - cachedMoviesPlan.fetchedAt > PLAN_CACHE_TTL_MS) {
+      cachedMoviesPlan = null;
+      return null;
+    }
+    return cachedMoviesPlan.data;
+  },
+
+  isMoviesPlanFresh(maxAgeMs = DEFAULT_REVALIDATE_AGE_MS): boolean {
+    if (!cachedMoviesPlan || cachedMoviesPlan.stale) return false;
+    return Date.now() - cachedMoviesPlan.fetchedAt < maxAgeMs;
   },
 
   invalidateCaches(): void {
@@ -226,7 +284,7 @@ export const onAirApi = {
 
   async getWeekPlan(): Promise<WeekPlanResponse> {
     const res = await requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${localContextParams().toString()}`);
-    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
     return res;
   },
 
@@ -235,8 +293,8 @@ export const onAirApi = {
       `OnAir/Shows/${encodeURIComponent(seriesId)}?${localContextParams().toString()}`,
       { method: 'PUT', body: JSON.stringify(body) },
     );
-    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
-    cachedMoviesPlan = null;
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markMoviesPlanStale();
     showSearchCache.clear();
     return res;
   },
@@ -246,8 +304,8 @@ export const onAirApi = {
       `OnAir/Shows/${encodeURIComponent(seriesId)}/Status?${localContextParams().toString()}`,
       { method: 'PATCH', body: JSON.stringify({ status }) },
     );
-    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
-    cachedMoviesPlan = null;
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markMoviesPlanStale();
     showSearchCache.clear();
     return res;
   },
@@ -261,7 +319,7 @@ export const onAirApi = {
       `OnAir/Shows/${encodeURIComponent(seriesId)}/DismissUnassigned?${localContextParams().toString()}`,
       { method: 'POST' },
     );
-    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
     showSearchCache.clear();
     return res;
   },
@@ -271,8 +329,8 @@ export const onAirApi = {
       `OnAir/Shows/${encodeURIComponent(seriesId)}?${localContextParams().toString()}`,
       { method: 'DELETE' },
     );
-    cachedWeekPlan = { data: res, fetchedAt: Date.now() };
-    cachedMoviesPlan = null;
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markMoviesPlanStale();
     showSearchCache.clear();
     return res;
   },
@@ -293,17 +351,26 @@ export const onAirApi = {
   async searchMovies(
     query: string,
     limit = 36,
-    signalOrOpts?: AbortSignal | { unwatchedOnly?: boolean; sortBy?: MovieSortBy; skip?: number; signal?: AbortSignal },
+    signalOrOpts?:
+      | AbortSignal
+      | {
+          unwatchedOnly?: boolean;
+          excludePlanned?: boolean;
+          sortBy?: MovieSortBy;
+          skip?: number;
+          signal?: AbortSignal;
+        },
   ): Promise<LibraryMovieItem[]> {
     const opts =
       signalOrOpts && 'aborted' in signalOrOpts
         ? { signal: signalOrOpts }
         : (signalOrOpts ?? {});
     const unwatchedOnly = Boolean(opts.unwatchedOnly);
+    const excludePlanned = opts.excludePlanned ?? (unwatchedOnly && !query.trim());
     const sortBy: MovieSortBy = opts.sortBy ?? 'dateAdded';
     const skip = Math.max(0, opts.skip ?? 0);
 
-    const key = `${query.trim().toLowerCase()}|${limit}|${skip}|${unwatchedOnly ? 'u' : 'a'}|${sortBy}`;
+    const key = `${query.trim().toLowerCase()}|${limit}|${skip}|${unwatchedOnly ? 'u' : 'a'}|${excludePlanned ? 'ep' : 'ip'}|${sortBy}`;
     const hit = movieSearchCache.get(key);
     if (hit && Date.now() - hit.fetchedAt < SEARCH_CACHE_TTL_MS) {
       return hit.items;
@@ -312,6 +379,7 @@ export const onAirApi = {
     params.set('query', query);
     params.set('limit', String(limit));
     if (unwatchedOnly) params.set('unwatchedOnly', 'true');
+    if (excludePlanned) params.set('excludePlanned', 'true');
     if (sortBy) params.set('sortBy', sortBy);
     if (skip > 0) params.set('skip', String(skip));
 
@@ -325,7 +393,7 @@ export const onAirApi = {
 
   async getMoviesPlan(): Promise<MoviesPlanResponse> {
     const res = await requestJson<MoviesPlanResponse>(`OnAir/Movies?${localContextParams().toString()}`);
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
     return res;
   },
 
@@ -334,7 +402,7 @@ export const onAirApi = {
       `OnAir/Movies/Watchlist/${encodeURIComponent(movieId)}?${localContextParams().toString()}`,
       { method: 'PUT' },
     );
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
     movieSearchCache.clear();
     return res;
   },
@@ -344,7 +412,7 @@ export const onAirApi = {
       `OnAir/Movies/Watchlist/${encodeURIComponent(movieId)}?${localContextParams().toString()}`,
       { method: 'DELETE' },
     );
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
     movieSearchCache.clear();
     return res;
   },
@@ -365,8 +433,8 @@ export const onAirApi = {
       `OnAir/Movies/Schedule?${localContextParams().toString()}`,
       { method: 'PUT', body: JSON.stringify(payload) },
     );
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
-    cachedWeekPlan = null;
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markWeekPlanStale();
     movieSearchCache.clear();
     return res;
   },
@@ -378,8 +446,19 @@ export const onAirApi = {
       `OnAir/Movies/Schedule/${encodeURIComponent(movieId)}?${params.toString()}`,
       { method: 'DELETE' },
     );
-    cachedMoviesPlan = { data: res, fetchedAt: Date.now() };
-    cachedWeekPlan = null;
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markWeekPlanStale();
+    movieSearchCache.clear();
+    return res;
+  },
+
+  async setMoviePlayed(movieId: string, played: boolean): Promise<MoviesPlanResponse> {
+    const res = await requestJson<MoviesPlanResponse>(
+      `OnAir/Movies/${encodeURIComponent(movieId)}/Played?${localContextParams().toString()}`,
+      { method: 'POST', body: JSON.stringify({ played }) },
+    );
+    cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    markWeekPlanStale();
     movieSearchCache.clear();
     return res;
   },
@@ -389,8 +468,8 @@ export const onAirApi = {
       method: 'PUT',
       body: JSON.stringify(preferences),
     });
-    cachedWeekPlan = null;
-    cachedMoviesPlan = null;
+    markWeekPlanStale();
+    markMoviesPlanStale();
     return res;
   },
 

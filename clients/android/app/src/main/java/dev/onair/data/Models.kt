@@ -45,12 +45,36 @@ enum class SubtitleBackgroundPreset(val label: String) {
     SOLID_BOX("Solid Box"),
 }
 
+/**
+ * Platform-neutral caption edge kind so border styling can be unit tested without Media3 classes.
+ * PlayerActivity maps these to CaptionStyleCompat.EDGE_TYPE_* constants.
+ */
+enum class SubtitleEdgeKind { NONE, SHADOW, OUTLINE }
+
+@Serializable
+enum class SubtitleBorderStyle(val label: String, val edgeKind: SubtitleEdgeKind, val bold: Boolean) {
+    NONE("None", SubtitleEdgeKind.NONE, false),
+    THIN("Thin", SubtitleEdgeKind.SHADOW, false),
+    MEDIUM("Medium", SubtitleEdgeKind.OUTLINE, false),
+    THICK("Thick", SubtitleEdgeKind.OUTLINE, true),
+}
+
 @Serializable
 data class SubtitleStylePrefs(
     val size: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
     val color: SubtitleColorPreset = SubtitleColorPreset.WHITE,
     val background: SubtitleBackgroundPreset = SubtitleBackgroundPreset.DROP_SHADOW,
-)
+    val border: SubtitleBorderStyle = SubtitleBorderStyle.NONE,
+) {
+    /**
+     * Effective edge: an explicit font border wins; otherwise Drop Shadow backgrounds keep their classic shadow.
+     */
+    fun effectiveEdgeKind(): SubtitleEdgeKind = when {
+        border != SubtitleBorderStyle.NONE -> border.edgeKind
+        background == SubtitleBackgroundPreset.DROP_SHADOW -> SubtitleEdgeKind.SHADOW
+        else -> SubtitleEdgeKind.NONE
+    }
+}
 
 @Serializable
 data class ServerProfile(
@@ -101,6 +125,7 @@ data class SessionState(
     val deviceId: String = "",
     val playbackMode: PlaybackMode = PlaybackMode.INTEGRATED,
     val playbackModeConfigured: Boolean = false,
+    val playerSetupCompleted: Boolean = false,
     val preferredClientId: String = "",
     val externalPlayerPackage: String = "",
     val activeProfileSlot: ServerProfileSlot = ServerProfileSlot.HOME,
@@ -232,8 +257,102 @@ data class DayPlanItem(
 
 @Serializable
 data class WeekPlanResponse(
+    val localDate: String = "",
+    val weekStartDate: String = "",
+    val weekEndDate: String = "",
+    val currentIsoWeekday: Int = 1,
+    val cells: List<WeekCellItem> = emptyList(),
+    val daySummaries: List<WeekDaySummaryItem> = emptyList(),
+    val activeShows: List<TrackedShowItem> = emptyList(),
     val waitingShows: List<WaitingShowItem> = emptyList(),
+    val hasWaitingNewSeason: Boolean = false,
+) {
+    /** Alias matching the v2.2 UI contract (`shows`): all actively tracked shows on the weekly schedule. */
+    val shows: List<TrackedShowItem> get() = activeShows
+
+    fun cellsForWeekday(isoWeekday: Int): List<WeekCellItem> =
+        cells.filter { it.weekday == isoWeekday }.sortedBy { dayPartOrder(it.dayPart) }
+
+    fun summaryForWeekday(isoWeekday: Int): WeekDaySummaryItem? =
+        daySummaries.firstOrNull { it.weekday == isoWeekday }
+
+    companion object {
+        fun dayPartOrder(dayPart: String): Int = when (dayPart.lowercase()) {
+            "morning" -> 0
+            "afternoon" -> 1
+            else -> 2
+        }
+    }
+}
+
+@Serializable
+data class WeekCellItem(
+    val weekday: Int = 1,
+    val dayPart: String = "evening",
+    val totalRuntimeMinutes: Int = 0,
+    val budgetMinutes: Int = 0,
+    val entries: List<WeekGridEntryItem> = emptyList(),
+    val scheduledMovies: List<WeekMovieEntryItem> = emptyList(),
+    val hasMoviePause: Boolean = false,
 )
+
+@Serializable
+data class WeekGridEntryItem(
+    val seriesId: String = "",
+    val title: String = "",
+    val imageTag: String? = null,
+    val mode: String = "library",
+    val weekday: Int = 1,
+    val dayPart: String = "evening",
+    val effectiveRuntimeMinutes: Int = 0,
+    val isHiatus: Boolean = false,
+    val nextAirDate: String? = null,
+    val episodeCode: String? = null,
+    val airDate: String? = null,
+)
+
+@Serializable
+data class WeekMovieEntryItem(
+    val movieId: String = "",
+    val date: String = "",
+    val title: String = "",
+    val productionYear: Int? = null,
+    val runtimeMinutes: Int = 0,
+    val imageTag: String? = null,
+    val isPlayed: Boolean = false,
+    val effectivePauseEveningTv: Boolean = true,
+)
+
+@Serializable
+data class WeekDaySummaryItem(
+    val weekday: Int = 1,
+    val totalRuntimeMinutes: Int = 0,
+    val dailyBudgetMinutes: Int = 0,
+    val isOverBudget: Boolean = false,
+)
+
+@Serializable
+data class TrackedShowItem(
+    val seriesId: String = "",
+    val title: String = "",
+    val name: String = "",
+    val productionYear: Int? = null,
+    val imageTag: String? = null,
+    val mode: String = "library",
+    val status: String = "active",
+    val weekdays: List<Int> = emptyList(),
+    val preferredTimeOfDay: String = "evening",
+    val effectiveRuntimeMinutes: Int = 0,
+    val isEnded: Boolean = false,
+    val isHiatus: Boolean = false,
+    val nextAirDate: String? = null,
+    val nextEpisodeCode: String? = null,
+    val hasNewSeasonAvailable: Boolean = false,
+    val newEpisodeCode: String? = null,
+    val waitingReason: String? = null,
+) {
+    val displayTitle: String get() = title.ifBlank { name }
+}
 
 @Serializable
 data class WaitingShowItem(

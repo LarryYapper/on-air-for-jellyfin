@@ -32,6 +32,7 @@ class SessionStore(private val context: Context) {
         val DEVICE_ID = stringPreferencesKey("device_id")
         val PLAYBACK_MODE = stringPreferencesKey("playback_mode")
         val PLAYBACK_MODE_CONFIGURED = booleanPreferencesKey("playback_mode_configured")
+        val PLAYER_SETUP_COMPLETED = booleanPreferencesKey("player_setup_completed")
         val PREFERRED_CLIENT_ID = stringPreferencesKey("preferred_client_id")
         val EXTERNAL_PACKAGE = stringPreferencesKey("external_package")
         val ACTIVE_PROFILE_SLOT = stringPreferencesKey("active_profile_slot")
@@ -101,6 +102,7 @@ class SessionStore(private val context: Context) {
                 PlaybackMode.valueOf(p[Keys.PLAYBACK_MODE] ?: PlaybackMode.INTEGRATED.name)
             }.getOrDefault(PlaybackMode.INTEGRATED),
             playbackModeConfigured = p[Keys.PLAYBACK_MODE_CONFIGURED] ?: (p[Keys.PLAYBACK_MODE] != null),
+            playerSetupCompleted = p[Keys.PLAYER_SETUP_COMPLETED] ?: false,
             preferredClientId = p[Keys.PREFERRED_CLIENT_ID].orEmpty(),
             externalPlayerPackage = p[Keys.EXTERNAL_PACKAGE].orEmpty(),
             activeProfileSlot = activeSlot,
@@ -134,6 +136,7 @@ class SessionStore(private val context: Context) {
             p[Keys.DEVICE_ID] = synced.deviceId.ifBlank { "onair-android-${UUID.randomUUID()}" }
             p[Keys.PLAYBACK_MODE] = synced.playbackMode.name
             p[Keys.PLAYBACK_MODE_CONFIGURED] = synced.playbackModeConfigured
+            p[Keys.PLAYER_SETUP_COMPLETED] = synced.playerSetupCompleted
             p[Keys.PREFERRED_CLIENT_ID] = synced.preferredClientId
             p[Keys.EXTERNAL_PACKAGE] = synced.externalPlayerPackage
             p[Keys.ACTIVE_PROFILE_SLOT] = synced.activeProfileSlot.name

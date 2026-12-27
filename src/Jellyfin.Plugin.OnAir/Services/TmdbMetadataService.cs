@@ -109,6 +109,110 @@ public sealed class TmdbMetadataService
     }
 
     /// <summary>
+    /// Fast single-show summary lookup for interactive Airing mutations (e.g. adding or switching a show to Airing).
+    /// Returns immediately from cache when fresh; otherwise awaits ONLY the lightweight /tv/{id} call
+    /// up to <paramref name="maxWait"/> (never waiting on unrelated shows or heavy season episode lists),
+    /// and schedules full season episode enrichment in the background.
+    /// </summary>
+    public async Task<TmdbShowInfo?> WarmShowSummaryFastAsync(
+        string? tmdbId,
+        TimeSpan maxWait,
+        CancellationToken cancellationToken = default)
+    {
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(tmdbId))
+        {
+            return null;
+        }
+
+        var id = tmdbId.Trim();
+        var ttl = TimeSpan.FromHours(Math.Clamp(Plugin.Instance?.Configuration.TmdbCacheHours ?? 6, 1, 72));
+        var now = DateTime.UtcNow;
+
+        if (_cache.TryGetValue(id, out var cached) && now - cached.FetchedAtUtc < ttl)
+        {
+            if (!cached.HasSeasonEpisodes)
+            {
+                TriggerBackgroundSeasonRefresh(id, cached.Info, apiKey);
+            }
+
+            return cached.Info;
+        }
+
+        var summaryKey = $"{id}:0";
+        var summaryTask = _inflight.GetOrAdd(summaryKey, _k => Task.Run(async () =>
+        {
+            try
+            {
+                var summary = await GetShowAsync(id, apiKey, includeSeasonEpisodes: false, CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (summary is not null)
+                {
+                    TriggerBackgroundSeasonRefresh(id, summary, apiKey);
+                }
+
+                return summary;
+            }
+            finally
+            {
+                _inflight.TryRemove(summaryKey, out _);
+            }
+        }));
+
+        if (maxWait > TimeSpan.Zero)
+        {
+            try
+            {
+                await summaryTask.WaitAsync(maxWait, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Soft-timeout reached; background task still completes and warms the cache.
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Soft-timeout reached.
+            }
+        }
+
+        return _cache.TryGetValue(id, out var updated) ? updated.Info : null;
+    }
+
+    private void TriggerBackgroundSeasonRefresh(string tmdbId, TmdbShowInfo summaryInfo, string apiKey)
+    {
+        var latestSeasonNum = summaryInfo.NextEpisodeToAir?.SeasonNumber ?? summaryInfo.LastEpisodeToAir?.SeasonNumber;
+        if (latestSeasonNum is not > 0)
+        {
+            return;
+        }
+
+        var fullKey = $"{tmdbId}:1";
+        _inflight.GetOrAdd(fullKey, _k => Task.Run(async () =>
+        {
+            try
+            {
+                var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
+                client.Timeout = TimeSpan.FromSeconds(5);
+
+                var episodes = await FetchSeasonEpisodesAsync(client, tmdbId, latestSeasonNum.Value, apiKey, CancellationToken.None)
+                    .ConfigureAwait(false);
+                var enriched = summaryInfo with { RecentAndUpcomingEpisodes = episodes };
+                _cache[tmdbId] = new CacheEntry(enriched, DateTime.UtcNow, HasSeasonEpisodes: true);
+                return (TmdbShowInfo?)enriched;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "On Air: Background TMDB season enrichment failed for TV ID {TmdbId}.", tmdbId);
+                return summaryInfo;
+            }
+            finally
+            {
+                _inflight.TryRemove(fullKey, out _);
+            }
+        }));
+    }
+
+    /// <summary>
     /// Stale-while-revalidate TMDB fetch:
     /// - Returns immediately (0ms) when all requested IDs are fresh in memory cache.
     /// - Kicks off deduplicated background fetches (decoupled from caller timeout so the cache always warms up!)
@@ -274,7 +378,7 @@ public sealed class TmdbMetadataService
         try
         {
             var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
-            client.Timeout = TimeSpan.FromSeconds(includeSeasonEpisodes ? 8 : 4);
+            client.Timeout = TimeSpan.FromSeconds(includeSeasonEpisodes ? 5 : 3.5);
 
             using var showDoc = await SendTmdbJsonAsync(client, $"/tv/{Uri.EscapeDataString(tmdbId)}", apiKey, cancellationToken)
                 .ConfigureAwait(false);
@@ -289,49 +393,71 @@ public sealed class TmdbMetadataService
             var nextEp = ParseEpisode(root, "next_episode_to_air");
             var lastEp = ParseEpisode(root, "last_episode_to_air");
 
-            var episodes = new List<TmdbEpisodeInfo>();
-
-            // Fetch full latest season episode list only when requested (weekly grid / day plan),
-            // skipping the second HTTP hop during fast onboarding classification.
-            var latestSeasonNum = nextEp?.SeasonNumber ?? lastEp?.SeasonNumber;
-            if (includeSeasonEpisodes && latestSeasonNum is > 0)
-            {
-                using var seasonDoc = await SendTmdbJsonAsync(
-                    client,
-                    $"/tv/{Uri.EscapeDataString(tmdbId)}/season/{latestSeasonNum.Value}",
-                    apiKey,
-                    cancellationToken).ConfigureAwait(false);
-
-                if (seasonDoc is not null &&
-                    seasonDoc.RootElement.TryGetProperty("episodes", out var epArr) &&
-                    epArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var el in epArr.EnumerateArray())
-                    {
-                        var parsed = ParseEpisodeObject(el);
-                        if (parsed is not null)
-                        {
-                            episodes.Add(parsed);
-                        }
-                    }
-                }
-            }
-
-            var info = new TmdbShowInfo(
+            var summaryInfo = new TmdbShowInfo(
                 TmdbId: tmdbId,
                 Status: status,
                 NextEpisodeToAir: nextEp,
                 LastEpisodeToAir: lastEp,
-                RecentAndUpcomingEpisodes: episodes);
+                RecentAndUpcomingEpisodes: cached?.Info.RecentAndUpcomingEpisodes ?? []);
 
-            _cache[tmdbId] = new CacheEntry(info, now, includeSeasonEpisodes);
-            return info;
+            // Cache summary immediately after hop 1 so concurrent/subsequent calls get status, next/last air dates
+            // and hiatus placement right away without waiting for season episode lists.
+            _cache[tmdbId] = new CacheEntry(summaryInfo, now, HasSeasonEpisodes: false);
+
+            var latestSeasonNum = nextEp?.SeasonNumber ?? lastEp?.SeasonNumber;
+            if (!includeSeasonEpisodes || latestSeasonNum is not > 0)
+            {
+                if (latestSeasonNum is not > 0)
+                {
+                    _cache[tmdbId] = new CacheEntry(summaryInfo, now, HasSeasonEpisodes: true);
+                }
+
+                return summaryInfo;
+            }
+
+            var episodes = await FetchSeasonEpisodesAsync(client, tmdbId, latestSeasonNum.Value, apiKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            var fullInfo = summaryInfo with { RecentAndUpcomingEpisodes = episodes };
+            _cache[tmdbId] = new CacheEntry(fullInfo, DateTime.UtcNow, HasSeasonEpisodes: true);
+            return fullInfo;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogDebug(ex, "On Air: Failed TMDB lookup for TV ID {TmdbId}.", tmdbId);
-            return cached?.Info;
+            return _cache.TryGetValue(tmdbId, out var latestCached) ? latestCached.Info : cached?.Info;
         }
+    }
+
+    private static async Task<List<TmdbEpisodeInfo>> FetchSeasonEpisodesAsync(
+        HttpClient client,
+        string tmdbId,
+        int seasonNumber,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var episodes = new List<TmdbEpisodeInfo>();
+        using var seasonDoc = await SendTmdbJsonAsync(
+            client,
+            $"/tv/{Uri.EscapeDataString(tmdbId)}/season/{seasonNumber}",
+            apiKey,
+            cancellationToken).ConfigureAwait(false);
+
+        if (seasonDoc is not null &&
+            seasonDoc.RootElement.TryGetProperty("episodes", out var epArr) &&
+            epArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in epArr.EnumerateArray())
+            {
+                var parsed = ParseEpisodeObject(el);
+                if (parsed is not null)
+                {
+                    episodes.Add(parsed);
+                }
+            }
+        }
+
+        return episodes;
     }
 
     private static async Task<JsonDocument?> SendTmdbJsonAsync(

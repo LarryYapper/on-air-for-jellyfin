@@ -3,7 +3,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA" />
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <!-- Support both Android TV (D-pad) and Android Phone/Tablet (touch) in one universal APK -->
     <uses-feature
@@ -13,18 +16,13 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
-    <!-- Android 11+ package visibility for Jellyfin clients & external video player handoff -->
+    <!-- Android 11+ package visibility for verified external playback handoff (Wholphin TV + direct-stream video players) -->
     <queries>
-        <!-- Jellyfin Clients -->
+        <!-- Verified Android TV Jellyfin Client with real playback intent -->
         <package android:name="com.github.damontecres.wholphin" />
         <package android:name="com.github.damontecres.wholphin.debug" />
-        <package android:name="org.moonfin.androidtv" />
-        <package android:name="org.jellyfin.androidtv" />
-        <package android:name="org.jellyfin.mobile" />
-        <package android:name="dev.jdtech.jellyfin" />
-        <package android:name="com.fredrikburmester.streamyfin" />
 
-        <!-- External Direct-Stream Video Players -->
+        <!-- Direct-Stream External Video Players (Android Phone & Android TV) -->
         <package android:name="is.xyz.mpv" />
         <package android:name="org.videolan.vlc" />
         <package android:name="org.courville.nova" />
@@ -32,22 +30,10 @@
         <package android:name="com.mxtech.videoplayer.pro" />
         <package android:name="com.mxtech.videoplayer.ad" />
 
-        <!-- Deep-link & video handoff intents -->
+        <!-- Verified playback intents -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="wholphin" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="moonfin" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="jellyfin" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="streamyfin" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -58,7 +44,8 @@
     <application
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
@@ -74,6 +61,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <!-- Projectivy / Android TV Home Channel deep link (onair://play?itemId=... & onair://home) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="play"
+                    android:scheme="onair" />
+                <data
+                    android:host="home"
+                    android:scheme="onair" />
             </intent-filter>
         </activity>
 

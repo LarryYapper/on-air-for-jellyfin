@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.1.0"
+    private const val CLIENT_VERSION = "2.2.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -227,6 +227,7 @@ object JellyfinApiClient {
         unwatchedOnly: Boolean = true,
         sortBy: String = "dateAdded",
         limit: Int = 40,
+        excludePlanned: Boolean = shouldExcludePlanned(query, unwatchedOnly),
     ): Result<List<LibraryMovieItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val params = buildString {
@@ -234,6 +235,7 @@ object JellyfinApiClient {
                 append("&query=").append(enc(query.trim()))
                 append("&limit=").append(limit.coerceIn(1, 100))
                 append("&unwatchedOnly=").append(if (unwatchedOnly) "true" else "false")
+                append("&excludePlanned=").append(if (excludePlanned) "true" else "false")
                 if (sortBy.isNotBlank()) {
                     append("&sortBy=").append(enc(sortBy))
                 }
@@ -242,6 +244,31 @@ object JellyfinApiClient {
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) error("Movie library error (HTTP ${res.code})")
                 json.decodeFromString(ListSerializer(LibraryMovieItem.serializer()), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    /**
+     * Browse Unwatched (no search text) hides movies that are already scheduled or on the watchlist;
+     * explicitly searching by name still finds them.
+     */
+    fun shouldExcludePlanned(query: String, unwatchedOnly: Boolean): Boolean =
+        unwatchedOnly && query.isBlank()
+
+    suspend fun setMoviePlayed(
+        session: SessionState,
+        movieId: String,
+        played: Boolean,
+    ): Result<MoviesPlanResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = localContextQuery()
+            val payload = buildJsonObject { put("played", played) }.toString().toRequestBody(jsonType)
+            val req = authedRequest(session, "OnAir/Movies/${enc(movieId)}/Played?$query")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Could not update watched state (HTTP ${res.code})")
+                json.decodeFromString(MoviesPlanResponse.serializer(), res.body?.string().orEmpty())
             }
         }
     }

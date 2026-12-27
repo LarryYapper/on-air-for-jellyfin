@@ -1,3 +1,5 @@
+using Jellyfin.Plugin.OnAir.Scheduling;
+
 namespace Jellyfin.Plugin.OnAir.Models;
 
 /// <summary>
@@ -34,7 +36,8 @@ public sealed record SeriesSnapshot(
     string? SeriesStatus,
     string? TmdbId,
     IReadOnlyList<EpisodeSnapshot> Episodes,
-    EpisodeSnapshot? NextUpEpisode = null)
+    EpisodeSnapshot? NextUpEpisode = null,
+    IReadOnlyList<IsoWeekday>? AirDays = null)
 {
     public string GetDisplayTitle(TitleDisplayMode mode)
     {

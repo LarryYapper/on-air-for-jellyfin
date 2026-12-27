@@ -151,7 +151,8 @@ public static class WeekGridResolver
                         show,
                         airingEpisodes,
                         nextAirDate,
-                        localToday);
+                        localToday,
+                        series.AirDays);
 
                     var entry = new WeekGridEntryDto
                     {

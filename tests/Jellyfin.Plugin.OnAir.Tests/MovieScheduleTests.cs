@@ -1,5 +1,8 @@
+using Jellyfin.Plugin.OnAir.Api;
 using Jellyfin.Plugin.OnAir.Models;
 using Jellyfin.Plugin.OnAir.Scheduling;
+using Jellyfin.Plugin.OnAir.Services;
+using MediaBrowser.Controller.Entities;
 using Xunit;
 
 namespace Jellyfin.Plugin.OnAir.Tests;
@@ -190,5 +193,83 @@ public sealed class MovieScheduleTests
 
         // Next week's movie is excluded from the current ISO week grid
         Assert.Equal(1, week.Cells.Sum(c => c.ScheduledMovies.Count));
+    }
+
+    [Fact]
+    public void BrowseMovies_ExcludePlanned_HidesWatchlistedAndTodayOrFutureScheduled_KeepsPastAndSearch()
+    {
+        var watchlistedId = Guid.NewGuid();
+        var scheduledTodayId = Guid.NewGuid();
+        var scheduledFutureId = Guid.NewGuid();
+        var scheduledPastId = Guid.NewGuid();
+        var unplannedId = Guid.NewGuid();
+
+        var plan = new WatchPlanData
+        {
+            MovieWatchlist = [new WatchlistMovie { MovieId = watchlistedId }],
+            ScheduledMovies =
+            [
+                new ScheduledMovie { MovieId = scheduledTodayId, Date = Saturday },
+                new ScheduledMovie { MovieId = scheduledFutureId, Date = Saturday.AddDays(5) },
+                new ScheduledMovie { MovieId = scheduledPastId, Date = Saturday.AddDays(-2) }
+            ]
+        };
+
+        var library = new List<LibraryMovieItemDto>
+        {
+            new() { MovieId = watchlistedId, Title = "Watchlisted Movie", Name = "Watchlisted Movie" },
+            new() { MovieId = scheduledTodayId, Title = "Tonight Movie", Name = "Tonight Movie" },
+            new() { MovieId = scheduledFutureId, Title = "Future Movie", Name = "Future Movie" },
+            new() { MovieId = scheduledPastId, Title = "Past Movie", Name = "Past Movie" },
+            new() { MovieId = unplannedId, Title = "Fresh Unwatched", Name = "Fresh Unwatched" }
+        };
+
+        // Controller default resolution: true for unwatched browse with blank query, false when searching by name.
+        Assert.True(OnAirController.ResolveExcludePlanned(query: null, unwatchedOnly: true, excludePlanned: null));
+        Assert.True(OnAirController.ResolveExcludePlanned(query: "   ", unwatchedOnly: true, excludePlanned: null));
+        Assert.False(OnAirController.ResolveExcludePlanned(query: "Tonight", unwatchedOnly: true, excludePlanned: null));
+        Assert.False(OnAirController.ResolveExcludePlanned(query: null, unwatchedOnly: false, excludePlanned: null));
+        Assert.False(OnAirController.ResolveExcludePlanned(query: null, unwatchedOnly: true, excludePlanned: false));
+        Assert.True(OnAirController.ResolveExcludePlanned(query: "Tonight", unwatchedOnly: false, excludePlanned: true));
+
+        // excludePlanned = true hides watchlisted + today + future, keeps past + unplanned.
+        var filtered = JellyfinLibraryAdapter.FilterLibraryMovies(library, plan, Saturday, excludePlanned: true);
+        Assert.Equal([scheduledPastId, unplannedId], filtered.Select(m => m.MovieId).ToArray());
+
+        // excludePlanned = false (explicit name search) returns all movies.
+        var unfiltered = JellyfinLibraryAdapter.FilterLibraryMovies(library, plan, Saturday, excludePlanned: false);
+        Assert.Equal(5, unfiltered.Count);
+    }
+
+    [Fact]
+    public void SetMoviePlayed_ApplyMoviePlayedState_UpdatesPlayedFlagPositionCountAndTimestamp()
+    {
+        var userData = new UserItemData
+        {
+            Key = "movie-key",
+            Played = false,
+            PlayCount = 0,
+            PlaybackPositionTicks = 123_456_789L
+        };
+        var now = new DateTime(2026, 12, 26, 21, 0, 0, DateTimeKind.Utc);
+
+        JellyfinLibraryAdapter.ApplyMoviePlayedState(userData, played: true, now);
+        Assert.True(userData.Played);
+        Assert.Equal(0, userData.PlaybackPositionTicks);
+        Assert.Equal(1, userData.PlayCount);
+        Assert.Equal(now, userData.LastPlayedDate);
+
+        // Marking played again does not double-increment PlayCount.
+        var later = now.AddMinutes(5);
+        JellyfinLibraryAdapter.ApplyMoviePlayedState(userData, played: true, later);
+        Assert.True(userData.Played);
+        Assert.Equal(1, userData.PlayCount);
+        Assert.Equal(later, userData.LastPlayedDate);
+
+        // Marking unwatched resets Played and PlaybackPositionTicks cleanly.
+        userData.PlaybackPositionTicks = 999L;
+        JellyfinLibraryAdapter.ApplyMoviePlayedState(userData, played: false, later);
+        Assert.False(userData.Played);
+        Assert.Equal(0, userData.PlaybackPositionTicks);
     }
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.onair.jellyfin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20100
-        versionName = "2.1.0"
+        versionCode = 20200
+        versionName = "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -71,6 +71,9 @@ dependencies {
 
     // Compose for Android TV (10-foot D-pad focus & typography)
     implementation("androidx.tv:tv-material:1.0.0")
+
+    // Android TV / Projectivy Launcher Home Preview Channel ("On Air — Today")
+    implementation("androidx.tvprovider:tvprovider:1.0.0")
 
     // Integrated Seamless Video Player (AndroidX Media3 / ExoPlayer)
     implementation("androidx.media3:media3-exoplayer:1.4.1")

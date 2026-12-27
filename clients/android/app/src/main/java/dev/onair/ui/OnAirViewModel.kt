@@ -13,6 +13,12 @@ import dev.onair.data.AppUpdateInfo
 import dev.onair.data.ConnectionKind
 import dev.onair.data.DayPlanItem
 import dev.onair.data.DayPlanResponse
+import dev.onair.data.DiscoveredServer
+import dev.onair.data.ServerDiscovery
+import dev.onair.data.WeekPlanResponse
+import dev.onair.playback.TvChannelSync
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.LibraryMovieItem
 import dev.onair.data.PlaybackMode
@@ -37,10 +43,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
 import java.io.File
+import java.net.URLEncoder
 
 enum class AppNavTab {
     ON_AIR,
+    WEEK,
     MOVIES,
     WAITING,
     SETTINGS,
@@ -73,7 +86,37 @@ data class OnAirUiState(
     val updateBannerDismissed: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val updateDownloadProgress: Int? = null,
+    val isTv: Boolean = false,
+    val weekPlan: WeekPlanResponse? = null,
+    val isLoadingWeek: Boolean = false,
+    val discoveredServers: List<DiscoveredServer> = emptyList(),
+    val isScanningServers: Boolean = false,
+    val showPlayerSetupWizard: Boolean = false,
+    val hiddenBrowseMovieIds: Set<String> = emptySet(),
 ) {
+    /** True while the first-run (or re-opened) External Player Setup Wizard must be displayed. */
+    val needsPlayerSetup: Boolean
+        get() = session.isAuthenticated && (!session.playerSetupCompleted || showPlayerSetupWizard)
+
+    /**
+     * Browse list with already planned / watchlisted / watched movies hidden when the user is browsing
+     * the plain "Unwatched" library (backend also excludes them; this keeps the UI instantly in sync).
+     */
+    val visibleBrowseMovies: List<LibraryMovieItem>
+        get() {
+            if (!movieUnwatchedOnly) return browseMovies
+            val plannedIds = (scheduledMovies.map { it.movieId } + watchlistMovies.map { it.movieId }).toSet()
+            val plainBrowse = movieQuery.isBlank()
+            return browseMovies.filter { mv ->
+                when {
+                    mv.isPlayed -> false
+                    mv.movieId in hiddenBrowseMovieIds -> false
+                    plainBrowse && (mv.inWatchlist || mv.scheduledDates.isNotEmpty() || mv.movieId in plannedIds) -> false
+                    else -> true
+                }
+            }
+        }
+
     val visibleReadyWaitingShows: List<WaitingShowItem>
         get() {
             val fromDay = dayPlan?.readyWaitingShows.orEmpty()
@@ -89,6 +132,8 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
     private var qcPollJob: Job? = null
     private var browseMoviesJob: Job? = null
+    private var discoveryJob: Job? = null
+    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
     private val preloadedImageUrls = LinkedHashSet<String>()
 
     init {
@@ -105,7 +150,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ctx = getApplication<Application>().applicationContext
             val isTv = isTelevisionDevice()
-            val detectedClients = ExternalPlayerLauncher.detectAllClients(ctx)
+            val detectedClients = ExternalPlayerLauncher.getCatalogForDevice(ctx, isTv)
             val wholphinInstalled = detectedClients.any {
                 it.descriptor.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN && it.isInstalled
             }
@@ -115,10 +160,9 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
             var saved = store.loadOrInitDeviceId()
 
-            // Smart First-Launch Auto-Selection: Android TV defaults to Wholphin when installed (ExoPlayer fallback).
+            // Smart First-Launch Auto-Selection: prefers best installed external player for this device (ExoPlayer fallback).
             if (!saved.playbackModeConfigured) {
-                val installedIds = detectedClients.filter { it.isInstalled }.map { it.descriptor.id }.toSet()
-                val defaultChoice = ExternalPlayerLauncher.selectDefaultPlaybackChoice(isTv, installedIds)
+                val defaultChoice = ExternalPlayerLauncher.selectDefaultPlaybackChoice(isTv, detectedClients)
                 saved = saved.copy(
                     playbackMode = defaultChoice.mode,
                     preferredClientId = defaultChoice.preferredClientId,
@@ -132,6 +176,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isBooting = true,
                     session = saved,
+                    isTv = isTv,
                     wholphinInstalled = wholphinInstalled,
                     installedPlayers = externalPlayers,
                     detectedClients = detectedClients,
@@ -152,7 +197,8 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun resolveAndConnectSession(saved: SessionState) {
-        val preferRemote = saved.activeProfileSlot == ServerProfileSlot.REMOTE
+        // Unified login: Home LAN is always tried first; Remote / Tailscale is the automatic failover.
+        val preferRemote = false
         val resolved = ServerConnectionResolver.resolveBestEndpoint(
             localUrlRaw = saved.localUrl.ifBlank { if (!preferRemote) saved.activeUrl else "" },
             tailscaleUrlRaw = saved.tailscaleUrl.ifBlank { if (preferRemote) saved.activeUrl else "" },
@@ -182,7 +228,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDetectedClients() {
         val ctx = getApplication<Application>().applicationContext
-        val detected = ExternalPlayerLauncher.detectAllClients(ctx)
+        val detected = ExternalPlayerLauncher.getCatalogForDevice(ctx, isTelevisionDevice())
         val wholphinInstalled = detected.any {
             it.descriptor.id == ExternalPlayerLauncher.CLIENT_WHOLPHIN && it.isInstalled
         }
@@ -210,6 +256,77 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         if (tab == AppNavTab.SETTINGS) {
             refreshDetectedClients()
         }
+        if (tab == AppNavTab.WEEK) {
+            refreshWeekPlan()
+        }
+    }
+
+    fun refreshWeekPlan() {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated || session.activeUrl.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingWeek = _uiState.value.weekPlan == null) }
+            JellyfinApiClient.getWeekPlan(session).onSuccess { week ->
+                _uiState.update { it.copy(weekPlan = week, waitingShows = week.waitingShows, isLoadingWeek = false) }
+                preloadWaitingArtwork(session.activeUrl, week.waitingShows)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isLoadingWeek = false, errorMessage = "Could not load weekly planner: ${err.message.orEmpty()}")
+                }
+            }
+        }
+    }
+
+    // --- LAN auto-discovery (Jellyfin UDP 7359) ---
+    fun discoverServers() {
+        if (_uiState.value.isScanningServers) return
+        discoveryJob?.cancel()
+        discoveryJob = viewModelScope.launch {
+            _uiState.update { it.copy(isScanningServers = true) }
+            val found = runCatching {
+                withContext(Dispatchers.IO) { ServerDiscovery.discoverLocalServers() }
+            }.getOrDefault(emptyList())
+            _uiState.update { it.copy(discoveredServers = found, isScanningServers = false) }
+        }
+    }
+
+    // --- First-run / re-openable External Player Setup Wizard ---
+    fun openPlayerSetupWizard() {
+        refreshDetectedClients()
+        _uiState.update { it.copy(showPlayerSetupWizard = true) }
+    }
+
+    fun completePlayerSetup(mode: PlaybackMode, preferredClientId: String, externalPackage: String) {
+        viewModelScope.launch {
+            val updated = _uiState.value.session.copy(
+                playbackMode = mode,
+                playbackModeConfigured = true,
+                preferredClientId = preferredClientId,
+                externalPlayerPackage = externalPackage,
+                playerSetupCompleted = true,
+            )
+            store.save(updated)
+            val label = when (mode) {
+                PlaybackMode.INTEGRATED -> "Built-in Seamless Player"
+                PlaybackMode.EXTERNAL -> _uiState.value.installedPlayers.firstOrNull { it.packageName == externalPackage }?.displayName
+                    ?: ExternalPlayerLauncher.descriptorById(preferredClientId)?.displayName
+                    ?: "External Player"
+                else -> ExternalPlayerLauncher.descriptorById(preferredClientId)?.displayName ?: "Jellyfin client"
+            }
+            _uiState.update {
+                it.copy(
+                    session = updated,
+                    showPlayerSetupWizard = false,
+                    statusBanner = "Active player: $label",
+                )
+            }
+        }
+    }
+
+    /** Closes the wizard keeping the current playback choice (marks setup as completed so it never nags again). */
+    fun skipPlayerSetup() {
+        val s = _uiState.value.session
+        completePlayerSetup(s.playbackMode, s.preferredClientId, s.externalPlayerPackage)
     }
 
     fun clearBanner() {
@@ -226,6 +343,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             dayRes.onSuccess { plan ->
                 _uiState.update { it.copy(dayPlan = plan, isLoading = false) }
                 preloadDayPlanArtwork(session.activeUrl, plan)
+                syncTvChannel(session, plan)
             }.onFailure { err ->
                 val msg = err.message.orEmpty()
                 if (msg.contains("401")) {
@@ -246,7 +364,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             // Refresh Waiting, Movies, and Recently Added Unwatched Movies quietly in background + preload artwork
             launch {
                 JellyfinApiClient.getWeekPlan(session).onSuccess { week ->
-                    _uiState.update { it.copy(waitingShows = week.waitingShows) }
+                    _uiState.update { it.copy(waitingShows = week.waitingShows, weekPlan = week) }
                     preloadWaitingArtwork(session.activeUrl, week.waitingShows)
                 }
             }
@@ -271,7 +389,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     sortBy = cur.movieSortBy,
                     limit = 36,
                 ).onSuccess { list ->
-                    _uiState.update { it.copy(browseMovies = list, isLoadingBrowseMovies = false) }
+                    _uiState.update { it.copy(browseMovies = list, isLoadingBrowseMovies = false, hiddenBrowseMovieIds = emptySet()) }
                     preloadLibraryMoviesArtwork(session.activeUrl, list)
                 }
             }
@@ -302,7 +420,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 sortBy = sortBy,
                 limit = 40,
             ).onSuccess { items ->
-                _uiState.update { it.copy(browseMovies = items, isLoadingBrowseMovies = false) }
+                _uiState.update { it.copy(browseMovies = items, isLoadingBrowseMovies = false, hiddenBrowseMovieIds = emptySet()) }
                 preloadLibraryMoviesArtwork(session.activeUrl, items)
             }.onFailure { err ->
                 _uiState.update {
@@ -318,6 +436,8 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     fun scheduleMovie(movieId: String, isoDate: String) {
         val session = _uiState.value.session
         if (!session.isAuthenticated) return
+        // Optimistic: planned movies disappear from "Browse Unwatched" immediately.
+        _uiState.update { it.copy(hiddenBrowseMovieIds = it.hiddenBrowseMovieIds + movieId) }
         viewModelScope.launch {
             JellyfinApiClient.scheduleMovie(session, movieId, isoDate)
                 .onSuccess { movies ->
@@ -331,7 +451,12 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     refreshAfterMovieMutation()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(errorMessage = err.message ?: "Could not schedule movie.") }
+                    _uiState.update {
+                        it.copy(
+                            hiddenBrowseMovieIds = it.hiddenBrowseMovieIds - movieId,
+                            errorMessage = err.message ?: "Could not schedule movie.",
+                        )
+                    }
                 }
         }
     }
@@ -360,6 +485,9 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleMovieWatchlist(movieId: String, currentlyInWatchlist: Boolean) {
         val session = _uiState.value.session
         if (!session.isAuthenticated) return
+        if (!currentlyInWatchlist) {
+            _uiState.update { it.copy(hiddenBrowseMovieIds = it.hiddenBrowseMovieIds + movieId) }
+        }
         viewModelScope.launch {
             val res = if (currentlyInWatchlist) {
                 JellyfinApiClient.removeMovieFromWatchlist(session, movieId)
@@ -381,6 +509,108 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Marks a movie as watched / unwatched on Jellyfin (optimistic UI + refresh). */
+    fun toggleMovieWatched(movieId: String, played: Boolean) {
+        val session = _uiState.value.session
+        if (!session.isAuthenticated) return
+        _uiState.update { s ->
+            s.copy(
+                browseMovies = s.browseMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
+                scheduledMovies = s.scheduledMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
+                watchlistMovies = s.watchlistMovies.map { if (it.movieId == movieId) it.copy(isPlayed = played) else it },
+                hiddenBrowseMovieIds = if (played) s.hiddenBrowseMovieIds + movieId else s.hiddenBrowseMovieIds - movieId,
+            )
+        }
+        viewModelScope.launch {
+            JellyfinApiClient.setMoviePlayed(session, movieId, played)
+                .onSuccess { movies ->
+                    _uiState.update {
+                        it.copy(
+                            scheduledMovies = movies.allScheduledMovies,
+                            watchlistMovies = movies.watchlist,
+                            statusBanner = if (played) "Marked movie as watched" else "Marked movie as unwatched",
+                        )
+                    }
+                    refreshAfterMovieMutation()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            hiddenBrowseMovieIds = it.hiddenBrowseMovieIds - movieId,
+                            errorMessage = err.message ?: "Could not update watched status.",
+                        )
+                    }
+                    refreshAfterMovieMutation()
+                }
+        }
+    }
+
+    /**
+     * Resolves the next playable episode for a series (used when clicking a show in the Weekly Planner).
+     * Checks already-loaded Today/Tomorrow schedules first, then queries Jellyfin's NextUp / unwatched episodes API.
+     */
+    fun resolveAndPlaySeriesNextEpisode(
+        seriesId: String,
+        title: String,
+        onPlay: (itemId: String, startTicks: Long?, title: String) -> Unit,
+    ) {
+        val state = _uiState.value
+        val session = state.session
+        if (!session.isAuthenticated || seriesId.isBlank()) return
+
+        // Fast path: already in today's or tomorrow's plan
+        val cached = (state.dayPlan?.today?.items.orEmpty() + state.dayPlan?.tomorrow?.items.orEmpty())
+            .firstOrNull { it.seriesId.equals(seriesId, ignoreCase = true) && it.isAvailableInLibrary && it.itemId.isNotBlank() }
+        if (cached != null) {
+            val start = if (cached.isCompleted) 0L else cached.playbackPositionTicks
+            onPlay(cached.itemId, start, cached.title.ifBlank { title })
+            return
+        }
+
+        // Network fallback: Jellyfin Shows/NextUp -> first unwatched episode
+        viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = session.activeUrl.trimEnd('/')
+                    val encUser = URLEncoder.encode(session.userId, "UTF-8")
+                    val encSeries = URLEncoder.encode(seriesId, "UTF-8")
+                    val candidateUrls = listOf(
+                        "$base/Shows/NextUp?UserId=$encUser&SeriesId=$encSeries&Limit=1&Fields=UserData",
+                        "$base/Users/$encUser/Items?ParentId=$encSeries&IncludeItemTypes=Episode&Recursive=true&IsPlayed=false&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending&Limit=1&Fields=UserData",
+                    )
+                    for (url in candidateUrls) {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("Accept", "application/json")
+                            .header("Authorization", JellyfinApiClient.buildAuthHeader(session.deviceId, session.accessToken))
+                            .header("X-Emby-Token", session.accessToken)
+                            .get()
+                            .build()
+                        JellyfinApiClient.httpClient.newCall(req).execute().use { res ->
+                            if (!res.isSuccessful) return@use
+                            val body = res.body?.string().orEmpty()
+                            val root = jsonParser.parseToJsonElement(body).jsonObject
+                            val first = root["Items"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@use
+                            val id = first["Id"]?.jsonPrimitive?.content.orEmpty()
+                            if (id.isNotBlank()) {
+                                val posTicks = first["UserData"]?.jsonObject
+                                    ?.get("PlaybackPositionTicks")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                                return@runCatching id to posTicks
+                            }
+                        }
+                    }
+                    null
+                }.getOrNull()
+            }
+
+            if (resolved != null) {
+                onPlay(resolved.first, resolved.second, title)
+            } else {
+                _uiState.update { it.copy(errorMessage = "No unwatched episode found in library for $title.") }
+            }
+        }
+    }
+
     private fun refreshAfterMovieMutation() {
         val session = _uiState.value.session
         if (!session.isAuthenticated) return
@@ -388,8 +618,23 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             JellyfinApiClient.getDayPlan(session).onSuccess { plan ->
                 _uiState.update { it.copy(dayPlan = plan) }
                 preloadDayPlanArtwork(session.activeUrl, plan)
+                syncTvChannel(session, plan)
+            }
+            JellyfinApiClient.getMoviesPlan(session).onSuccess { movies ->
+                _uiState.update {
+                    it.copy(scheduledMovies = movies.allScheduledMovies, watchlistMovies = movies.watchlist)
+                }
             }
             loadBrowseMovies()
+        }
+    }
+
+    /** Keeps Projectivy Launcher's "On Air — Today" Home row live (Android TV only; safe no-op elsewhere). */
+    private fun syncTvChannel(session: SessionState, plan: DayPlanResponse) {
+        if (!isTelevisionDevice()) return
+        val ctx = getApplication<Application>().applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { TvChannelSync.syncTodayChannel(ctx, session, plan) }
         }
     }
 
@@ -471,7 +716,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val resolved = ServerConnectionResolver.resolveBestEndpoint(
                 localUrlRaw = localUrl,
                 tailscaleUrlRaw = remoteUrl,
-                preferRemoteFirst = slot == ServerProfileSlot.REMOTE,
+                preferRemoteFirst = localUrl.isBlank(),
             )
             if (resolved.isFailure) {
                 _uiState.update {
@@ -539,7 +784,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val resolved = ServerConnectionResolver.resolveBestEndpoint(
                 localUrlRaw = localUrl,
                 tailscaleUrlRaw = remoteUrl,
-                preferRemoteFirst = slot == ServerProfileSlot.REMOTE,
+                preferRemoteFirst = localUrl.isBlank(),
             )
             if (resolved.isFailure) {
                 _uiState.update {
@@ -687,7 +932,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val res = ServerConnectionResolver.resolveBestEndpoint(
                 localUrlRaw = local,
                 tailscaleUrlRaw = remote,
-                preferRemoteFirst = current.activeProfileSlot == ServerProfileSlot.REMOTE,
+                preferRemoteFirst = local.isBlank(),
             )
             res.onSuccess { ep ->
                 val updatedProfile = current.activeProfile().copy(
