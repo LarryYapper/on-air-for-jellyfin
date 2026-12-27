@@ -13,10 +13,26 @@ android {
         applicationId = "dev.onair.jellyfin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20300
-        versionName = "2.3.0"
+        versionCode = 20301
+        versionName = "2.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val releaseKeystorePath = System.getenv("ONAIR_KEYSTORE_PATH")?.trim().orEmpty()
+    val releaseKeystoreFile = if (releaseKeystorePath.isNotEmpty()) java.io.File(releaseKeystorePath) else null
+    val hasReleaseKeystore = releaseKeystoreFile != null && releaseKeystoreFile.isFile
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("ONAIR_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ONAIR_KEY_ALIAS")
+                keyPassword = System.getenv("ONAIR_KEY_PASSWORD")
+                storeType = System.getenv("ONAIR_KEYSTORE_TYPE")?.trim()?.ifEmpty { null } ?: "PKCS12"
+            }
+        }
     }
 
     buildTypes {
@@ -26,8 +42,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key if no release keystore env is provided so APK installs cleanly on TV & Phone.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use the persistent release keystore when provided (for seamless in-place APK upgrades);
+            // fall back to debug signing on local / fork builds without signing secrets.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

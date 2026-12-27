@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '3-part base version (e.g. 2.3.0; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
+        description: '3-part base version (e.g. 2.3.1; produces .0 for JF 10.10, .1 for JF 10.11, .2 for JF 12)'
         required: true
-        default: '2.3.0'
+        default: '2.3.1'
 
 permissions:
   contents: write
@@ -151,8 +151,32 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Decode persistent Android release keystore (required)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing required Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to publish a release APK signed with an ephemeral debug key."
+            exit 1
+          fi
+          KEYSTORE_PATH="${{ runner.temp }}/onair-release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded Android keystore at $KEYSTORE_PATH is empty."
+            exit 1
+          fi
+          echo "ONAIR_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ONAIR_KEYSTORE_TYPE=PKCS12" >> "$GITHUB_ENV"
+
       - name: Test & build universal Android TV + Phone APK
         working-directory: clients/android
+        env:
+          ONAIR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ONAIR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ONAIR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle testDebugUnitTest assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../../OnAir-Android.apk
