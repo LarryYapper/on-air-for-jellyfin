@@ -2716,3 +2716,9 @@ html.onair-pip-active dialog.onair-player-dialog,
 .onair-pip-btn.is-primary:hover {
   background: #eb6855;
 }
+
+.onair-pip-btn.is-active {
+  background: rgba(224, 90, 71, 0.34);
+  border-color: #ffbeb3;
+  color: #fff;
+}

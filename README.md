@@ -79,6 +79,15 @@ Download from [GitHub Releases](https://github.com/LarryYapper/on-air-for-jellyf
 | **Windows (x64)** | `OnAir-Setup-x64.exe` *(installer)* or `OnAir-Windows-x64.zip` *(portable)* | Full 7×3 Drag-and-Drop Weekly Planner, Movies planner, multi-user profile switcher, Home LAN → Remote/Tailscale auto-failover, PiP mode, built-in & external playback |
 | **Android Phone & Android TV** | `OnAir-Android.apk` *(universal APK)* | Adaptive touch Phone UI + 10-foot D-pad Android TV UI, Android TV / Projectivy Home Channel row, Quick Connect & LAN auto-discovery, Home LAN + Remote failover, embedded `libmpv` + ExoPlayer + external client handoff |
 
+#### Installing `OnAir-Android.apk` on Android TV (via Send Files to TV)
+
+1. Download **`OnAir-Android.apk`** from [GitHub Releases](https://github.com/LarryYapper/on-air-for-jellyfin/releases/latest) onto your Windows PC (or Android phone).
+2. Install **Send Files to TV** on both your **Android TV** (from Google Play Store) and your **Windows PC** (or Android phone), making sure both devices are on the same local Wi-Fi/LAN.
+3. On your Android TV, open **Send Files to TV** and select **Receive**.
+4. On your Windows PC, open **Send Files to TV**, click **Send**, pick `OnAir-Android.apk`, and select your TV.
+5. Once transferred, open the APK from **Send Files to TV** (or a TV file manager like **Cx File Explorer** / **X-plore**) and allow **"Install unknown apps"** when prompted.
+6. After initial installation, future updates can be downloaded and installed directly from **Settings → App Updates** inside On Air.
+
 ---
 
 ## Players & Playback

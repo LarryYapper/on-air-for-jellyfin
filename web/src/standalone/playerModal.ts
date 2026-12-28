@@ -481,6 +481,20 @@ export class IntegratedPlayerModal {
     pipPlayBtn.appendChild(PLAYER_ICONS.pause(16));
     this.pipPlayBtnRef = pipPlayBtn;
 
+    let pipSubBtn: HTMLButtonElement | null = null;
+    let togglePipSubtitles: (() => void) | null = null;
+    if (vttSubs.length > 0) {
+      pipSubBtn = el('button', 'onair-pip-btn');
+      pipSubBtn.type = 'button';
+      pipSubBtn.setAttribute('aria-label', 'Toggle subtitles');
+      pipSubBtn.title = 'Toggle subtitles (C)';
+      pipSubBtn.appendChild(PLAYER_ICONS.subtitles());
+      pipSubBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePipSubtitles?.();
+      });
+    }
+
     const pipExitBtn = el('button', 'onair-pip-btn');
     pipExitBtn.type = 'button';
     pipExitBtn.setAttribute('aria-label', 'Return to full window');
@@ -501,7 +515,11 @@ export class IntegratedPlayerModal {
       void this.close();
     });
 
-    pipControls.append(pipPlayBtn, pipExitBtn, pipCloseBtn);
+    if (pipSubBtn) {
+      pipControls.append(pipPlayBtn, pipSubBtn, pipExitBtn, pipCloseBtn);
+    } else {
+      pipControls.append(pipPlayBtn, pipExitBtn, pipCloseBtn);
+    }
     pipOverlay.append(pipDragSurface, pipControls);
 
     // Top HUD
@@ -797,6 +815,12 @@ export class IntegratedPlayerModal {
 
       const subList = el('div', 'onair-player-popover-list');
       const trackButtons = new Map<string, HTMLButtonElement>();
+      let lastNonOffSubKey = String(
+        plan.selectedSubtitleIndex !== null &&
+          vttSubs.some((s) => s.index === plan.selectedSubtitleIndex)
+          ? plan.selectedSubtitleIndex
+          : (vttSubs.find((s) => s.isDefault)?.index ?? vttSubs[0]?.index ?? 'off'),
+      );
 
       const applySubtitleSelection = (wanted: string, showLoadFeedback = false) => {
         const trackEls = video.querySelectorAll('track');
@@ -814,7 +838,18 @@ export class IntegratedPlayerModal {
           this.currentPlan.selectedSubtitleIndex = wanted === 'off' ? null : Number(wanted);
         }
 
-        subBtn.classList.toggle('is-active-feature', wanted !== 'off');
+        if (wanted !== 'off') {
+          lastNonOffSubKey = wanted;
+        }
+
+        const subsOn = wanted !== 'off';
+        subBtn.classList.toggle('is-active-feature', subsOn);
+        if (pipSubBtn) {
+          pipSubBtn.classList.toggle('is-active', subsOn);
+          pipSubBtn.setAttribute('aria-pressed', String(subsOn));
+          pipSubBtn.title = subsOn ? 'Turn subtitles off (C)' : 'Turn subtitles on (C)';
+          pipSubBtn.setAttribute('aria-label', subsOn ? 'Turn subtitles off' : 'Turn subtitles on');
+        }
 
         for (const [key, btn] of trackButtons) {
           const active = key === wanted;
@@ -880,6 +915,16 @@ export class IntegratedPlayerModal {
         vttSubs.some((s) => s.index === plan.selectedSubtitleIndex)
           ? String(plan.selectedSubtitleIndex)
           : 'off';
+      togglePipSubtitles = () => {
+        const isCurrentlyOn =
+          this.currentPlan?.selectedSubtitleIndex !== null &&
+          this.currentPlan?.selectedSubtitleIndex !== undefined;
+        if (isCurrentlyOn) {
+          applySubtitleSelection('off', false);
+        } else if (lastNonOffSubKey !== 'off') {
+          applySubtitleSelection(lastNonOffSubKey, true);
+        }
+      };
       window.setTimeout(() => applySubtitleSelection(initialSubKey, false), 120);
 
       // Subtitle Style editor + live stroked preview
@@ -1284,7 +1329,9 @@ export class IntegratedPlayerModal {
           break;
         case 'c':
           e.preventDefault();
-          if (!this.isPip) {
+          if (this.isPip) {
+            togglePipSubtitles?.();
+          } else {
             togglePopover('subtitles');
           }
           break;
