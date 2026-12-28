@@ -174,6 +174,7 @@ class OnAirStandaloneApp {
 
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
+  private refreshBtnEl: HTMLButtonElement | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -899,10 +900,19 @@ class OnAirStandaloneApp {
     }
   }
 
-  private async refreshDayPlan(force = false): Promise<void> {
+  private syncRefreshButtonUi(): void {
+    const btn = this.refreshBtnEl;
+    if (!btn) return;
+    btn.classList.toggle('is-refreshing', this.refreshInFlight);
+    btn.disabled = this.refreshInFlight;
+    btn.setAttribute('aria-busy', String(this.refreshInFlight));
+  }
+
+  private async refreshDayPlan(force = false, opts?: { userInitiated?: boolean }): Promise<void> {
     if (!this.session) return;
     if (this.refreshInFlight && !force) return;
     this.refreshInFlight = true;
+    this.syncRefreshButtonUi();
     if (force) {
       await this.reprobeLocalLanIfRemote(false);
       onAirApi.invalidateCaches();
@@ -914,6 +924,9 @@ class OnAirStandaloneApp {
       this.lastFetchedAt = Date.now();
       preloadDayPlanArtwork(plan);
       this.renderWorkspace();
+      if (opts?.userInitiated) {
+        this.showToast('Watch plan refreshed.');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load watch plan.';
       if (msg.includes('HTTP 401')) {
@@ -924,6 +937,7 @@ class OnAirStandaloneApp {
       this.showToast(msg);
     } finally {
       this.refreshInFlight = false;
+      this.syncRefreshButtonUi();
     }
   }
 
@@ -1074,11 +1088,15 @@ class OnAirStandaloneApp {
     moviesBtn.append(ICONS.film(15), el('span', '', 'Movies'));
     moviesBtn.addEventListener('click', () => void this.movieModal.open());
 
-    const refreshBtn = el('button', 'onair-desk-nav-btn');
+    const refreshBtn = el('button', 'onair-desk-nav-btn onair-desk-refresh-btn');
     refreshBtn.type = 'button';
     refreshBtn.title = 'Refresh watch plan';
-    refreshBtn.textContent = 'Refresh';
-    refreshBtn.addEventListener('click', () => void this.refreshDayPlan(true));
+    refreshBtn.append(ICONS.reset(14), el('span', '', 'Refresh'));
+    refreshBtn.addEventListener('click', () => {
+      void this.refreshDayPlan(true, { userInitiated: true });
+    });
+    this.refreshBtnEl = refreshBtn;
+    this.syncRefreshButtonUi();
 
     // User Profile Switcher button (circular Jellyfin avatar + username + chevron) & popover
     const profileWrap = el('div', 'onair-profile-switcher-wrap');

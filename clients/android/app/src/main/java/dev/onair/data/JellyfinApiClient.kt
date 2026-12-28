@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.6.1"
+    private const val CLIENT_VERSION = "2.6.2"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {

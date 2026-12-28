@@ -2618,6 +2618,21 @@ html.onair-pip-active dialog.onair-player-dialog,
   display: none;
 }
 
+@keyframes onair-desk-refresh-spin {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+.onair-desk-refresh-btn.is-refreshing {
+  opacity: 0.82;
+  cursor: wait;
+}
+
+.onair-desk-refresh-btn.is-refreshing svg {
+  animation: onair-desk-refresh-spin 0.75s linear infinite;
+}
+
 .onair-player-stage.is-pip-mode {
   cursor: grab;
 }

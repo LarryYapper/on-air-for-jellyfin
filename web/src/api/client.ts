@@ -206,7 +206,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   }
 
   try {
-    const response = await fetch(url, { ...init, headers });
+    const response = await fetch(url, { cache: 'no-store', ...init, headers });
     if (!response.ok) {
       let detail = '';
       try {
