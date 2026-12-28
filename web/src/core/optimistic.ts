@@ -363,7 +363,7 @@ export function applyOptimisticScheduleMovie(
   };
 
   const all = [...data.tonight, ...data.tomorrow, ...data.upcoming].filter(
-    (m) => !(m.movieId === movie.movieId && m.date === date),
+    (m) => m.movieId !== movie.movieId,
   );
   all.push(newView);
   all.sort((a, b) => a.date.localeCompare(b.date));

@@ -390,6 +390,8 @@ export class IntegratedPlayerModal {
 
   private syncPipUi(): void {
     this.stage?.classList.toggle('is-pip-mode', this.isPip);
+    document.documentElement.classList.toggle('onair-pip-active', this.isPip);
+    document.body.classList.toggle('onair-pip-active', this.isPip);
     if (this.isPip) {
       this.closePopoversFn?.();
     }
@@ -1484,6 +1486,8 @@ export class IntegratedPlayerModal {
 
     this.isFullscreen = false;
     this.isPip = false;
+    document.documentElement.classList.remove('onair-pip-active');
+    document.body.classList.remove('onair-pip-active');
     this.activePopover = null;
     this.fsBtnRef = null;
     this.pipBtnRef = null;

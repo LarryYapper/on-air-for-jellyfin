@@ -33,6 +33,7 @@ export interface UserPreferences {
   homePosition: HomeSectionPosition;
   hideHomeWhenBothDaysEmpty: boolean;
   movieEveningBehavior?: MovieEveningBehavior;
+  defaultMovieDayPart?: DayPart;
   defaultAirOffsetDays?: number;
   setupCompleted?: boolean;
   setupDismissed?: boolean;

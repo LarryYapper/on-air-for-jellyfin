@@ -378,6 +378,8 @@ public sealed class UserPreferences
 
     public MovieEveningBehavior MovieEveningBehavior { get; set; } = MovieEveningBehavior.PauseEveningTv;
 
+    public DayPart DefaultMovieDayPart { get; set; } = DayPart.Evening;
+
     public int DefaultAirOffsetDays { get; set; }
 
     public bool SetupCompleted { get; set; }

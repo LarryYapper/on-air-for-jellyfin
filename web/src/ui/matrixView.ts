@@ -181,7 +181,8 @@ function renderCell(
 
   // Poster tiles strip (recurring TV shows + subtle dated ochre movie tiles for current week)
   const tilesEl = el('div', 'onair-cell-tiles');
-  const moviePauseActive = Boolean(cell.hasMoviePause && cell.dayPart === 'evening');
+  const movieSlot = plan.preferences.defaultMovieDayPart ?? 'evening';
+  const moviePauseActive = Boolean(cell.hasMoviePause && cell.dayPart === movieSlot);
   const pausedByTitles = (cell.scheduledMovies ?? [])
     .filter((m) => m.effectivePauseEveningTv)
     .map((m) => m.title);

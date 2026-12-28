@@ -247,6 +247,8 @@ class MainActivity : ComponentActivity() {
         if (launchedExternalClient) {
             launchedExternalClient = false
             viewModel.refreshAll()
+        } else {
+            viewModel.refreshIfStaleOrDateChanged()
         }
     }
 

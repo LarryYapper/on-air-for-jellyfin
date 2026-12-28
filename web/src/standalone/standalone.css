@@ -2593,6 +2593,27 @@ dialog::backdrop {
 }
 
 /* ── v2.3 Minimal Hover-Only Picture-in-Picture (PiP) Overlay ── */
+html.onair-pip-active,
+body.onair-pip-active {
+  overflow: hidden !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html.onair-pip-active dialog.onair-player-dialog,
+.onair-player-stage.is-pip-mode {
+  overflow: hidden !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
 .onair-pip-overlay {
   display: none;
 }

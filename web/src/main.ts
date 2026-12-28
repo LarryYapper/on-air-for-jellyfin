@@ -5,6 +5,7 @@ import {
   preloadMoviesPlanArtwork,
   preloadWeekPlanArtwork,
 } from './core/imagePreloader';
+import { getLocalDateString } from './core/time';
 import type { DayPlanResponse } from './core/types';
 import { el, ICONS } from './ui/dom';
 import { HomeSectionController } from './ui/homeSection';
@@ -36,6 +37,7 @@ class OnAirClientApp {
   private readonly movieModal: MovieModalController;
   private readonly setupWizard: SetupWizardModalController;
   private latestDayPlan: DayPlanResponse | null = null;
+  private lastFetchedLocalDate: string | null = null;
   private refreshInFlight = false;
   private lastFetchAt = 0;
   private observerTimer: number | null = null;
@@ -153,12 +155,26 @@ class OnAirClientApp {
         void this.refreshDayPlan(true);
       }
     });
-    window.addEventListener('focus', () => {
-      // Gently refresh when returning to tab in case episode watched state changed.
-      if (!this.hasOpenModal() && Date.now() - this.lastFetchAt > 15_000) {
+    const checkDayRolloverOrStale = (isTimer: boolean) => {
+      if (!isJellyfinAuthenticated()) return;
+      const todayStr = getLocalDateString();
+      if (this.lastFetchedLocalDate && todayStr !== this.lastFetchedLocalDate) {
+        this.homeSection.resetToToday();
+        onAirApi.invalidateCaches();
+        void this.refreshDayPlan(true);
+        return;
+      }
+      if (!isTimer && !this.hasOpenModal() && Date.now() - this.lastFetchAt > 15_000) {
         void this.refreshDayPlan(false);
       }
+    };
+    window.addEventListener('focus', () => checkDayRolloverOrStale(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkDayRolloverOrStale(false);
+      }
     });
+    window.setInterval(() => checkDayRolloverOrStale(true), 60_000);
 
     // Startup bootstrap interval: covers slow ApiClient hydration on Jellyfin 12 modern React boot.
     let attempts = 0;
@@ -362,6 +378,7 @@ class OnAirClientApp {
     try {
       const data = await onAirApi.getDayPlan();
       this.latestDayPlan = data;
+      this.lastFetchedLocalDate = data.today?.date || getLocalDateString();
       this.lastFetchAt = Date.now();
       this.waitingNewSeasonCount = data.waitingNewSeasonCount;
       preloadDayPlanArtwork(data);

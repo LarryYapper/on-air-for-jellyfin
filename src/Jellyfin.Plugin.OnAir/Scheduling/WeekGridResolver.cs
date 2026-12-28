@@ -229,7 +229,7 @@ public static class WeekGridResolver
                 }
 
                 var day = TimeSlotHelpers.ToIsoWeekday(sm.Date);
-                var cell = cellMap[(day, DayPart.Evening)];
+                var cell = cellMap[(day, prefs.DefaultMovieDayPart)];
                 var effectivePause = MovieScheduleHelper.ResolveEffectivePauseEveningTv(sm, prefs);
 
                 cell.ScheduledMovies.Add(new WeekMovieEntryDto

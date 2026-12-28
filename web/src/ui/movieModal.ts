@@ -1,4 +1,4 @@
-import { onAirApi } from '../api/client';
+import { onAirApi, playJellyfinItem } from '../api/client';
 import {
   pauseImagePreloading,
   preloadMoviesPlanArtwork,
@@ -1110,6 +1110,23 @@ export class MovieModalController {
         ? `Assign ${formatShortDate(targetIso)}`
         : 'Tonight';
 
+    const watchBtn = el('button', 'onair-mcard-watch');
+    watchBtn.type = 'button';
+    watchBtn.draggable = false;
+    watchBtn.title = `Watch ${movie.title} now`;
+    watchBtn.setAttribute('aria-label', `Watch ${movie.title} now`);
+    watchBtn.append(ICONS.playFilled(), el('span', '', 'Watch'));
+    watchBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    watchBtn.addEventListener('dragstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    watchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+      playJellyfinItem(movie.movieId);
+    });
+
     const quickBtn = el(
       'button',
       `onair-mcard-quick ${alreadyOnTarget ? 'is-active' : ''}`,
@@ -1127,7 +1144,9 @@ export class MovieModalController {
         ? this.handleUnschedule(movie.movieId, targetIso)
         : this.handleSchedule(movie.movieId, targetIso));
     });
-    footRow.appendChild(quickBtn);
+    const footActions = el('div', 'onair-mcard-foot-actions');
+    footActions.append(watchBtn, quickBtn);
+    footRow.appendChild(footActions);
 
     body.append(topRow, subEl, footRow);
     card.appendChild(body);

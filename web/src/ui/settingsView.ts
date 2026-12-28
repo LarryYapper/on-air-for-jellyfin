@@ -1,7 +1,7 @@
 import { DEFAULT_DAILY_BUDGET_MINUTES } from '../core/matrix';
-import { ALL_WEEKDAYS, formatDuration, formatHour, WEEKDAY_SHORT } from '../core/time';
+import { ALL_DAY_PARTS, ALL_WEEKDAYS, DAY_PART_LABEL, formatDuration, formatHour, WEEKDAY_SHORT } from '../core/time';
 import type { HomeSectionPosition, MovieEveningBehavior, TitleDisplayMode, UserPreferences } from '../core/types';
-import { createNumberStepper, el, ICONS } from './dom';
+import { createNumberStepper, dayPartIcon, el, ICONS } from './dom';
 
 export interface SettingsViewCallbacks {
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
@@ -27,6 +27,7 @@ export function renderSettingsView(
     homePosition: initialPrefs.homePosition,
     hideHomeWhenBothDaysEmpty: initialPrefs.hideHomeWhenBothDaysEmpty,
     movieEveningBehavior: initialPrefs.movieEveningBehavior ?? 'pauseEveningTv',
+    defaultMovieDayPart: initialPrefs.defaultMovieDayPart ?? 'evening',
     defaultAirOffsetDays: initialPrefs.defaultAirOffsetDays ?? 0,
     setupCompleted: initialPrefs.setupCompleted,
     setupDismissed: initialPrefs.setupDismissed,
@@ -250,6 +251,31 @@ export function renderSettingsView(
       }
       offsetWrap.appendChild(offsetSeg);
       panel.appendChild(offsetWrap);
+
+      const movieSlotWrap = el('div', 'onair-settings-offset-row');
+      movieSlotWrap.appendChild(el('div', 'onair-field-label', 'Default Movie Time Slot'));
+      movieSlotWrap.appendChild(
+        el(
+          'p',
+          'onair-settings-desc',
+          'Choose which part of the day planned movies appear in on your Home screen and Weekly Planner.',
+        ),
+      );
+      const movieSlotSeg = el('div', 'onair-seg-control');
+      const curMovieSlot = prefs.defaultMovieDayPart ?? 'evening';
+      for (const part of ALL_DAY_PARTS) {
+        const b = el('button', 'onair-seg-opt');
+        b.type = 'button';
+        b.classList.toggle('is-active', curMovieSlot === part);
+        b.append(dayPartIcon(part, 13), el('span', '', DAY_PART_LABEL[part]));
+        b.addEventListener('click', () => {
+          prefs.defaultMovieDayPart = part;
+          renderPanel();
+        });
+        movieSlotSeg.appendChild(b);
+      }
+      movieSlotWrap.appendChild(movieSlotSeg);
+      panel.appendChild(movieSlotWrap);
     } else {
       panel.appendChild(
         el(

@@ -46,6 +46,14 @@ export class HomeSectionController {
     this.renderIfMounted();
   }
 
+  public resetToToday(): void {
+    if (this.selectedDay !== 'today') {
+      this.selectedDay = 'today';
+      this.lastRenderedDay = null;
+      this.renderIfMounted();
+    }
+  }
+
   public mountInto(homeContainer: HTMLElement): boolean {
     if (!this.data) {
       return false;
@@ -235,7 +243,7 @@ export class HomeSectionController {
 
     const movieBtn = el('button', 'onair-icon-action');
     movieBtn.type = 'button';
-    movieBtn.title = 'Evening Movie Picker';
+    movieBtn.title = 'Movies';
     movieBtn.append(ICONS.film(), el('span', 'onair-action-label', 'Movies'));
     movieBtn.addEventListener('click', () => this.callbacks.onOpenMoviePicker());
 

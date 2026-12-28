@@ -386,6 +386,27 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(statusBanner = null, errorMessage = null) }
     }
 
+    private var lastRefreshAtMs: Long = 0L
+
+    fun refreshIfStaleOrDateChanged() {
+        val state = _uiState.value
+        val session = state.session
+        if (!session.isAuthenticated || session.activeUrl.isBlank() || state.isLoading) return
+
+        val todayIso = java.time.LocalDate.now().toString()
+        val loadedDate = state.dayPlan?.today?.date
+        val dateChanged = !loadedDate.isNullOrBlank() && loadedDate != todayIso
+        if (dateChanged) {
+            _uiState.update { it.copy(selectedDay = "today") }
+            refreshAll()
+            return
+        }
+
+        if (lastRefreshAtMs > 0L && System.currentTimeMillis() - lastRefreshAtMs > 60_000L) {
+            refreshAll()
+        }
+    }
+
     fun refreshAll() {
         val session = _uiState.value.session
         if (!session.isAuthenticated || session.activeUrl.isBlank()) return
@@ -394,6 +415,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val dayRes = JellyfinApiClient.getDayPlan(session)
             dayRes.onSuccess { plan ->
+                lastRefreshAtMs = System.currentTimeMillis()
                 _uiState.update { it.copy(dayPlan = plan, isLoading = false) }
                 preloadDayPlanArtwork(session.activeUrl, plan)
                 syncTvChannel(session, plan)

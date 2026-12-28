@@ -87,8 +87,8 @@ public static class DayPlanResolver
             }
         }
 
-        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, localToday, todayItems);
-        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, localTomorrow, tomorrowItems);
+        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localToday, todayItems);
+        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localTomorrow, tomorrowItems);
 
         SortDayItems(todayItems);
         SortDayItems(tomorrowItems);
@@ -147,15 +147,10 @@ public static class DayPlanResolver
             ? show.GetSlotsForWeekday(tomorrowWeekday)
             : Array.Empty<DayPart>();
 
-        if (pauseTodayEveningLibrary && todaySlots.Count > 0)
-        {
-            todaySlots = todaySlots.Where(s => s != DayPart.Evening).ToList();
-        }
-
-        if (pauseTomorrowEveningLibrary && tomorrowSlots.Count > 0)
-        {
-            tomorrowSlots = tomorrowSlots.Where(s => s != DayPart.Evening).ToList();
-        }
+        // Note: When a movie overrides the slot, TV shows are dimmed in the Weekly Planner
+        // but kept in Today/Tomorrow's Home row so the user can still watch them throughout the day.
+        _ = pauseTodayEveningLibrary;
+        _ = pauseTomorrowEveningLibrary;
 
         if (todaySlots.Count == 0 && tomorrowSlots.Count == 0)
         {
@@ -363,6 +358,7 @@ public static class DayPlanResolver
         WatchPlanData plan,
         IReadOnlyDictionary<Guid, MovieSnapshot> moviesById,
         TitleDisplayMode titleDisplay,
+        DayPart movieDayPart,
         DateOnly targetDate,
         List<DayPlanItemDto> items)
     {
@@ -381,7 +377,7 @@ public static class DayPlanResolver
             items.Add(new DayPlanItemDto
             {
                 Kind = DayPlanItemKind.Movie,
-                DayPart = DayPart.Evening,
+                DayPart = movieDayPart,
                 ItemId = movie.MovieId,
                 Title = movie.GetDisplayTitle(titleDisplay),
                 Subtitle = movie.ProductionYear?.ToString(),
@@ -401,20 +397,20 @@ public static class DayPlanResolver
 
     private static void SortDayItems(List<DayPlanItemDto> items)
     {
-        // Strictly Morning TV -> Afternoon TV -> Evening TV -> Movies.
+        // Strictly Morning -> Afternoon -> Evening; within the same DayPart, TV shows before Movies.
         items.Sort((a, b) =>
         {
+            var partCmp = ((int)a.DayPart).CompareTo((int)b.DayPart);
+            if (partCmp != 0)
+            {
+                return partCmp;
+            }
+
             var kindRankA = a.Kind == DayPlanItemKind.Movie ? 1 : 0;
             var kindRankB = b.Kind == DayPlanItemKind.Movie ? 1 : 0;
             if (kindRankA != kindRankB)
             {
                 return kindRankA.CompareTo(kindRankB);
-            }
-
-            var partCmp = ((int)a.DayPart).CompareTo((int)b.DayPart);
-            if (partCmp != 0)
-            {
-                return partCmp;
             }
 
             return StringComparer.OrdinalIgnoreCase.Compare(a.Title, b.Title);

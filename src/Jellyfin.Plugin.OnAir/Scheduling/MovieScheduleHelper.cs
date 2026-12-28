@@ -96,6 +96,7 @@ public static class MovieScheduleHelper
         IReadOnlyDictionary<Guid, SeriesSnapshot> seriesById)
     {
         var titleMode = plan.Preferences?.TitleDisplay ?? TitleDisplayMode.Localized;
+        var movieSlot = plan.Preferences?.DefaultMovieDayPart ?? DayPart.Evening;
         var map = TimeSlotHelpers.AllWeekdays.ToDictionary(
             d => d,
             d => new WeekdayTvEveningLoadDto { Weekday = (int)d });
@@ -116,7 +117,7 @@ public static class MovieScheduleHelper
             foreach (var day in normalizedDays)
             {
                 var slots = show.GetSlotsForWeekday(day);
-                if (!slots.Contains(DayPart.Evening))
+                if (!slots.Contains(movieSlot))
                 {
                     continue;
                 }

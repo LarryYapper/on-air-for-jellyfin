@@ -99,17 +99,17 @@ public sealed class MovieScheduleTests
             plan, seriesMap, movieMap, new Dictionary<string, TmdbShowInfo>(),
             localToday: Saturday, localHour: 20, tzOffsetMinutes: 0);
 
-        // Today should have: Morning Library TV (ep1), Evening Airing TV (Live Drop), and Movie (Dune).
-        // Evening Library TV slot is paused!
-        Assert.Equal(3, result.Today.Items.Count);
+        // Today keeps Morning Library TV (ep1), Evening Library TV (ep2), Evening Airing TV (Live Drop), and Movie (Dune)
+        // so the user can still watch their shows throughout the day (while the Weekly Planner dims the overridden slot).
+        Assert.Equal(4, result.Today.Items.Count);
         Assert.Equal(DayPart.Morning, result.Today.Items[0].DayPart);
         Assert.Equal("S01E01", result.Today.Items[0].EpisodeCode);
-        Assert.Equal(ShowMode.Airing, result.Today.Items[1].ShowMode);
-        Assert.Equal(DayPlanItemKind.Movie, result.Today.Items[2].Kind);
+        Assert.Contains(result.Today.Items, i => i.DayPart == DayPart.Evening && i.EpisodeCode == "S01E02");
+        Assert.Contains(result.Today.Items, i => i.ShowMode == ShowMode.Airing);
+        Assert.Equal(DayPlanItemKind.Movie, result.Today.Items[3].Kind);
 
-        // Tomorrow (Sunday) projects ep2 (only 1 uncompleted slot on Saturday, NOT 2!).
-        var tmr = Assert.Single(result.Tomorrow.Items);
-        Assert.Equal("S01E02", tmr.EpisodeCode);
+        // Tomorrow (Sunday) projects past Saturday's 2 uncompleted slots (ep1 + ep2 -> no ep3 left).
+        Assert.Empty(result.Tomorrow.Items);
     }
 
     [Fact]
@@ -141,7 +141,8 @@ public sealed class MovieScheduleTests
         Assert.Equal(DayPlanItemKind.Episode, res1.Today.Items[0].Kind);
         Assert.Equal(DayPlanItemKind.Movie, res1.Today.Items[1].Kind);
 
-        // Case 2: Global Coexist, per-movie override = true -> Paused!
+        // Case 2: Global Coexist, per-movie override = true -> kept on Today's Home row alongside the movie,
+        // while WeekGrid marks HasMoviePause = true to dim the TV show in the Weekly Planner.
         var planPauseOverride = new WatchPlanData
         {
             Preferences = new UserPreferences { MovieEveningBehavior = MovieEveningBehavior.Coexist },
@@ -150,8 +151,10 @@ public sealed class MovieScheduleTests
         };
 
         var res2 = DayPlanResolver.Resolve(planPauseOverride, seriesMap, movieMap, new Dictionary<string, TmdbShowInfo>(), Saturday, 20, 0);
-        var onlyItem = Assert.Single(res2.Today.Items);
-        Assert.Equal(DayPlanItemKind.Movie, onlyItem.Kind);
+        Assert.Equal(2, res2.Today.Items.Count);
+        Assert.Equal(DayPlanItemKind.Episode, res2.Today.Items[0].Kind);
+        Assert.Equal(DayPlanItemKind.Movie, res2.Today.Items[1].Kind);
+        Assert.True(MovieScheduleHelper.ShouldPauseEveningLibraryTv(planPauseOverride, Saturday));
     }
 
     [Fact]

@@ -10,7 +10,13 @@ import {
   preloadMoviesPlanArtwork,
   preloadWeekPlanArtwork,
 } from '../core/imagePreloader';
-import { DAY_PART_LABEL, formatDuration } from '../core/time';
+import {
+  DAY_PART_LABEL,
+  formatDuration,
+  getActiveDayPart,
+  getLocalDateString,
+  getLocalHour,
+} from '../core/time';
 import type { DayPlanItem, DayPlanResponse } from '../core/types';
 import { dayPartIcon, el, ICONS } from '../ui/dom';
 import { HomeSectionController } from '../ui/homeSection';
@@ -146,6 +152,9 @@ class OnAirStandaloneApp {
   private deviceId = '';
   private isPreviewMode = false;
   private latestDayPlan: DayPlanResponse | null = null;
+  private lastFetchedLocalDate: string | null = null;
+  private lastFetchedAt = 0;
+  private refreshInFlight = false;
   private latestUpdateInfo: UpdateCheckResult | null = null;
   private updateCheckScheduled = false;
   private lastLocalReprobeAt = 0;
@@ -849,8 +858,51 @@ class OnAirStandaloneApp {
     return true;
   }
 
+  private hasOpenModal(): boolean {
+    return Boolean(document.querySelector('dialog.onair-modal[open], .onair-player-backdrop'));
+  }
+
+  private checkForDayRolloverOrStaleRefresh(trigger: 'focus' | 'visible' | 'timer'): void {
+    if (!this.session) return;
+    const todayStr = getLocalDateString();
+    const dateChanged = Boolean(this.lastFetchedLocalDate && todayStr !== this.lastFetchedLocalDate);
+    const dayPartChanged = Boolean(
+      this.latestDayPlan &&
+        getActiveDayPart(getLocalHour(), this.latestDayPlan.preferences.timeWindows) !==
+          this.latestDayPlan.activeDayPart,
+    );
+
+    if (dateChanged) {
+      this.homeSection.resetToToday();
+      void this.refreshDayPlan(true).then(() => {
+        if (!this.session) return;
+        void onAirApi
+          .getWeekPlan()
+          .then((weekPlan) => preloadWeekPlanArtwork(weekPlan))
+          .catch(() => {});
+        void onAirApi
+          .getMoviesPlan()
+          .then((moviesPlan) => preloadMoviesPlanArtwork(moviesPlan))
+          .catch(() => {});
+      });
+      return;
+    }
+
+    if (this.hasOpenModal()) return;
+
+    if (trigger !== 'timer') {
+      if (dayPartChanged || Date.now() - this.lastFetchedAt > 60_000) {
+        void this.refreshDayPlan(true);
+      }
+    } else if (dayPartChanged) {
+      void this.refreshDayPlan(true);
+    }
+  }
+
   private async refreshDayPlan(force = false): Promise<void> {
     if (!this.session) return;
+    if (this.refreshInFlight && !force) return;
+    this.refreshInFlight = true;
     if (force) {
       await this.reprobeLocalLanIfRemote(false);
       onAirApi.invalidateCaches();
@@ -858,6 +910,8 @@ class OnAirStandaloneApp {
     try {
       const plan = await onAirApi.getDayPlan();
       this.latestDayPlan = plan;
+      this.lastFetchedLocalDate = plan.today?.date || getLocalDateString();
+      this.lastFetchedAt = Date.now();
       preloadDayPlanArtwork(plan);
       this.renderWorkspace();
     } catch (err) {
@@ -868,6 +922,8 @@ class OnAirStandaloneApp {
         return;
       }
       this.showToast(msg);
+    } finally {
+      this.refreshInFlight = false;
     }
   }
 
@@ -1015,7 +1071,7 @@ class OnAirStandaloneApp {
 
     const moviesBtn = el('button', 'onair-desk-nav-btn');
     moviesBtn.type = 'button';
-    moviesBtn.append(ICONS.film(15), el('span', '', 'Evening Movies'));
+    moviesBtn.append(ICONS.film(15), el('span', '', 'Movies'));
     moviesBtn.addEventListener('click', () => void this.movieModal.open());
 
     const refreshBtn = el('button', 'onair-desk-nav-btn');
@@ -1172,18 +1228,35 @@ class OnAirStandaloneApp {
         else switcherBtn.focus();
       }
     };
-    const onWindowReprobe = () => {
+    const onWindowFocus = () => {
       void this.reprobeLocalLanIfRemote(false);
+      this.checkForDayRolloverOrStaleRefresh('focus');
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void this.reprobeLocalLanIfRemote(false);
+        this.checkForDayRolloverOrStaleRefresh('visible');
+      }
+    };
+    const onWindowOnline = () => {
+      void this.reprobeLocalLanIfRemote(false);
+      this.checkForDayRolloverOrStaleRefresh('focus');
+    };
+    const dayRolloverTimer = window.setInterval(() => {
+      this.checkForDayRolloverOrStaleRefresh('timer');
+    }, 60_000);
     document.addEventListener('pointerdown', onDocPointer);
     document.addEventListener('keydown', onDocKey);
-    window.addEventListener('focus', onWindowReprobe);
-    window.addEventListener('online', onWindowReprobe);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('online', onWindowOnline);
     this.cleanupWorkspaceListeners = () => {
+      window.clearInterval(dayRolloverTimer);
       document.removeEventListener('pointerdown', onDocPointer);
       document.removeEventListener('keydown', onDocKey);
-      window.removeEventListener('focus', onWindowReprobe);
-      window.removeEventListener('online', onWindowReprobe);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('online', onWindowOnline);
     };
 
     nav.append(plannerBtn, moviesBtn, refreshBtn, profileWrap);
@@ -1238,7 +1311,7 @@ class OnAirStandaloneApp {
         'span',
         '',
         item.kind === 'movie'
-          ? 'Tonight’s Feature'
+          ? `Planned Movie · ${DAY_PART_LABEL[item.dayPart]}`
           : `Up Next · ${DAY_PART_LABEL[item.dayPart]}`,
       ),
     );

@@ -103,6 +103,7 @@ export class PlannerModalController {
       this.render();
       this.restoreSavedScroll();
       if (isFresh) {
+        this.prefetchAdjacentWeek(1);
         return;
       }
     } else {
@@ -118,6 +119,7 @@ export class PlannerModalController {
         this.render();
         if (!cached) this.restoreSavedScroll();
       }
+      this.prefetchAdjacentWeek(1);
     } catch {
       if (!this.plan) {
         this.renderError('Could not load your Watch Plan. Make sure you are signed in to Jellyfin.');
@@ -379,11 +381,11 @@ export class PlannerModalController {
 
     const settingsBtn = el('button', 'onair-header-icon-btn');
     settingsBtn.type = 'button';
-    settingsBtn.title = 'Planner Settings';
-    settingsBtn.setAttribute('aria-label', 'Planner Settings');
+    settingsBtn.title = 'Schedule Preferences';
+    settingsBtn.setAttribute('aria-label', 'Schedule Preferences');
     settingsBtn.setAttribute('aria-pressed', String(this.activeTab === 'settings'));
     settingsBtn.classList.toggle('is-active', this.activeTab === 'settings');
-    settingsBtn.appendChild(ICONS.settings());
+    settingsBtn.appendChild(ICONS.sliders());
     settingsBtn.addEventListener('click', () => {
       this.activeTab = this.activeTab === 'settings' ? 'week' : 'settings';
       this.searchOpen = false;
@@ -900,8 +902,13 @@ export class PlannerModalController {
     if (rangeText) {
       left.appendChild(el('span', 'onair-week-nav-range', rangeText));
     }
+
+    const navWrap = el('div', 'onair-week-nav-right');
     if (this.weekLoading) {
-      left.appendChild(el('span', 'onair-week-nav-loading', 'Loading…'));
+      const spinner = el('span', 'onair-week-nav-spinner');
+      spinner.setAttribute('role', 'status');
+      spinner.setAttribute('aria-label', 'Loading week');
+      navWrap.appendChild(spinner);
     }
 
     const nav = el('div', 'onair-movie-cal-nav');
@@ -935,24 +942,46 @@ export class PlannerModalController {
     });
 
     nav.append(prevBtn, todayBtn, nextBtn);
-    bar.append(left, nav);
+    navWrap.appendChild(nav);
+    bar.append(left, navWrap);
     return bar;
+  }
+
+  private prefetchAdjacentWeek(offset: number): void {
+    if (offset <= 0) return;
+    const targetDate = addDaysIso(getLocalDateString(new Date()), offset * 7);
+    if (onAirApi.peekWeekPlan(targetDate)) return;
+    window.setTimeout(() => {
+      if (!this.managedDialog) return;
+      void onAirApi.getWeekPlan(targetDate).catch(() => {});
+    }, 250);
   }
 
   private async switchWeekOffset(nextOffset: number): Promise<void> {
     if (this.weekLoading) return;
     this.weekOffset = Math.max(0, nextOffset);
+    const targetDate =
+      this.weekOffset === 0
+        ? undefined
+        : addDaysIso(getLocalDateString(new Date()), this.weekOffset * 7);
+
+    // 0ms instant swap if already prefetched/cached!
+    const cached = onAirApi.peekWeekPlan(targetDate);
+    if (cached) {
+      this.plan = cached;
+      this.render();
+      this.prefetchAdjacentWeek(this.weekOffset + 1);
+      return;
+    }
+
     this.weekLoading = true;
     this.render();
     try {
-      const targetDate =
-        this.weekOffset === 0
-          ? undefined
-          : addDaysIso(getLocalDateString(new Date()), this.weekOffset * 7);
       const fresh = await onAirApi.getWeekPlan(targetDate);
       if (this.managedDialog) {
         this.plan = fresh;
       }
+      this.prefetchAdjacentWeek(this.weekOffset + 1);
     } catch {
       this.showNotice('Could not load that week.');
     } finally {

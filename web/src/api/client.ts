@@ -247,6 +247,7 @@ const DEFAULT_REVALIDATE_AGE_MS = 60_000;
 const SEARCH_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedWeekPlan: CachedPlan<WeekPlanResponse> | null = null;
+const cachedOffsetWeekPlans = new Map<string, CachedPlan<WeekPlanResponse>>();
 let cachedMoviesPlan: CachedPlan<MoviesPlanResponse> | null = null;
 let cachedLibraryViews: { items: JellyfinLibraryView[]; fetchedAt: number } | null = null;
 const showSearchCache = new Map<string, { items: LibraryShowSearchItem[]; fetchedAt: number }>();
@@ -262,6 +263,7 @@ function markWeekPlanStale(): void {
   if (cachedWeekPlan) {
     cachedWeekPlan.stale = true;
   }
+  cachedOffsetWeekPlans.clear();
 }
 
 function markMoviesPlanStale(): void {
@@ -271,7 +273,17 @@ function markMoviesPlanStale(): void {
 }
 
 export const onAirApi = {
-  peekWeekPlan(): WeekPlanResponse | null {
+  peekWeekPlan(localDateOverride?: string): WeekPlanResponse | null {
+    const key = localDateOverride?.trim();
+    if (key) {
+      const entry = cachedOffsetWeekPlans.get(key);
+      if (!entry) return null;
+      if (Date.now() - entry.fetchedAt > PLAN_CACHE_TTL_MS) {
+        cachedOffsetWeekPlans.delete(key);
+        return null;
+      }
+      return entry.data;
+    }
     if (!cachedWeekPlan) return null;
     if (Date.now() - cachedWeekPlan.fetchedAt > PLAN_CACHE_TTL_MS) {
       cachedWeekPlan = null;
@@ -301,6 +313,7 @@ export const onAirApi = {
 
   invalidateCaches(): void {
     cachedWeekPlan = null;
+    cachedOffsetWeekPlans.clear();
     cachedMoviesPlan = null;
     showSearchCache.clear();
     movieSearchCache.clear();
@@ -312,11 +325,18 @@ export const onAirApi = {
 
   async getWeekPlan(localDateOverride?: string): Promise<WeekPlanResponse> {
     const params = localContextParams();
-    if (localDateOverride && localDateOverride.trim()) {
-      params.set('localDate', localDateOverride.trim());
+    const key = localDateOverride?.trim();
+    if (key) {
+      params.set('localDate', key);
     }
     const res = await requestJson<WeekPlanResponse>(`OnAir/Plan/Week?${params.toString()}`);
-    if (!localDateOverride) {
+    if (key) {
+      cachedOffsetWeekPlans.set(key, { data: res, fetchedAt: Date.now(), stale: false });
+      if (cachedOffsetWeekPlans.size > 8) {
+        const oldest = cachedOffsetWeekPlans.keys().next().value;
+        if (oldest !== undefined) cachedOffsetWeekPlans.delete(oldest);
+      }
+    } else {
       cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
     }
     return res;
@@ -328,6 +348,7 @@ export const onAirApi = {
       { method: 'PUT', body: JSON.stringify(body) },
     );
     cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    cachedOffsetWeekPlans.clear();
     markMoviesPlanStale();
     showSearchCache.clear();
     return res;
@@ -339,6 +360,7 @@ export const onAirApi = {
       { method: 'PATCH', body: JSON.stringify({ status }) },
     );
     cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    cachedOffsetWeekPlans.clear();
     markMoviesPlanStale();
     showSearchCache.clear();
     return res;
@@ -364,6 +386,7 @@ export const onAirApi = {
       { method: 'DELETE' },
     );
     cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    cachedOffsetWeekPlans.clear();
     markMoviesPlanStale();
     showSearchCache.clear();
     return res;
