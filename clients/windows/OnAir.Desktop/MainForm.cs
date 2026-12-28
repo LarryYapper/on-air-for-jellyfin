@@ -393,7 +393,15 @@ public sealed class MainForm : Form
                     Padding = new Padding(PipResizeBorderPx);
                     MinimumSize = minSize;
                     TopMost = true;
-                    Bounds = PipStateHelper.ComputeInitialPipBounds(workingArea, clampedRatio, chrome, chrome);
+                    var savedPip = _stateStore.LoadPipBounds();
+                    var allAreas = Screen.AllScreens.Select(s => s.WorkingArea);
+                    Bounds = PipStateHelper.ComputeRestoredPipBounds(
+                        savedPip,
+                        workingArea,
+                        allAreas,
+                        clampedRatio,
+                        chrome,
+                        chrome);
                 }
                 else
                 {
@@ -419,6 +427,10 @@ public sealed class MainForm : Form
         }
         else
         {
+            if (_pip.IsPipActive && Width > 0 && Height > 0)
+            {
+                _stateStore.SavePipBounds(new WindowBoundsState(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height, false));
+            }
             var restore = _pip.TryExit();
             if (restore is not null)
             {
@@ -789,6 +801,10 @@ public sealed class MainForm : Form
 
     private void PersistWindowBounds()
     {
+        if (_pip.IsPipActive && Width > 0 && Height > 0)
+        {
+            _stateStore.SavePipBounds(new WindowBoundsState(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height, false));
+        }
         var persistable = _pip.GetPersistableBounds()
             ?? _fullscreen.GetPersistableBounds(WindowState, Bounds, RestoreBounds);
         _stateStore.SaveWindowBounds(persistable);

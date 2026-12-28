@@ -10,6 +10,7 @@ public sealed class AppStateStore
     private readonly string _directory;
     private readonly string _statePath;
     private readonly string _windowPath;
+    private readonly string _pipWindowPath;
 
     public AppStateStore(string? customDirectory = null)
     {
@@ -18,6 +19,7 @@ public sealed class AppStateStore
             "OnAir");
         _statePath = Path.Combine(_directory, "state.json");
         _windowPath = Path.Combine(_directory, "window.json");
+        _pipWindowPath = Path.Combine(_directory, "pip-window.json");
     }
 
     public string? LoadStateJson()
@@ -63,6 +65,38 @@ public sealed class AppStateStore
             Directory.CreateDirectory(_directory);
             var json = JsonSerializer.Serialize(bounds);
             File.WriteAllText(_windowPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch
+        {
+            // Non-fatal UI persistence error.
+        }
+    }
+
+    public WindowBoundsState? LoadPipBounds()
+    {
+        try
+        {
+            if (!File.Exists(_pipWindowPath))
+            {
+                return null;
+            }
+
+            var json = File.ReadAllText(_pipWindowPath, Encoding.UTF8);
+            return JsonSerializer.Deserialize<WindowBoundsState>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void SavePipBounds(WindowBoundsState bounds)
+    {
+        try
+        {
+            Directory.CreateDirectory(_directory);
+            var json = JsonSerializer.Serialize(bounds);
+            File.WriteAllText(_pipWindowPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch
         {

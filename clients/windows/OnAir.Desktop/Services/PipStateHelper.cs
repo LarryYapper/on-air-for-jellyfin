@@ -113,6 +113,62 @@ public sealed class PipStateHelper
     }
 
     /// <summary>
+    /// Restores the last used PiP position and size while enforcing the current video's aspect ratio
+    /// and ensuring the window remains visible on an active monitor (never off-screen if a display was unplugged).
+    /// </summary>
+    public static Rectangle ComputeRestoredPipBounds(
+        WindowBoundsState? saved,
+        Rectangle fallbackWorkingArea,
+        IEnumerable<Rectangle> allWorkingAreas,
+        double aspectRatio,
+        int chromeWidth = 0,
+        int chromeHeight = 0)
+    {
+        if (saved is null || saved.Width <= 0 || saved.Height <= 0)
+        {
+            return ComputeInitialPipBounds(fallbackWorkingArea, aspectRatio, chromeWidth, chromeHeight);
+        }
+
+        var ratio = ClampAspectRatio(aspectRatio);
+        var cw = Math.Max(0, chromeWidth);
+        var ch = Math.Max(0, chromeHeight);
+        var minSize = ComputeMinimumPipSize(ratio, cw, ch);
+
+        var savedRect = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
+        var targetArea = fallbackWorkingArea;
+        foreach (var area in allWorkingAreas)
+        {
+            if (area.IntersectsWith(savedRect))
+            {
+                targetArea = area;
+                break;
+            }
+        }
+
+        var maxAllowedW = Math.Max(minSize.Width, targetArea.Width - DefaultMargin);
+        var maxAllowedH = Math.Max(minSize.Height, targetArea.Height - DefaultMargin);
+
+        var desiredContentW = Math.Clamp(saved.Width - cw, minSize.Width - cw, Math.Max(minSize.Width - cw, maxAllowedW - cw));
+        var desiredContentH = (int)Math.Round(desiredContentW / ratio);
+
+        if (desiredContentH + ch > maxAllowedH)
+        {
+            desiredContentH = Math.Max(DefaultMinPipHeight, maxAllowedH - ch);
+            desiredContentW = (int)Math.Round(desiredContentH * ratio);
+        }
+
+        var totalW = Math.Max(minSize.Width, desiredContentW + cw);
+        var totalH = Math.Max(minSize.Height, desiredContentH + ch);
+
+        var maxX = Math.Max(targetArea.Left, targetArea.Right - totalW);
+        var maxY = Math.Max(targetArea.Top, targetArea.Bottom - totalH);
+        var clampedX = Math.Clamp(saved.X, targetArea.Left, maxX);
+        var clampedY = Math.Clamp(saved.Y, targetArea.Top, maxY);
+
+        return new Rectangle(clampedX, clampedY, totalW, totalH);
+    }
+
+    /// <summary>
     /// Adjusts a Win32 WM_SIZING RECT so the content area preserves the exact playing video aspect ratio
     /// across all 8 resize edges/corners while keeping the opposite edge(s) anchored and honoring minimums.
     /// </summary>
