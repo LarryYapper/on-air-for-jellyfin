@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.OnAir.Configuration;
+using Jellyfin.Plugin.OnAir.Services;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -18,6 +19,15 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         Instance = this;
         PluginDataPath = Path.Combine(applicationPaths.PluginConfigurationsPath, "OnAir");
+
+        // Clean up stale, strictly older On Air plugin version folders left behind by Jellyfin's updater.
+        var currentDir = Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
+        var currentVersion = typeof(Plugin).Assembly.GetName().Version;
+        PluginVersionCleaner.CleanupOlderPluginFolders(
+            applicationPaths.PluginsPath,
+            currentDir,
+            currentVersion,
+            PluginGuid);
     }
 
     public static Plugin? Instance { get; private set; }
