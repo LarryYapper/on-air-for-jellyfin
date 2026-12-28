@@ -552,31 +552,68 @@ public sealed class JellyfinLibraryAdapter
             ? plan.Shows.Select(s => s.SeriesId).Where(id => id != Guid.Empty).Distinct().ToArray()
             : Array.Empty<Guid>();
 
+        var queryLimit = unwatchedOnly ? Math.Min(clampedLimit * 2 + 24, 200) : clampedLimit;
         var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             IncludeItemTypes = [BaseItemKind.Series],
             Recursive = true,
             SearchTerm = string.IsNullOrEmpty(trimmed) ? null : trimmed,
-            IsPlayed = unwatchedOnly ? false : null,
             ExcludeItemIds = trackedIds,
             AncestorIds = includedAncestors ?? Array.Empty<Guid>(),
             StartIndex = clampedSkip > 0 ? clampedSkip : null,
-            Limit = clampedLimit,
+            Limit = queryLimit,
             OrderBy = orderBy
         });
 
+        var candidateSeries = items.OfType<Series>().ToList();
+        var seriesWithUnplayedEpisodes = new HashSet<Guid>();
+        var seriesWithAnyEpisodes = new HashSet<Guid>();
+
+        if (candidateSeries.Count > 0)
+        {
+            var candidateIds = candidateSeries.Select(s => s.Id).ToArray();
+            var allRegularEpisodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                AncestorIds = candidateIds,
+                IncludeItemTypes = [BaseItemKind.Episode],
+                IsVirtualItem = false,
+                Recursive = true
+            });
+
+            foreach (var ep in allRegularEpisodes.OfType<Episode>())
+            {
+                if (ep.SeriesId == Guid.Empty || (ep.ParentIndexNumber ?? 0) <= 0)
+                {
+                    continue;
+                }
+
+                seriesWithAnyEpisodes.Add(ep.SeriesId);
+                var epUd = _userDataManager.GetUserData(user, ep);
+                if (epUd?.Played != true)
+                {
+                    seriesWithUnplayedEpisodes.Add(ep.SeriesId);
+                }
+            }
+        }
+
         var trackedById = plan.Shows.ToDictionary(s => s.SeriesId, s => s);
         var titleMode = plan.Preferences?.TitleDisplay ?? TitleDisplayMode.Localized;
-        var results = new List<LibraryShowSearchItemDto>(items.Count);
+        var results = new List<LibraryShowSearchItemDto>(Math.Min(candidateSeries.Count, clampedLimit));
 
-        foreach (var series in items.OfType<Series>())
+        foreach (var series in candidateSeries)
         {
             trackedById.TryGetValue(series.Id, out var tracked);
             var userData = _userDataManager.GetUserData(user, series);
-            if (unwatchedOnly && userData?.Played == true)
+            var hasAnyEp = seriesWithAnyEpisodes.Contains(series.Id);
+            var isPlayed = hasAnyEp
+                ? !seriesWithUnplayedEpisodes.Contains(series.Id)
+                : userData?.Played == true;
+
+            if (unwatchedOnly && isPlayed)
             {
                 continue;
             }
+
             var title = titleMode == TitleDisplayMode.Original && !string.IsNullOrWhiteSpace(series.OriginalTitle)
                 ? series.OriginalTitle!
                 : (series.Name ?? "Unknown Series");
@@ -593,14 +630,86 @@ public sealed class JellyfinLibraryAdapter
                 ImageTag = GetImageTag(series, ImageType.Primary),
                 SeriesStatus = statusStr,
                 IsEnded = SeriesStatusHelper.IsEnded(statusStr),
-                IsPlayed = userData?.Played == true,
+                IsPlayed = isPlayed,
                 DateCreatedUtc = series.DateCreated == default ? null : DateTime.SpecifyKind(series.DateCreated, DateTimeKind.Utc),
                 IsTracked = tracked is not null,
                 TrackedStatus = tracked?.Status
             });
+
+            if (results.Count >= clampedLimit)
+            {
+                break;
+            }
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Marks all regular episodes of a Jellyfin TV series (and the series item itself) as watched/unwatched
+    /// for the authenticated user and invalidates the snapshot cache.
+    /// </summary>
+    public bool SetSeriesPlayed(
+        JellyfinUser user,
+        Guid seriesId,
+        bool played,
+        CancellationToken cancellationToken = default)
+    {
+        if (seriesId == Guid.Empty)
+        {
+            return false;
+        }
+
+        var series = _libraryManager.GetItemById(seriesId) as Series;
+        if (series is null)
+        {
+            var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                ItemIds = [seriesId],
+                IncludeItemTypes = [BaseItemKind.Series],
+                Recursive = true
+            });
+            series = items.OfType<Series>().FirstOrDefault();
+        }
+
+        if (series is null)
+        {
+            return false;
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var episodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            AncestorIds = [series.Id],
+            IncludeItemTypes = [BaseItemKind.Episode],
+            IsVirtualItem = false,
+            Recursive = true
+        }).OfType<Episode>();
+
+        foreach (var ep in episodes)
+        {
+            if ((ep.ParentIndexNumber ?? 0) <= 0)
+            {
+                continue;
+            }
+
+            var epData = _userDataManager.GetUserData(user, ep) ?? new UserItemData
+            {
+                Key = ep.GetUserDataKeys().FirstOrDefault() ?? ep.Id.ToString("N")
+            };
+            ApplyMoviePlayedState(epData, played, nowUtc);
+            _userDataManager.SaveUserData(user, ep, epData, UserDataSaveReason.TogglePlayed, cancellationToken);
+        }
+
+        var seriesData = _userDataManager.GetUserData(user, series) ?? new UserItemData
+        {
+            Key = series.GetUserDataKeys().FirstOrDefault() ?? series.Id.ToString("N")
+        };
+        ApplyMoviePlayedState(seriesData, played, nowUtc);
+        _userDataManager.SaveUserData(user, series, seriesData, UserDataSaveReason.TogglePlayed, cancellationToken);
+
+        InvalidateUserCache(user.Id);
+        return true;
     }
 
     /// <summary>

@@ -500,6 +500,19 @@ export const onAirApi = {
     return items;
   },
 
+  async setShowPlayed(seriesId: string, played: boolean): Promise<void> {
+    try {
+      await requestJson<{ seriesId: string; played: boolean }>(
+        `OnAir/Library/Shows/${encodeURIComponent(seriesId)}/Played`,
+        { method: 'POST', body: JSON.stringify({ played }) },
+      );
+    } catch {
+      await setJellyfinItemPlayed(seriesId, played);
+    }
+    showSearchCache.clear();
+    markWeekPlanStale();
+  },
+
   async getMoviesPlan(): Promise<MoviesPlanResponse> {
     const res = await requestJson<MoviesPlanResponse>(`OnAir/Movies?${localContextParams().toString()}`);
     cachedMoviesPlan = { data: res, fetchedAt: Date.now(), stale: false };

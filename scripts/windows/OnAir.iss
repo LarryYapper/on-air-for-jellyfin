@@ -2,7 +2,7 @@
 ; Compile with: iscc /DMyAppVersion=2.6.0 scripts\windows\OnAir.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.7.2"
+  #define MyAppVersion "2.7.3"
 #endif
 
 #define MyAppName "On Air"

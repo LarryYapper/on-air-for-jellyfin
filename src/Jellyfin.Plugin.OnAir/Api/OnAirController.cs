@@ -487,6 +487,39 @@ public sealed class OnAirController : ControllerBase
         return CamelOk(result);
     }
 
+    [HttpPost("Library/Shows/{seriesId:guid}/Played")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SetSeriesPlayed(
+        [FromRoute] Guid seriesId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        if (seriesId == Guid.Empty)
+        {
+            return BadRequest(new { error = "Invalid seriesId." });
+        }
+
+        var request = await ReadJsonBodyAsync<SetMoviePlayedRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (request is null)
+        {
+            return BadRequest(new { error = "Invalid JSON request body." });
+        }
+
+        var updated = _service.SetSeriesPlayed(user, seriesId, request.Played, cancellationToken);
+        if (!updated)
+        {
+            return NotFound(new { error = "Series not found." });
+        }
+
+        return CamelOk(new { seriesId, played = request.Played });
+    }
+
     [HttpPost("Movies/{movieId:guid}/Played")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

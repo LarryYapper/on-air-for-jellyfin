@@ -15,8 +15,8 @@ android {
         applicationId = "dev.onair.jellyfin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20702
-        versionName = "2.7.2"
+        versionCode = 20703
+        versionName = "2.7.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

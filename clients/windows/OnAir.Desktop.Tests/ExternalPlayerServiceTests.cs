@@ -450,7 +450,7 @@ public sealed class ExternalPlayerServiceTests
 
         var iss = File.ReadAllText(issPath);
         Assert.Contains("#ifndef MyAppVersion", iss);
-        Assert.Contains(@"#define MyAppVersion ""2.7.2""", iss);
+        Assert.Contains(@"#define MyAppVersion ""2.7.3""", iss);
         Assert.Contains("PrivilegesRequired=lowest", iss);
         Assert.Contains(@"DefaultDirName={localappdata}\Programs\On Air", iss);
         Assert.Contains(@"SetupIconFile=..\..\clients\windows\OnAir.Desktop\Assets\onair.ico", iss);
@@ -514,12 +514,12 @@ public sealed class ExternalPlayerServiceTests
     [Fact]
     public void UpdateService_VersionHelpers_ReturnCurrentVersionAndNormalizeMetadata()
     {
-        Assert.Equal("2.7.2", UpdateService.GetCurrentAppVersion());
-        Assert.Equal("2.7.2", UpdateService.NormalizeVersion("2.7.2"));
-        Assert.Equal("2.7.2", UpdateService.NormalizeVersion("v2.7.2"));
-        Assert.Equal("2.7.2", UpdateService.NormalizeVersion("2.7.2+abcdef123456"));
-        Assert.Equal("2.7.2", UpdateService.NormalizeVersion("2.7.2.0"));
-        Assert.Equal("2.7.2-rc.1", UpdateService.NormalizeVersion("v2.7.2-rc.1+build99"));
+        Assert.Equal("2.7.3", UpdateService.GetCurrentAppVersion());
+        Assert.Equal("2.7.3", UpdateService.NormalizeVersion("2.7.3"));
+        Assert.Equal("2.7.3", UpdateService.NormalizeVersion("v2.7.3"));
+        Assert.Equal("2.7.3", UpdateService.NormalizeVersion("2.7.3+abcdef123456"));
+        Assert.Equal("2.7.3", UpdateService.NormalizeVersion("2.7.3.0"));
+        Assert.Equal("2.7.3-rc.1", UpdateService.NormalizeVersion("v2.7.3-rc.1+build99"));
         Assert.Equal(string.Empty, UpdateService.NormalizeVersion("   "));
     }
 

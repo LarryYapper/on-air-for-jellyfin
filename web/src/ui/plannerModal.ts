@@ -91,6 +91,8 @@ export class PlannerModalController {
     if (initialTab) {
       this.activeTab = initialTab;
     }
+    // Always refresh Browse TV shows on modal open so recently watched shows stay in sync.
+    this.browseLoaded = false;
     this.mountDialog();
 
     // Instant 0ms SWR render from cached WeekPlan with zero spinner flash;
@@ -820,16 +822,31 @@ export class PlannerModalController {
       const metaEl = el('div', 'onair-movie-card-meta', metaParts.join(' · '));
 
       const actRow = el('div', 'onair-movie-card-actions');
+      const watchedBtn = el('button', `onair-mcard-watched ${show.isPlayed ? 'is-played' : ''}`);
+      watchedBtn.type = 'button';
+      watchedBtn.title = show.isPlayed ? 'Mark show as unwatched' : 'Mark show as watched';
+      watchedBtn.setAttribute(
+        'aria-label',
+        show.isPlayed ? `Mark ${show.title} as unwatched` : `Mark ${show.title} as watched`,
+      );
+      watchedBtn.setAttribute('aria-pressed', String(Boolean(show.isPlayed)));
+      watchedBtn.appendChild(ICONS.check());
+      watchedBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void this.handleToggleBrowseShowPlayed(show, !show.isPlayed);
+      });
+
       if (isTracked) {
         const openBtn = el('button', 'onair-btn-quiet onair-btn-xs', 'Scheduled ✓');
         openBtn.type = 'button';
         openBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          this.activeTab = 'week';
           this.selectedSeriesId = show.seriesId;
           this.selectedDay = null;
           this.render();
         });
-        actRow.appendChild(openBtn);
+        actRow.append(watchedBtn, openBtn);
       } else {
         const trackBtn = el('button', 'onair-btn-primary onair-btn-xs', '+ Track');
         trackBtn.type = 'button';
@@ -837,13 +854,14 @@ export class PlannerModalController {
           e.stopPropagation();
           void this.handleTrackFromBrowse(show);
         });
-        actRow.appendChild(trackBtn);
+        actRow.append(watchedBtn, trackBtn);
       }
 
       info.append(titleEl, metaEl, actRow);
       card.append(poster, info);
       card.addEventListener('click', () => {
         if (isTracked) {
+          this.activeTab = 'week';
           this.selectedSeriesId = show.seriesId;
           this.selectedDay = null;
           this.render();
@@ -875,6 +893,27 @@ export class PlannerModalController {
     return wrap;
   }
 
+  private async handleToggleBrowseShowPlayed(
+    show: LibraryShowSearchItem,
+    nextPlayed: boolean,
+  ): Promise<void> {
+    const prevList = this.browseShows;
+    this.browseShows = this.browseShows.map((s) =>
+      s.seriesId === show.seriesId ? { ...s, isPlayed: nextPlayed } : s,
+    );
+    this.render();
+    try {
+      await onAirApi.setShowPlayed(show.seriesId, nextPlayed);
+      this.callbacks.onPlanMutated();
+      this.showNotice(
+        nextPlayed ? `Marked "${show.title}" as watched` : `Marked "${show.title}" as unwatched`,
+      );
+    } catch {
+      this.browseShows = prevList;
+      this.showNotice('Could not update watched status.');
+    }
+  }
+
   private async handleTrackFromBrowse(show: LibraryShowSearchItem): Promise<void> {
     if (!this.plan) return;
     const defaultWeekday = (this.plan.currentIsoWeekday || 1) as IsoWeekday;
@@ -888,6 +927,8 @@ export class PlannerModalController {
       runtimeOverrideMinutes: null,
     };
     this.sessionAddedIds.add(show.seriesId);
+    // Switch straight to the 7x3 visual Weekly Planner so the user sees full context while placing the show.
+    this.activeTab = 'week';
     this.selectedSeriesId = show.seriesId;
     this.selectedDay = defaultWeekday;
     await this.handleUpsertShow(show.seriesId, req, {

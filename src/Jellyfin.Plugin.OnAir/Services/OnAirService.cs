@@ -884,6 +884,15 @@ public sealed class OnAirService
         return _library.SearchMovies(user, query, limit, plan, localToday, unwatchedOnly, sortBy, skip, excludePlanned);
     }
 
+    public bool SetSeriesPlayed(
+        JellyfinUser user,
+        Guid seriesId,
+        bool played,
+        CancellationToken cancellationToken = default)
+    {
+        return _library.SetSeriesPlayed(user, seriesId, played, cancellationToken);
+    }
+
     public async Task<MoviesPlanResponseDto?> SetMoviePlayedAsync(
         JellyfinUser user,
         Guid movieId,
