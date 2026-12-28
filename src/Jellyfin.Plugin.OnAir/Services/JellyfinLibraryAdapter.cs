@@ -256,6 +256,57 @@ public sealed class JellyfinLibraryAdapter
     }
 
     /// <summary>
+    /// Returns in-progress (partially watched, unfinished) movies for the user so movies started
+    /// out of schedule are automatically included in Today's lineup and carried over to Tomorrow until finished.
+    /// </summary>
+    public List<MovieSnapshot> GetResumableMovies(JellyfinUser user, int limit = 12)
+    {
+        var results = new List<MovieSnapshot>();
+        try
+        {
+            var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Movie],
+                IsResumable = true,
+                Recursive = true,
+                Limit = Math.Clamp(limit, 1, 25),
+                OrderBy = [(ItemSortBy.DatePlayed, JellyfinSortOrder.Descending)]
+            });
+
+            foreach (var movie in items.OfType<Movie>())
+            {
+                var userData = _userDataManager.GetUserData(user, movie);
+                var posTicks = userData?.PlaybackPositionTicks ?? 0;
+                if (userData?.Played == true || posTicks <= 0)
+                {
+                    continue;
+                }
+
+                var pct = ComputeResumePercent(posTicks, movie.RunTimeTicks, false);
+                results.Add(new MovieSnapshot(
+                    MovieId: movie.Id,
+                    Name: movie.Name ?? "Unknown Movie",
+                    OriginalTitle: movie.OriginalTitle,
+                    ProductionYear: movie.ProductionYear,
+                    RuntimeMinutes: TicksToMinutes(movie.RunTimeTicks) ?? FallbackMovieRuntimeMinutes,
+                    PrimaryImageTag: GetImageTag(movie, ImageType.Primary),
+                    IsPlayed: false,
+                    LastPlayedDateUtc: userData?.LastPlayedDate,
+                    BackdropImageTag: GetImageTag(movie, ImageType.Backdrop),
+                    Overview: TruncateOverview(movie.Overview),
+                    PlaybackPositionTicks: posTicks,
+                    PlaybackProgressPercent: pct));
+            }
+        }
+        catch
+        {
+            // Non-fatal.
+        }
+
+        return results;
+    }
+
+    /// <summary>
     /// Returns Continue Watching and Next Up TV shows not yet tracked in the user's watch plan
     /// so they can be dragged directly from the Week Planner's Unassigned column onto the 7x3 grid.
     /// </summary>

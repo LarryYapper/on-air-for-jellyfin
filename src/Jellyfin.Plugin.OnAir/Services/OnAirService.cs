@@ -42,6 +42,7 @@ public sealed class OnAirService
             .Where(m => relevantDates.Contains(m.Date))
             .Select(m => m.MovieId);
         var movieMap = _library.GetMovieSnapshots(user, movieIds);
+        var resumableMovies = _library.GetResumableMovies(user);
 
         // Stale-while-revalidate TMDB metadata: 0ms when warm in cache, max 450ms soft-wait on cold start,
         // while background refreshes always complete and populate the cache. Skip Ended Library shows.
@@ -71,7 +72,8 @@ public sealed class OnAirService
             tmdbMap,
             localToday,
             localHour,
-            tzOffsetMinutes);
+            tzOffsetMinutes,
+            resumableMovies);
 
         dto.IsAdmin = isAdmin;
         dto.TmdbConfigured = _tmdb.IsConfigured;

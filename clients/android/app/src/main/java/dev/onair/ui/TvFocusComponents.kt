@@ -737,6 +737,95 @@ fun NewSeasonAlertBanner(
 }
 
 /**
+ * Lightweight cached dominant-color extractor for poster bitmaps so watch-progress line bars
+ * match each poster's palette while remaining bright enough against dark card edges.
+ */
+object PosterColorExtractor {
+    private val cache = android.util.LruCache<String, Color>(96)
+
+    fun peek(url: String?): Color? = if (url.isNullOrBlank()) null else cache.get(url)
+
+    fun extractFromDrawable(url: String?, drawable: android.graphics.drawable.Drawable?): Color? {
+        if (url.isNullOrBlank() || drawable == null) return null
+        cache.get(url)?.let { return it }
+        val rawBitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return null
+        return runCatching {
+            val scaled = android.graphics.Bitmap.createScaledBitmap(rawBitmap, 16, 24, true)
+            val color = extractFromBitmap(scaled)
+            if (scaled !== rawBitmap) scaled.recycle()
+            if (color != null) cache.put(url, color)
+            color
+        }.getOrNull()
+    }
+
+    private fun extractFromBitmap(bmp: android.graphics.Bitmap): Color? {
+        val weights = FloatArray(24)
+        val sumR = FloatArray(24)
+        val sumG = FloatArray(24)
+        val sumB = FloatArray(24)
+        val hsv = FloatArray(3)
+        var totR = 0f
+        var totG = 0f
+        var totB = 0f
+        var totCount = 0
+
+        for (y in 0 until bmp.height) {
+            for (x in 0 until bmp.width) {
+                val px = bmp.getPixel(x, y)
+                if (android.graphics.Color.alpha(px) < 180) continue
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                val v = hsv[2]
+                if (v < 0.12f) continue
+                totR += r
+                totG += g
+                totB += b
+                totCount++
+                val s = hsv[1]
+                if (s < 0.16f) continue
+                val idx = ((hsv[0] / 360f) * 24f).toInt().coerceIn(0, 23)
+                val w = (0.35f + s * 1.4f) * (0.4f + v * 0.6f)
+                weights[idx] += w
+                sumR[idx] += r * w
+                sumG[idx] += g * w
+                sumB[idx] += b * w
+            }
+        }
+
+        var bestIdx = -1
+        var bestW = 0f
+        for (i in 0 until 24) {
+            if (weights[i] > bestW) {
+                bestW = weights[i]
+                bestIdx = i
+            }
+        }
+
+        val r: Int
+        val g: Int
+        val b: Int
+        if (bestIdx >= 0 && bestW > 0f) {
+            r = (sumR[bestIdx] / bestW).toInt().coerceIn(0, 255)
+            g = (sumG[bestIdx] / bestW).toInt().coerceIn(0, 255)
+            b = (sumB[bestIdx] / bestW).toInt().coerceIn(0, 255)
+        } else if (totCount > 0) {
+            r = (totR / totCount).toInt().coerceIn(0, 255)
+            g = (totG / totCount).toInt().coerceIn(0, 255)
+            b = (totB / totCount).toInt().coerceIn(0, 255)
+        } else {
+            return null
+        }
+
+        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+        hsv[1] = if (hsv[1] > 0.10f) hsv[1].coerceIn(0.45f, 0.90f) else hsv[1]
+        hsv[2] = hsv[2].coerceIn(0.68f, 0.94f)
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
+}
+
+/**
  * In-App Update banner shown on Home & Settings (Phone & TV) when a newer GitHub release APK is available.
  */
 @Composable

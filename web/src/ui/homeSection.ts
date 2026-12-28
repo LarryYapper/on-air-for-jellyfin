@@ -4,6 +4,7 @@ import {
   playJellyfinItem,
   setJellyfinItemPlayed,
 } from '../api/client';
+import { extractDominantColorFromUrl } from '../core/posterColor';
 import { DAY_PART_LABEL, formatDuration } from '../core/time';
 import type {
   DayPlanItem,
@@ -606,6 +607,15 @@ export class HomeSectionController {
       fill.style.width = `${Math.min(100, Math.max(2, item.playbackProgressPercent ?? 0))}%`;
       progressTrack.appendChild(fill);
       posterWrap.appendChild(progressTrack);
+
+      const posterUrl = poster instanceof HTMLImageElement ? poster.src : null;
+      if (posterUrl) {
+        void extractDominantColorFromUrl(posterUrl).then((dominantColor) => {
+          if (dominantColor && fill.isConnected) {
+            fill.style.backgroundColor = dominantColor;
+          }
+        });
+      }
     }
 
     if (watchBtn) {

@@ -15,7 +15,8 @@ public static class DayPlanResolver
         IReadOnlyDictionary<string, TmdbShowInfo> tmdbById,
         DateOnly localToday,
         int localHour,
-        int tzOffsetMinutes)
+        int tzOffsetMinutes,
+        IReadOnlyList<MovieSnapshot>? resumableMovies = null)
     {
         var prefs = plan.Preferences ?? new UserPreferences();
         prefs.Normalize();
@@ -87,8 +88,8 @@ public static class DayPlanResolver
             }
         }
 
-        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localToday, todayItems);
-        AppendMoviesForDate(plan, moviesById, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localTomorrow, tomorrowItems);
+        AppendMoviesForDate(plan, moviesById, resumableMovies, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localToday, todayItems);
+        AppendMoviesForDate(plan, moviesById, resumableMovies, prefs.TitleDisplay, prefs.DefaultMovieDayPart, localTomorrow, tomorrowItems);
 
         SortDayItems(todayItems);
         SortDayItems(tomorrowItems);
@@ -357,11 +358,13 @@ public static class DayPlanResolver
     private static void AppendMoviesForDate(
         WatchPlanData plan,
         IReadOnlyDictionary<Guid, MovieSnapshot> moviesById,
+        IReadOnlyList<MovieSnapshot>? resumableMovies,
         TitleDisplayMode titleDisplay,
         DayPart movieDayPart,
         DateOnly targetDate,
         List<DayPlanItemDto> items)
     {
+        var addedMovieIds = new HashSet<Guid>();
         var scheduled = plan.ScheduledMovies
             .Where(m => m.Date == targetDate)
             .OrderBy(m => m.AddedAtUtc)
@@ -374,25 +377,49 @@ public static class DayPlanResolver
                 continue;
             }
 
-            items.Add(new DayPlanItemDto
-            {
-                Kind = DayPlanItemKind.Movie,
-                DayPart = movieDayPart,
-                ItemId = movie.MovieId,
-                Title = movie.GetDisplayTitle(titleDisplay),
-                Subtitle = movie.ProductionYear?.ToString(),
-                RuntimeMinutes = movie.RuntimeMinutes > 0 ? movie.RuntimeMinutes : null,
-                ImageItemId = movie.MovieId.ToString("N"),
-                ImageTag = movie.PrimaryImageTag,
-                BackdropItemId = movie.BackdropImageTag is not null ? movie.MovieId.ToString("N") : null,
-                BackdropImageTag = movie.BackdropImageTag,
-                Overview = movie.Overview,
-                PlaybackPositionTicks = movie.IsPlayed ? 0 : movie.PlaybackPositionTicks,
-                PlaybackProgressPercent = movie.IsPlayed ? null : movie.PlaybackProgressPercent,
-                IsCompleted = movie.IsPlayed,
-                IsAvailableInLibrary = true
-            });
+            addedMovieIds.Add(movie.MovieId);
+            items.Add(BuildMovieDayItem(movie, titleDisplay, movieDayPart));
         }
+
+        // Auto-include any in-progress (unfinished) movie started out of schedule in Today's lineup
+        // and carry it over to Tomorrow until it is finished.
+        if (resumableMovies is { Count: > 0 })
+        {
+            foreach (var movie in resumableMovies)
+            {
+                if (movie.IsPlayed || movie.PlaybackPositionTicks <= 0 || !addedMovieIds.Add(movie.MovieId))
+                {
+                    continue;
+                }
+
+                items.Add(BuildMovieDayItem(movie, titleDisplay, movieDayPart));
+            }
+        }
+    }
+
+    private static DayPlanItemDto BuildMovieDayItem(
+        MovieSnapshot movie,
+        TitleDisplayMode titleDisplay,
+        DayPart movieDayPart)
+    {
+        return new DayPlanItemDto
+        {
+            Kind = DayPlanItemKind.Movie,
+            DayPart = movieDayPart,
+            ItemId = movie.MovieId,
+            Title = movie.GetDisplayTitle(titleDisplay),
+            Subtitle = movie.ProductionYear?.ToString(),
+            RuntimeMinutes = movie.RuntimeMinutes > 0 ? movie.RuntimeMinutes : null,
+            ImageItemId = movie.MovieId.ToString("N"),
+            ImageTag = movie.PrimaryImageTag,
+            BackdropItemId = movie.BackdropImageTag is not null ? movie.MovieId.ToString("N") : null,
+            BackdropImageTag = movie.BackdropImageTag,
+            Overview = movie.Overview,
+            PlaybackPositionTicks = movie.IsPlayed ? 0 : movie.PlaybackPositionTicks,
+            PlaybackProgressPercent = movie.IsPlayed ? null : movie.PlaybackProgressPercent,
+            IsCompleted = movie.IsPlayed,
+            IsAvailableInLibrary = true
+        };
     }
 
     private static void SortDayItems(List<DayPlanItemDto> items)

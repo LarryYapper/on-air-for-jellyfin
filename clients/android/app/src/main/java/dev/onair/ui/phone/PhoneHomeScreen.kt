@@ -92,6 +92,7 @@ import dev.onair.data.WaitingShowItem
 import dev.onair.data.WeekGridEntryItem
 import dev.onair.ui.AppNavTab
 import dev.onair.ui.AppUpdateBanner
+import dev.onair.ui.PosterColorExtractor
 import dev.onair.ui.NewSeasonAlertBanner
 import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirUiState
@@ -441,6 +442,7 @@ fun PhoneHomeScreen(
             PhoneMovieScheduleSheet(
                 baseUrl = state.session.activeUrl,
                 movie = movieTarget.copy(isPlayed = isPlayedNow),
+                moviesPlan = state.moviesPlan,
                 scheduledDates = scheduledDatesForMovie,
                 inWatchlist = inWatchlist,
                 isSaving = isSaving,
@@ -732,6 +734,11 @@ private fun PhonePosterCard(
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val pct = item.playbackProgressPercent ?: 0
+        val showProgress = !item.isCompleted && pct > 0
+        var progressColor by remember(poster) {
+            mutableStateOf(PosterColorExtractor.peek(poster) ?: OnAirColors.Terracotta)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -754,6 +761,13 @@ private fun PhonePosterCard(
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onSuccess = { resultState ->
+                        if (showProgress) {
+                            PosterColorExtractor.extractFromDrawable(poster, resultState.result.drawable)?.let {
+                                progressColor = it
+                            }
+                        }
+                    },
                 )
             }
             DayPartEmblem(
@@ -777,20 +791,19 @@ private fun PhonePosterCard(
                     Icon(Icons.Default.Check, contentDescription = "Watched", tint = Color.Black, modifier = Modifier.size(14.dp))
                 }
             }
-            val pct = item.playbackProgressPercent ?: 0
-            if (!item.isCompleted && pct > 0) {
+            if (showProgress) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(3.5.dp)
                         .background(Color(0xBB141311))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(fraction = (pct / 100f).coerceIn(0.03f, 1f))
-                            .height(3.dp)
-                            .background(OnAirColors.Terracotta)
+                            .height(3.5.dp)
+                            .background(progressColor)
                     )
                 }
             }
@@ -898,8 +911,28 @@ private fun PhoneMoviesTab(
     onOpenMoviePlanner: (SelectedMovieSheetTarget) -> Unit,
     onQuickPlayMovie: (movieId: String, title: String) -> Unit,
 ) {
-    var subTab by rememberSaveable { mutableStateOf(PhoneMovieSubTab.SCHEDULED) }
+    var subTab by rememberSaveable {
+        mutableStateOf(
+            when {
+                state.scheduledMovies.isNotEmpty() -> PhoneMovieSubTab.SCHEDULED
+                state.watchlistMovies.isNotEmpty() -> PhoneMovieSubTab.WATCHLIST
+                else -> PhoneMovieSubTab.BROWSE
+            }
+        )
+    }
+    var hasAutoPickedTab by rememberSaveable { mutableStateOf(state.moviesPlan != null) }
     var searchInput by rememberSaveable { mutableStateOf(state.movieQuery) }
+
+    LaunchedEffect(state.moviesPlan) {
+        if (state.moviesPlan != null && !hasAutoPickedTab) {
+            hasAutoPickedTab = true
+            subTab = when {
+                state.scheduledMovies.isNotEmpty() -> PhoneMovieSubTab.SCHEDULED
+                state.watchlistMovies.isNotEmpty() -> PhoneMovieSubTab.WATCHLIST
+                else -> PhoneMovieSubTab.BROWSE
+            }
+        }
+    }
 
     LaunchedEffect(subTab) {
         if (subTab == PhoneMovieSubTab.BROWSE && state.browseMovies.isEmpty() && !state.isLoadingBrowseMovies) {
@@ -1471,6 +1504,7 @@ private fun PhoneProfileSwitcherSheet(
 private fun PhoneMovieScheduleSheet(
     baseUrl: String,
     movie: SelectedMovieSheetTarget,
+    moviesPlan: dev.onair.data.MoviesPlanResponse?,
     scheduledDates: List<String>,
     inWatchlist: Boolean,
     isSaving: Boolean,
@@ -1486,6 +1520,32 @@ private fun PhoneMovieScheduleSheet(
     val nextFri = remember { MovieDateHelpers.nextWeekdayIso(DayOfWeek.FRIDAY) }
     val nextSat = remember { MovieDateHelpers.nextWeekdayIso(DayOfWeek.SATURDAY) }
     val sevenDays = remember { MovieDateHelpers.nextSevenDays() }
+
+    val movieByDate = remember(moviesPlan) {
+        moviesPlan?.allScheduledMovies
+            ?.filter { !it.isPlayed }
+            ?.associateBy { it.date }
+            ?: emptyMap()
+    }
+    val tvLoadByWeekday = remember(moviesPlan) {
+        moviesPlan?.weekdayTvEveningLoads?.associateBy { it.weekday } ?: emptyMap()
+    }
+
+    fun dayPlanningContext(isoDate: String): Pair<String, Color> {
+        val existingMovie = movieByDate[isoDate]
+        if (existingMovie != null && existingMovie.movieId != movie.movieId) {
+            return "Movie: ${existingMovie.title}" to OnAirColors.Amber
+        }
+        val isoWeekday = runCatching { java.time.LocalDate.parse(isoDate).dayOfWeek.value }.getOrNull()
+        val tvLoad = isoWeekday?.let { tvLoadByWeekday[it] }
+        val tvCount = (tvLoad?.libraryShowCount ?: 0) + (tvLoad?.airingShowCount ?: 0)
+        if (tvCount > 0) {
+            val dur = formatDurationMinutes(tvLoad?.totalRuntimeMinutes ?: 0)
+            val label = if (dur.isNotBlank()) "$tvCount TV · $dur" else "$tvCount TV"
+            return label to OnAirColors.Muted
+        }
+        return "Free" to OnAirColors.SageGreen
+    }
 
     Column(
         modifier = Modifier
@@ -1527,61 +1587,128 @@ private fun PhoneMovieScheduleSheet(
             }
         }
 
-        // 1-Tap Quick Schedule Buttons (debounced while in-flight to prevent multi-day duplicates)
+        // 1-Tap Quick Schedule Cards with live Free / TV Load / Existing Movie context
         Text(
-            text = if (isSaving) "SAVING SCHEDULE…" else "PLAN EVENING MOVIE",
+            text = if (isSaving) "SAVING SCHEDULE…" else "PLAN MOVIE",
             color = if (isSaving) OnAirColors.Amber else OnAirColors.Muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OnAirFocusableButton(
-                label = "Tonight",
-                selected = today in scheduledDates,
-                enabled = !isSaving,
-                modifier = Modifier.weight(1f),
-                onClick = { onScheduleDate(today) },
-            )
-            OnAirFocusableButton(
-                label = "Tomorrow",
-                selected = tomorrow in scheduledDates,
-                enabled = !isSaving,
-                modifier = Modifier.weight(1f),
-                onClick = { onScheduleDate(tomorrow) },
-            )
+            listOf("Tonight" to today, "Tomorrow" to tomorrow).forEach { (titleLabel, isoDate) ->
+                val isSelected = isoDate in scheduledDates
+                val (hint, hintColor) = dayPlanningContext(isoDate)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) OnAirColors.Terracotta.copy(alpha = 0.2f) else OnAirColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (isSelected) OnAirColors.Terracotta else OnAirColors.Border,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable(enabled = !isSaving) {
+                            if (isSelected) onUnscheduleDate(isoDate) else onScheduleDate(isoDate)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (isSelected) "✓ $titleLabel" else titleLabel,
+                        color = OnAirColors.Cream,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = hint,
+                        color = hintColor,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OnAirFocusableButton(
-                label = "Next Friday",
-                selected = nextFri in scheduledDates,
-                enabled = !isSaving,
-                modifier = Modifier.weight(1f),
-                onClick = { onScheduleDate(nextFri) },
-            )
-            OnAirFocusableButton(
-                label = "Next Saturday",
-                selected = nextSat in scheduledDates,
-                enabled = !isSaving,
-                modifier = Modifier.weight(1f),
-                onClick = { onScheduleDate(nextSat) },
-            )
+            listOf("Next Friday" to nextFri, "Next Saturday" to nextSat).forEach { (titleLabel, isoDate) ->
+                val isSelected = isoDate in scheduledDates
+                val (hint, hintColor) = dayPlanningContext(isoDate)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) OnAirColors.Terracotta.copy(alpha = 0.2f) else OnAirColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (isSelected) OnAirColors.Terracotta else OnAirColors.Border,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable(enabled = !isSaving) {
+                            if (isSelected) onUnscheduleDate(isoDate) else onScheduleDate(isoDate)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (isSelected) "✓ $titleLabel" else titleLabel,
+                        color = OnAirColors.Cream,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = hint,
+                        color = hintColor,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
-        // +7d Date Pills
-        Text("NEXT 7 EVENINGS", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+        // +7d Date Cards with Free / TV / Movie planning hints
+        Text("NEXT 7 DAYS", color = OnAirColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sevenDays) { (label, isoDate) ->
                 val isPlanned = isoDate in scheduledDates
-                FilterChipPill(
-                    label = if (isPlanned) "✓ $label" else label,
-                    selected = isPlanned,
-                    onClick = {
-                        if (!isSaving) {
+                val (hint, hintColor) = dayPlanningContext(isoDate)
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isPlanned) OnAirColors.Terracotta.copy(alpha = 0.22f) else OnAirColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (isPlanned) OnAirColors.Terracotta else OnAirColors.Border,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable(enabled = !isSaving) {
                             if (isPlanned) onUnscheduleDate(isoDate) else onScheduleDate(isoDate)
                         }
-                    },
-                )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (isPlanned) "✓ $label" else label,
+                        color = OnAirColors.Cream,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = hint,
+                        color = hintColor,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 

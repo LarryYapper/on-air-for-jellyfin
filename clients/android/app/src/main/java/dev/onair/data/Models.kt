@@ -556,9 +556,19 @@ data class LibraryMovieItem(
 }
 
 @Serializable
+data class WeekdayTvEveningLoad(
+    val weekday: Int = 1,
+    val libraryShowCount: Int = 0,
+    val airingShowCount: Int = 0,
+    val totalRuntimeMinutes: Int = 0,
+    val showTitles: List<String> = emptyList(),
+)
+
+@Serializable
 data class MoviesPlanResponse(
     val todayDate: String = "",
     val tomorrowDate: String = "",
+    val weekdayTvEveningLoads: List<WeekdayTvEveningLoad> = emptyList(),
     val tonight: List<ScheduledMovieItem> = emptyList(),
     val tomorrow: List<ScheduledMovieItem> = emptyList(),
     val upcoming: List<ScheduledMovieItem> = emptyList(),

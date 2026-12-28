@@ -77,6 +77,7 @@ import dev.onair.data.WeekGridEntryItem
 import dev.onair.playback.ExternalPlayerLauncher
 import dev.onair.ui.AppNavTab
 import dev.onair.ui.AppUpdateBanner
+import dev.onair.ui.PosterColorExtractor
 import dev.onair.ui.NewSeasonAlertBanner
 import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirFocusableTextField
@@ -1454,12 +1455,24 @@ private fun TvPosterCard(
                     shape = RoundedCornerShape(10.dp),
                 ),
         ) {
+            val pct = item.playbackProgressPercent ?: 0
+            val showProgress = !item.isCompleted && pct > 0
+            var progressColor by remember(poster) {
+                mutableStateOf(PosterColorExtractor.peek(poster) ?: OnAirColors.Terracotta)
+            }
             if (poster != null) {
                 AsyncImage(
                     model = poster,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onSuccess = { resultState ->
+                        if (showProgress) {
+                            PosterColorExtractor.extractFromDrawable(poster, resultState.result.drawable)?.let {
+                                progressColor = it
+                            }
+                        }
+                    },
                 )
             }
             DayPartEmblem(
@@ -1483,20 +1496,19 @@ private fun TvPosterCard(
                     Icon(Icons.Default.Check, contentDescription = "Watched", tint = Color.Black, modifier = Modifier.size(13.dp))
                 }
             }
-            val pct = item.playbackProgressPercent ?: 0
-            if (!item.isCompleted && pct > 0) {
+            if (showProgress) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(3.5.dp)
                         .background(Color(0xCC141311))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(fraction = (pct / 100f).coerceIn(0.03f, 1f))
-                            .height(3.dp)
-                            .background(OnAirColors.Terracotta)
+                            .height(3.5.dp)
+                            .background(progressColor)
                     )
                 }
             }
