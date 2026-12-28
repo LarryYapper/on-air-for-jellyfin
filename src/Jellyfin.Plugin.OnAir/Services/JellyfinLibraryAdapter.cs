@@ -897,7 +897,7 @@ public sealed class JellyfinLibraryAdapter
                 EpisodeNumber: ep.IndexNumber ?? 0,
                 Name: ep.Name ?? string.Empty,
                 RuntimeMinutes: TicksToMinutes(ep.RunTimeTicks),
-                PremiereDate: ep.PremiereDate.HasValue ? DateOnly.FromDateTime(ep.PremiereDate.Value) : null,
+                PremiereDate: ep.PremiereDate.HasValue ? ExtractPremiereDate(ep.PremiereDate.Value) : null,
                 IsPlayed: isPlayed,
                 LastPlayedDateUtc: null,
                 DateCreatedUtc: ep.DateCreated == default ? null : ep.DateCreated,
@@ -1262,7 +1262,7 @@ public sealed class JellyfinLibraryAdapter
 
             var userData = _userDataManager.GetUserData(user, ep);
             DateOnly? premiereDate = ep.PremiereDate.HasValue
-                ? DateOnly.FromDateTime(ep.PremiereDate.Value)
+                ? ExtractPremiereDate(ep.PremiereDate.Value)
                 : null;
 
             if (!grouped.TryGetValue(ep.SeriesId, out var list))
@@ -1389,6 +1389,32 @@ public sealed class JellyfinLibraryAdapter
         }
 
         return Math.Max(1, (int)Math.Round(TimeSpan.FromTicks(ticks.Value).TotalMinutes));
+    }
+
+    /// <summary>
+    /// Extracts the true broadcast calendar date from Jellyfin's stored PremiereDate.
+    /// Jellyfin frequently persists local-midnight dates (e.g. CET/CEST UTC+1/+2) as UTC timestamps
+    /// like 23:00Z or 22:00Z on the previous UTC day; snapping UTC timestamps &gt;= 18:00Z forward
+    /// restores the intended broadcast date even when Jellyfin runs in a UTC Docker container.
+    /// </summary>
+    public static DateOnly ExtractPremiereDate(DateTime premiereDate)
+    {
+        if (premiereDate.Kind == DateTimeKind.Utc)
+        {
+            if (premiereDate.TimeOfDay == TimeSpan.Zero)
+            {
+                return DateOnly.FromDateTime(premiereDate);
+            }
+
+            if (premiereDate.TimeOfDay >= TimeSpan.FromHours(18))
+            {
+                return DateOnly.FromDateTime(premiereDate.AddHours(6));
+            }
+
+            return DateOnly.FromDateTime(premiereDate);
+        }
+
+        return DateOnly.FromDateTime(premiereDate);
     }
 
     private static IReadOnlyList<IsoWeekday>? ExtractIsoAirDays(DayOfWeek[]? airDays)

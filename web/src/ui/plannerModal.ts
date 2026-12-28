@@ -76,7 +76,7 @@ export class PlannerModalController {
   private weekLoading = false;
   private mutationSeq = 0;
   private mutationChain: Promise<void> = Promise.resolve();
-  private transientNotice: string | null = null;
+  private transientNotice: { message: string; actionLabel?: string; onAction?: () => void } | null = null;
   private noticeTimer: number | null = null;
   private savedMainScrollTop = 0;
   private savedInspScrollTop = 0;
@@ -219,13 +219,20 @@ export class PlannerModalController {
     dialog.replaceChildren(title, body);
   }
 
-  private showNotice(msg: string): void {
-    this.transientNotice = msg;
+  private showNotice(
+    msg: string,
+    opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+  ): void {
+    this.transientNotice = {
+      message: msg,
+      actionLabel: opts?.actionLabel,
+      onAction: opts?.onAction,
+    };
     if (this.noticeTimer !== null) window.clearTimeout(this.noticeTimer);
     this.noticeTimer = window.setTimeout(() => {
       this.transientNotice = null;
       this.managedDialog?.element.querySelector('.onair-inline-toast')?.remove();
-    }, 3200);
+    }, opts?.durationMs ?? (opts?.onAction ? 6500 : 3200));
     this.render();
   }
 
@@ -581,8 +588,23 @@ export class PlannerModalController {
 
     const nodes: HTMLElement[] = [header, searchDropdown, workspace];
     if (this.transientNotice) {
-      const toast = el('div', 'onair-inline-toast', this.transientNotice);
+      const notice = this.transientNotice;
+      const toast = el('div', 'onair-inline-toast');
       toast.setAttribute('role', 'status');
+      toast.appendChild(el('span', 'onair-inline-toast-msg', notice.message));
+      if (notice.actionLabel && notice.onAction) {
+        const actionBtn = el('button', 'onair-inline-toast-action', notice.actionLabel);
+        actionBtn.type = 'button';
+        actionBtn.addEventListener('click', () => {
+          this.transientNotice = null;
+          if (this.noticeTimer !== null) {
+            window.clearTimeout(this.noticeTimer);
+            this.noticeTimer = null;
+          }
+          notice.onAction?.();
+        });
+        toast.appendChild(actionBtn);
+      }
       nodes.push(toast);
     }
 
@@ -1358,15 +1380,60 @@ export class PlannerModalController {
   }
 
   private handleDeleteShow(seriesId: string): Promise<void> {
+    const removed =
+      this.plan?.activeShows.find((s) => s.seriesId === seriesId) ??
+      this.plan?.waitingShows.find((s) => s.seriesId === seriesId) ??
+      null;
+
     if (this.selectedSeriesId === seriesId) {
       this.selectedSeriesId = null;
       this.selectedDay = null;
     }
-    return this.enqueueOptimisticMutation(
+
+    const promise = this.enqueueOptimisticMutation(
       (cur) => applyOptimisticDeleteShow(cur, seriesId),
       () => onAirApi.deleteShow(seriesId),
       'Could not remove show.',
     );
+
+    if (removed) {
+      const restoredSlots: Record<number, ('morning' | 'afternoon' | 'evening')[]> = {};
+      for (const [k, v] of Object.entries(removed.weekdayTimeSlots ?? {})) {
+        const dayNum = Number(k);
+        if (!Number.isNaN(dayNum) && v && v.length > 0) {
+          restoredSlots[dayNum] = [...v];
+        }
+      }
+      const restoreReq: UpsertShowRequest = {
+        mode: removed.mode,
+        status: removed.status,
+        weekdays: [...removed.weekdays],
+        weekdayTimeSlots: restoredSlots,
+        preferredTimeOfDay: removed.preferredTimeOfDay,
+        airOffsetDays: removed.airOffsetDays,
+        runtimeOverrideMinutes: removed.runtimeOverrideMinutes ?? null,
+        constrainAiringWeekdays: removed.mode === 'airing' ? removed.weekdays.length > 0 : undefined,
+      };
+      const restoreSeed: OptimisticShowSeed = {
+        title: removed.title,
+        name: removed.name,
+        imageTag: removed.imageTag,
+        defaultRuntimeMinutes: removed.defaultRuntimeMinutes,
+        productionYear: removed.productionYear,
+        seriesStatus: removed.seriesStatus,
+        isEnded: removed.isEnded,
+      };
+
+      this.showNotice(`Removed "${removed.title}"`, {
+        actionLabel: 'Undo',
+        durationMs: 7000,
+        onAction: () => {
+          void this.handleUpsertShow(removed.seriesId, restoreReq, restoreSeed);
+        },
+      });
+    }
+
+    return promise;
   }
 
   private handleDismissUnassignedShow(seriesId: string, isTracked: boolean): Promise<void> {
