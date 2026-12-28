@@ -1,3 +1,4 @@
+import { AUDIO_LANGUAGE_OPTIONS, SUBTITLE_LANGUAGE_OPTIONS } from '../core/languagePrefs';
 import { DEFAULT_DAILY_BUDGET_MINUTES } from '../core/matrix';
 import { ALL_DAY_PARTS, ALL_WEEKDAYS, DAY_PART_LABEL, formatDuration, formatHour, WEEKDAY_SHORT } from '../core/time';
 import type { HomeSectionPosition, MovieEveningBehavior, TitleDisplayMode, UserPreferences } from '../core/types';
@@ -28,6 +29,8 @@ export function renderSettingsView(
     hideHomeWhenBothDaysEmpty: initialPrefs.hideHomeWhenBothDaysEmpty,
     movieEveningBehavior: initialPrefs.movieEveningBehavior ?? 'pauseEveningTv',
     defaultMovieDayPart: initialPrefs.defaultMovieDayPart ?? 'evening',
+    preferredAudioLanguage: initialPrefs.preferredAudioLanguage ?? 'original',
+    preferredSubtitleLanguage: initialPrefs.preferredSubtitleLanguage ?? 'off',
     defaultAirOffsetDays: initialPrefs.defaultAirOffsetDays ?? 0,
     setupCompleted: initialPrefs.setupCompleted,
     setupDismissed: initialPrefs.setupDismissed,
@@ -308,6 +311,46 @@ export function renderSettingsView(
       });
       titleField.append(titleLabel, titleSelect);
       stack.appendChild(titleField);
+
+      const audioField = el('div', 'onair-field');
+      const audioLabel = el('label', 'onair-field-label', 'Preferred Audio Track');
+      audioLabel.htmlFor = 'onair-pref-audio-lang';
+      const audioSelect = document.createElement('select');
+      audioSelect.id = 'onair-pref-audio-lang';
+      audioSelect.className = 'onair-select';
+      const curAudio = (prefs.preferredAudioLanguage ?? 'original').toLowerCase();
+      for (const opt of AUDIO_LANGUAGE_OPTIONS) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = curAudio === opt.value;
+        audioSelect.appendChild(o);
+      }
+      audioSelect.addEventListener('change', () => {
+        prefs.preferredAudioLanguage = audioSelect.value;
+      });
+      audioField.append(audioLabel, audioSelect);
+      stack.appendChild(audioField);
+
+      const subField = el('div', 'onair-field');
+      const subLabel = el('label', 'onair-field-label', 'Preferred Subtitle Language');
+      subLabel.htmlFor = 'onair-pref-sub-lang';
+      const subSelect = document.createElement('select');
+      subSelect.id = 'onair-pref-sub-lang';
+      subSelect.className = 'onair-select';
+      const curSub = (prefs.preferredSubtitleLanguage ?? 'off').toLowerCase();
+      for (const opt of SUBTITLE_LANGUAGE_OPTIONS) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = curSub === opt.value;
+        subSelect.appendChild(o);
+      }
+      subSelect.addEventListener('change', () => {
+        prefs.preferredSubtitleLanguage = subSelect.value;
+      });
+      subField.append(subLabel, subSelect);
+      stack.appendChild(subField);
 
       const posField = el('div', 'onair-field');
       const posLabel = el('label', 'onair-field-label', 'Home Screen Position');

@@ -319,6 +319,10 @@ export const onAirApi = {
     movieSearchCache.clear();
   },
 
+  getStatus(): Promise<{ version?: string; tmdbConfigured?: boolean }> {
+    return requestJson<{ version?: string; tmdbConfigured?: boolean }>('OnAir/Status');
+  },
+
   getDayPlan(): Promise<DayPlanResponse> {
     return requestJson<DayPlanResponse>(`OnAir/Plan/Day?${localContextParams().toString()}`);
   },

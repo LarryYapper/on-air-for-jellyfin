@@ -380,6 +380,16 @@ public sealed class UserPreferences
 
     public DayPart DefaultMovieDayPart { get; set; } = DayPart.Evening;
 
+    /// <summary>
+    /// Preferred audio track language ("original" = prefer original/default track, or ISO-639 code like "eng", "ces").
+    /// </summary>
+    public string PreferredAudioLanguage { get; set; } = "original";
+
+    /// <summary>
+    /// Preferred subtitle track language ("off" = no automatic subtitles, or ISO-639 code like "eng", "ces").
+    /// </summary>
+    public string PreferredSubtitleLanguage { get; set; } = "off";
+
     public int DefaultAirOffsetDays { get; set; }
 
     public bool SetupCompleted { get; set; }
@@ -407,6 +417,12 @@ public sealed class UserPreferences
 
         DailyBudgets.Normalize();
         DefaultAirOffsetDays = Math.Clamp(DefaultAirOffsetDays, 0, 3);
+        PreferredAudioLanguage = string.IsNullOrWhiteSpace(PreferredAudioLanguage)
+            ? "original"
+            : PreferredAudioLanguage.Trim().ToLowerInvariant();
+        PreferredSubtitleLanguage = string.IsNullOrWhiteSpace(PreferredSubtitleLanguage)
+            ? "off"
+            : PreferredSubtitleLanguage.Trim().ToLowerInvariant();
 
         TimeWindows.MorningStartHour = Math.Clamp(TimeWindows.MorningStartHour, 0, 23);
         TimeWindows.AfternoonStartHour = Math.Clamp(TimeWindows.AfternoonStartHour, 0, 23);

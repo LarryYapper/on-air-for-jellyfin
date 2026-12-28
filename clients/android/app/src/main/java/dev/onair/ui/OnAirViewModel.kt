@@ -407,6 +407,24 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun markItemCompletedOptimistically(itemId: String) {
+        val currentPlan = _uiState.value.dayPlan ?: return
+        val patch: (List<DayPlanItem>) -> List<DayPlanItem> = { list ->
+            list.map { item ->
+                if (item.itemId == itemId || item.episodeId == itemId) {
+                    item.copy(isCompleted = true, playbackPositionTicks = 0L, playbackProgressPercent = null)
+                } else {
+                    item
+                }
+            }
+        }
+        val updated = currentPlan.copy(
+            today = currentPlan.today.copy(items = patch(currentPlan.today.items)),
+            tomorrow = currentPlan.tomorrow.copy(items = patch(currentPlan.tomorrow.items)),
+        )
+        _uiState.update { it.copy(dayPlan = updated) }
+    }
+
     fun refreshAll() {
         val session = _uiState.value.session
         if (!session.isAuthenticated || session.activeUrl.isBlank()) return

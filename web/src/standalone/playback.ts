@@ -1,3 +1,4 @@
+import { pickPreferredAudioIndex, pickPreferredSubtitleIndex } from '../core/languagePrefs';
 import type { DayPlanItem, DayPlanResponse } from '../core/types';
 import { buildJellyfinAuthHeader } from './connection';
 import type { StandaloneSession } from './types';
@@ -305,6 +306,8 @@ export async function requestPlaybackPlan(
     audioStreamIndex?: number | null;
     subtitleStreamIndex?: number | null;
     forceTranscode?: boolean;
+    preferredAudioLanguage?: string | null;
+    preferredSubtitleLanguage?: string | null;
   },
 ): Promise<ResolvedPlaybackPlan> {
   const isDefaultNegotiation =
@@ -332,6 +335,8 @@ async function fetchPlaybackPlanDirect(
     audioStreamIndex?: number | null;
     subtitleStreamIndex?: number | null;
     forceTranscode?: boolean;
+    preferredAudioLanguage?: string | null;
+    preferredSubtitleLanguage?: string | null;
   },
 ): Promise<ResolvedPlaybackPlan> {
   const base = session.activeUrl;
@@ -419,12 +424,20 @@ async function fetchPlaybackPlanDirect(
   const selectedAudioIndex =
     options?.audioStreamIndex !== undefined
       ? options.audioStreamIndex
-      : (source.DefaultAudioStreamIndex ?? audioTracks.find((a) => a.isDefault)?.index ?? audioTracks[0]?.index ?? null);
+      : pickPreferredAudioIndex(
+          audioTracks,
+          options?.preferredAudioLanguage,
+          source.DefaultAudioStreamIndex,
+        );
 
   const selectedSubtitleIndex =
     options?.subtitleStreamIndex !== undefined
       ? options.subtitleStreamIndex
-      : (source.DefaultSubtitleStreamIndex ?? null);
+      : pickPreferredSubtitleIndex(
+          subtitleTracks,
+          options?.preferredSubtitleLanguage,
+          source.DefaultSubtitleStreamIndex,
+        );
 
   const containerLower = (source.Container ?? '').toLowerCase();
   const directRawStreamUrl = `${base}/Videos/${encodeURIComponent(itemId)}/stream?static=true&MediaSourceId=${encodeURIComponent(mediaSourceId)}&PlaySessionId=${encodeURIComponent(playSessionId)}&api_key=${encodeURIComponent(session.accessToken)}`;

@@ -1,4 +1,5 @@
 import { onAirApi } from '../api/client';
+import { AUDIO_LANGUAGE_OPTIONS, SUBTITLE_LANGUAGE_OPTIONS } from '../core/languagePrefs';
 import {
   applyRhythmPreset,
   autoSpreadLibraryShows,
@@ -724,6 +725,50 @@ export class SetupWizardModalController {
     );
     winCard.appendChild(winRow);
     grid.appendChild(winCard);
+
+    // 5. Preferred Audio & Subtitle Languages
+    const langCard = el('div', 'onair-wizard-opt-card');
+    langCard.append(
+      el('div', 'onair-field-label', 'Audio & Subtitles'),
+      el('div', 'onair-wizard-opt-hint', 'Auto-selected when playing shows and movies in On Air.'),
+    );
+
+    const audioLbl = el('label', 'onair-wizard-win-lbl', 'Preferred audio track');
+    audioLbl.htmlFor = 'onair-wiz-audio-lang';
+    const audioSel = document.createElement('select');
+    audioSel.id = 'onair-wiz-audio-lang';
+    audioSel.className = 'onair-select onair-select-compact';
+    const curAudio = (prefs.preferredAudioLanguage ?? 'original').toLowerCase();
+    for (const opt of AUDIO_LANGUAGE_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = curAudio === opt.value;
+      audioSel.appendChild(o);
+    }
+    audioSel.addEventListener('change', () => {
+      prefs.preferredAudioLanguage = audioSel.value;
+    });
+
+    const subLbl = el('label', 'onair-wizard-win-lbl', 'Preferred subtitle language');
+    subLbl.htmlFor = 'onair-wiz-sub-lang';
+    const subSel = document.createElement('select');
+    subSel.id = 'onair-wiz-sub-lang';
+    subSel.className = 'onair-select onair-select-compact';
+    const curSub = (prefs.preferredSubtitleLanguage ?? 'off').toLowerCase();
+    for (const opt of SUBTITLE_LANGUAGE_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = curSub === opt.value;
+      subSel.appendChild(o);
+    }
+    subSel.addEventListener('change', () => {
+      prefs.preferredSubtitleLanguage = subSel.value;
+    });
+
+    langCard.append(audioLbl, audioSel, subLbl, subSel);
+    grid.appendChild(langCard);
 
     wrap.appendChild(grid);
     return wrap;

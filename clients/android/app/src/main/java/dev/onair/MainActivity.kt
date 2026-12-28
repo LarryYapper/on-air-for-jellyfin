@@ -56,7 +56,13 @@ class MainActivity : ComponentActivity() {
 
     private val integratedPlayerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { activityResult ->
+        val data = activityResult.data
+        val finishedItemId = data?.getStringExtra("itemId")
+        val completed = data?.getBooleanExtra("completed", false) == true
+        if (completed && !finishedItemId.isNullOrBlank()) {
+            viewModel.markItemCompletedOptimistically(finishedItemId)
+        }
         viewModel.refreshAll()
     }
 

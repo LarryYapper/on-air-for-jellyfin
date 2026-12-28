@@ -30,7 +30,7 @@ import type {
 } from './types';
 
 export interface PlayerModalCallbacks {
-  onPlaybackEndedOrClosed: () => void;
+  onPlaybackEndedOrClosed: (info?: { itemId: string; completed: boolean; syncPromise?: Promise<void> }) => void;
   onSubtitleStyleChanged?: (style: SubtitleStylePreferences) => void;
 }
 
@@ -167,6 +167,8 @@ export class IntegratedPlayerModal {
     opts?: {
       startPositionTicks?: number;
       subtitleStyle?: SubtitleStylePreferences;
+      preferredAudioLanguage?: string | null;
+      preferredSubtitleLanguage?: string | null;
       mockPlan?: ResolvedPlaybackPlan;
       previewCornerStatus?: string;
     },
@@ -244,6 +246,8 @@ export class IntegratedPlayerModal {
         opts?.mockPlan ??
         (await requestPlaybackPlan(session, itemId, {
           startPositionTicks: opts?.startPositionTicks,
+          preferredAudioLanguage: opts?.preferredAudioLanguage,
+          preferredSubtitleLanguage: opts?.preferredSubtitleLanguage,
         }));
       if (this.isClosing || this.dialog !== dialog) return;
       this.currentPlan = plan;
@@ -1483,13 +1487,20 @@ export class IntegratedPlayerModal {
 
     const session = this.session;
     const plan = this.currentPlan;
-    const finalTicks = this.video ? Math.floor((this.video.currentTime || 0) * TICKS_PER_SECOND) : 0;
+    const videoEl = this.video;
+    const finalTicks = videoEl ? Math.floor((videoEl.currentTime || 0) * TICKS_PER_SECOND) : 0;
+    const completed = Boolean(
+      (videoEl && (videoEl.ended || (videoEl.duration > 0 && videoEl.currentTime / videoEl.duration >= 0.9))) ||
+        (plan && plan.runTimeTicks > 0 && finalTicks / plan.runTimeTicks >= 0.9),
+    );
 
     this.closeInternal(true);
 
     if (session && plan) {
-      await reportPlaybackStopped(session, plan, finalTicks);
-      this.callbacks.onPlaybackEndedOrClosed();
+      const syncPromise = reportPlaybackStopped(session, plan, finalTicks);
+      // Fire callback IMMEDIATELY (0ms) so UI marks completed items watched right away while backend sync finishes.
+      this.callbacks.onPlaybackEndedOrClosed({ itemId: plan.itemId, completed, syncPromise });
+      await syncPromise;
     }
   }
 

@@ -477,6 +477,22 @@ class MpvPlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun finish() {
+        val plan = activePlan
+        if (plan != null) {
+            val dur = durationMsState.longValue
+            val pos = positionMsState.longValue
+            val completed = dur > 0L && pos >= (dur * 90L) / 100L
+            setResult(
+                RESULT_OK,
+                Intent()
+                    .putExtra("itemId", plan.itemId)
+                    .putExtra("completed", completed),
+            )
+        }
+        super.finish()
+    }
+
     override fun onDestroy() {
         reportStoppedIfNeeded()
         if (mpvInitialized) {

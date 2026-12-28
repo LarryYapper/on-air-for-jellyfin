@@ -773,9 +773,9 @@ fun AppUpdateBanner(
                 } else ""
                 Text(
                     text = if (downloadProgress != null) {
-                        "Downloading OnAir-Android.apk ($downloadProgress%)…"
+                        "Downloading OnAir-Android.apk ($downloadProgress%)… Safe to leave screen."
                     } else {
-                        "New On Air release ready to install$sizeMb"
+                        "New On Air release ready$sizeMb · Also update the On Air plugin on your Jellyfin server & restart it."
                     },
                     color = OnAirColors.Cream.copy(alpha = 0.85f),
                     fontSize = 12.sp,

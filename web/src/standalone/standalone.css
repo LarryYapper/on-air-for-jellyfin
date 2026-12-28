@@ -2749,6 +2749,11 @@ html.onair-pip-active dialog.onair-player-dialog,
   font-size: 14px;
 }
 
+.onair-desktop-update-banner.is-plugin-mismatch {
+  border-color: rgba(232, 169, 74, 0.55);
+  background: linear-gradient(135deg, rgba(232, 169, 74, 0.14), rgba(24, 22, 19, 0.94));
+}
+
 .onair-desktop-update-banner-actions {
   display: inline-flex;
   align-items: center;

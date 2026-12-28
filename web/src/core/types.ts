@@ -34,6 +34,8 @@ export interface UserPreferences {
   hideHomeWhenBothDaysEmpty: boolean;
   movieEveningBehavior?: MovieEveningBehavior;
   defaultMovieDayPart?: DayPart;
+  preferredAudioLanguage?: string;
+  preferredSubtitleLanguage?: string;
   defaultAirOffsetDays?: number;
   setupCompleted?: boolean;
   setupDismissed?: boolean;

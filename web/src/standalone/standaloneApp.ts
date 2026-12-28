@@ -25,6 +25,7 @@ import { PlannerModalController } from '../ui/plannerModal';
 import { SetupWizardModalController } from '../ui/setupWizardModal';
 import { createUserAvatarElement } from './avatar';
 import {
+  CLIENT_VERSION,
   fetchUserProfileInfo,
   installWindowApiClient,
   probeServerInfo,
@@ -69,7 +70,7 @@ import type {
   StandaloneSession,
   SubtitleStylePreferences,
 } from './types';
-import { checkForAppUpdate, type UpdateCheckResult } from './updater';
+import { checkForAppUpdate, compareSemver, type UpdateCheckResult } from './updater';
 
 function makePreviewAvatarUri(bgHex: string, accentHex: string, initials: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgHex}"/><stop offset="100%" stop-color="${accentHex}"/></linearGradient></defs><rect width="80" height="80" rx="40" fill="url(#g)"/><text x="40" y="49" text-anchor="middle" fill="#f4f0e6" font-family="Segoe UI,system-ui,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
@@ -156,7 +157,9 @@ class OnAirStandaloneApp {
   private lastFetchedAt = 0;
   private refreshInFlight = false;
   private latestUpdateInfo: UpdateCheckResult | null = null;
+  private serverPluginVersion: string | null = null;
   private updateBannerDismissed = false;
+  private pluginMismatchDismissed = false;
   private updateCheckScheduled = false;
   private lastLocalReprobeAt = 0;
   private stopLoginPolling: (() => void) | null = null;
@@ -183,8 +186,18 @@ class OnAirStandaloneApp {
     this.playerSetupWizard = new PlayerSetupWizard();
 
     this.playerModal = new IntegratedPlayerModal({
-      onPlaybackEndedOrClosed: () => {
-        void this.refreshDayPlan(true);
+      onPlaybackEndedOrClosed: (info) => {
+        if (info?.completed && this.latestDayPlan) {
+          // 0ms instant visual watched state while backend playback-stopped + refresh settle asynchronously.
+          this.latestDayPlan = applyOptimisticWatchedToggle(this.latestDayPlan, info.itemId, true);
+          this.renderWorkspace();
+        }
+        const finalize = () => void this.refreshDayPlan(true);
+        if (info?.syncPromise) {
+          void info.syncPromise.finally(finalize);
+        } else {
+          finalize();
+        }
       },
       onSubtitleStyleChanged: (style) => {
         this.subtitleStyle = style;
@@ -807,10 +820,21 @@ class OnAirStandaloneApp {
         .catch(() => {});
     }, 300);
 
-    // Silent background check for newer GitHub Releases once per session.
+    // Silent background check for newer GitHub Releases + Jellyfin server plugin version once per session.
     if (!this.updateCheckScheduled && !this.isPreviewMode) {
       this.updateCheckScheduled = true;
       window.setTimeout(() => {
+        void onAirApi
+          .getStatus()
+          .then((st) => {
+            if (st?.version) {
+              this.serverPluginVersion = st.version;
+              if (this.session && compareSemver(CLIENT_VERSION, st.version) > 0) {
+                this.renderWorkspace();
+              }
+            }
+          })
+          .catch(() => {});
         void checkForAppUpdate()
           .then((info) => {
             this.latestUpdateInfo = info;
@@ -1292,7 +1316,11 @@ class OnAirStandaloneApp {
       const textWrap = el('div', 'onair-desktop-update-banner-text');
       textWrap.append(
         el('strong', '', `On Air v${upd.latestVersion} is available`),
-        el('span', '', `You are running v${upd.currentVersion}. Update now for the latest fixes and improvements.`),
+        el(
+          'span',
+          '',
+          `You are running v${upd.currentVersion}. Remember to also update the On Air plugin in Jellyfin Dashboard → Plugins and restart Jellyfin.`,
+        ),
       );
 
       const bannerActions = el('div', 'onair-desktop-update-banner-actions');
@@ -1310,6 +1338,37 @@ class OnAirStandaloneApp {
       bannerActions.append(installBtn, laterBtn);
       banner.append(textWrap, bannerActions);
       main.appendChild(banner);
+    } else if (
+      this.serverPluginVersion &&
+      !this.pluginMismatchDismissed &&
+      compareSemver(CLIENT_VERSION, this.serverPluginVersion) > 0
+    ) {
+      const warn = el('div', 'onair-desktop-update-banner is-plugin-mismatch');
+      warn.setAttribute('role', 'region');
+      warn.setAttribute('aria-label', 'Jellyfin server plugin update needed');
+
+      const textWrap = el('div', 'onair-desktop-update-banner-text');
+      textWrap.append(
+        el(
+          'strong',
+          '',
+          `Jellyfin server plugin is v${this.serverPluginVersion} (App is v${CLIENT_VERSION})`,
+        ),
+        el(
+          'span',
+          '',
+          'Update On Air in Jellyfin Dashboard → Plugins and restart Jellyfin. If Jellyfin keeps loading an older version, remove old On Air entries under My Plugins first.',
+        ),
+      );
+
+      const dismissBtn = el('button', 'onair-btn-quiet', 'Dismiss');
+      dismissBtn.type = 'button';
+      dismissBtn.addEventListener('click', () => {
+        this.pluginMismatchDismissed = true;
+        this.renderWorkspace();
+      });
+      warn.append(textWrap, dismissBtn);
+      main.appendChild(warn);
     }
 
     if (!this.latestDayPlan) {
@@ -1493,6 +1552,8 @@ class OnAirStandaloneApp {
     await this.playerModal.play(this.session, itemId, {
       startPositionTicks: opts?.startPositionTicks,
       subtitleStyle: this.subtitleStyle,
+      preferredAudioLanguage: this.latestDayPlan?.preferences?.preferredAudioLanguage ?? 'original',
+      preferredSubtitleLanguage: this.latestDayPlan?.preferences?.preferredSubtitleLanguage ?? 'off',
     });
   }
 
@@ -1500,6 +1561,12 @@ class OnAirStandaloneApp {
     if (!this.session) return;
     const plan = this.pendingExternalPlans.get(evt.itemId);
     this.pendingExternalPlans.delete(evt.itemId);
+
+    // 0ms instant visual watched state when external player (mpv IPC) reports completion.
+    if (evt.completed && this.latestDayPlan) {
+      this.latestDayPlan = applyOptimisticWatchedToggle(this.latestDayPlan, evt.itemId, true);
+      this.renderWorkspace();
+    }
 
     if (plan && evt.ipcTracked) {
       const posTicks = Math.floor(Math.max(0, evt.positionSeconds) * TICKS_PER_SECOND);
