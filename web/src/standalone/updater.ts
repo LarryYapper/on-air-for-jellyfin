@@ -1,6 +1,6 @@
 export const GITHUB_LATEST_RELEASE_URL =
   'https://api.github.com/repos/LarryYapper/on-air-for-jellyfin/releases/latest';
-export const FALLBACK_APP_VERSION = '2.8.0';
+export const FALLBACK_APP_VERSION = '2.8.1';
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -28,6 +28,8 @@ export interface UpdateCheckResult {
   downloadUrl: string | null;
   fileName: string | null;
   isInstallerExe: boolean;
+  /** Minimum Jellyfin server plugin version declared by the release notes, if any. */
+  minServerPluginVersion: string | null;
 }
 
 export interface ParsedSemver {
@@ -73,6 +75,36 @@ export function compareSemver(a: string, b: string): number {
 
 export function isNewerVersion(latest: string, current: string): boolean {
   return compareSemver(latest, current) > 0;
+}
+
+/**
+ * Extracts an optional minimum required Jellyfin server plugin version from GitHub release notes.
+ * Supports either an HTML comment marker (`<!-- onair:min-server-plugin=2.8.0 -->`) or a plain
+ * line (`Min-Server-Plugin: 2.8.0`). Returns null when a release is client-only.
+ */
+export function parseMinServerPluginVersion(releaseNotes: string): string | null {
+  if (!releaseNotes) return null;
+  const commentMatch = releaseNotes.match(
+    /<!--\s*onair:min-server-plugin\s*=\s*v?(\d+\.\d+(?:\.\d+)?)\s*-->/i,
+  );
+  if (commentMatch?.[1]) return commentMatch[1];
+
+  const plainMatch = releaseNotes.match(
+    /min[- ]server[- ]plugin(?:\s+version)?\s*[:=]\s*v?(\d+\.\d+(?:\.\d+)?)/i,
+  );
+  return plainMatch?.[1] ?? null;
+}
+
+/**
+ * Returns true ONLY when the installed Jellyfin server plugin is strictly older than
+ * [requiredMinVersion]. Returns false when no minimum is specified or the server already meets it.
+ */
+export function needsServerPluginUpdate(
+  requiredMinVersion: string | null | undefined,
+  installedServerVersion: string | null | undefined,
+): boolean {
+  if (!requiredMinVersion || !installedServerVersion) return false;
+  return compareSemver(requiredMinVersion, installedServerVersion) > 0;
 }
 
 export function selectWindowsUpdateAsset(
@@ -131,6 +163,8 @@ export async function checkForAppUpdate(
   const latestVersion = rawTag.replace(/^v/i, '') || currentVersion;
   const asset = selectWindowsUpdateAsset(data.assets ?? []);
 
+  const releaseNotes = (data.body ?? '').trim();
+
   return {
     currentVersion,
     latestVersion,
@@ -139,11 +173,12 @@ export async function checkForAppUpdate(
       data.html_url ||
       'https://github.com/LarryYapper/on-air-for-jellyfin/releases/latest',
     releaseName: data.name || `On Air v${latestVersion}`,
-    releaseNotes: (data.body ?? '').trim(),
+    releaseNotes,
     publishedAt: data.published_at ?? '',
     downloadUrl: asset?.browser_download_url ?? null,
     fileName: asset?.name ?? null,
     isInstallerExe: Boolean(asset?.name && /\.exe$/i.test(asset.name)),
+    minServerPluginVersion: parseMinServerPluginVersion(releaseNotes),
   };
 }
 

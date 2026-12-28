@@ -8,6 +8,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,7 +25,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.8.0"
+    private const val CLIENT_VERSION = "2.8.1"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -182,6 +184,20 @@ object JellyfinApiClient {
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) error("Quick Connect exchange failed (HTTP ${res.code}).")
                 json.decodeFromString(AuthResponse.serializer(), res.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun getServerPluginVersion(session: SessionState): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!session.isAuthenticated) return@runCatching null
+            val req = authedRequest(session, "OnAir/Status").get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val raw = res.body?.string().orEmpty()
+                if (raw.isBlank()) return@use null
+                val obj = json.parseToJsonElement(raw).jsonObject
+                (obj["version"] ?: obj["Version"])?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             }
         }
     }

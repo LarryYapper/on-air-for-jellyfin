@@ -87,6 +87,8 @@ data class OnAirUiState(
     val quickConnectStatus: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
     val updateBannerDismissed: Boolean = false,
+    val serverPluginVersion: String? = null,
+    val serverPluginMismatchDismissed: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val updateDownloadProgress: Int? = null,
     val isTv: Boolean = false,
@@ -102,6 +104,13 @@ data class OnAirUiState(
     val publicUsersBaseUrl: String = "",
     val isLoadingPublicUsers: Boolean = false,
 ) {
+    /** True ONLY when the connected Jellyfin server plugin is strictly older than this client's minimum required server version. */
+    val needsServerPluginUpdate: Boolean
+        get() = UpdateChecker.needsServerPluginUpdate(
+            UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION,
+            serverPluginVersion,
+        )
+
     /** True while the first-run (or re-opened) External Player Setup Wizard must be displayed. */
     val needsPlayerSetup: Boolean
         get() = session.isAuthenticated && (!session.playerSetupCompleted || showPlayerSetupWizard)
@@ -456,7 +465,16 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = "Could not load plan: $msg") }
             }
 
-            // Refresh Waiting, Movies, and Recently Added Unwatched Movies quietly in background + preload artwork
+            // Refresh Waiting, Movies, Server Plugin Version, and Recently Added Unwatched Movies quietly in background + preload artwork
+            if (_uiState.value.serverPluginVersion.isNullOrBlank()) {
+                launch {
+                    JellyfinApiClient.getServerPluginVersion(session).onSuccess { ver ->
+                        if (!ver.isNullOrBlank()) {
+                            _uiState.update { it.copy(serverPluginVersion = ver) }
+                        }
+                    }
+                }
+            }
             launch {
                 JellyfinApiClient.getWeekPlan(session).onSuccess { week ->
                     _uiState.update { it.copy(waitingShows = week.waitingShows, weekPlan = week) }
@@ -1439,6 +1457,10 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdateBanner() {
         _uiState.update { it.copy(updateBannerDismissed = true) }
+    }
+
+    fun dismissServerPluginMismatch() {
+        _uiState.update { it.copy(serverPluginMismatchDismissed = true) }
     }
 
     fun downloadUpdateApk(onDownloaded: (File) -> Unit) {

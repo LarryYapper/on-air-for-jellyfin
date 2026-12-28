@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                             onDownloadUpdate = { viewModel.downloadUpdateApk(::installDownloadedApk) },
                             onDismissUpdate = viewModel::dismissUpdateBanner,
+                            onDismissServerPluginMismatch = viewModel::dismissServerPluginMismatch,
                             onClearBanner = viewModel::clearBanner,
                         )
                     }
@@ -228,6 +229,7 @@ class MainActivity : ComponentActivity() {
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                             onDownloadUpdate = { viewModel.downloadUpdateApk(::installDownloadedApk) },
                             onDismissUpdate = viewModel::dismissUpdateBanner,
+                            onDismissServerPluginMismatch = viewModel::dismissServerPluginMismatch,
                         )
                     }
                 }

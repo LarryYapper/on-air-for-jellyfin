@@ -25,9 +25,9 @@ import { PlannerModalController } from '../ui/plannerModal';
 import { SetupWizardModalController } from '../ui/setupWizardModal';
 import { createUserAvatarElement } from './avatar';
 import {
-  CLIENT_VERSION,
   fetchUserProfileInfo,
   installWindowApiClient,
+  MIN_REQUIRED_SERVER_PLUGIN_VERSION,
   probeServerInfo,
   resolveBestServerUrl,
 } from './connection';
@@ -70,7 +70,11 @@ import type {
   StandaloneSession,
   SubtitleStylePreferences,
 } from './types';
-import { checkForAppUpdate, compareSemver, type UpdateCheckResult } from './updater';
+import {
+  checkForAppUpdate,
+  needsServerPluginUpdate,
+  type UpdateCheckResult,
+} from './updater';
 
 function makePreviewAvatarUri(bgHex: string, accentHex: string, initials: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgHex}"/><stop offset="100%" stop-color="${accentHex}"/></linearGradient></defs><rect width="80" height="80" rx="40" fill="url(#g)"/><text x="40" y="49" text-anchor="middle" fill="#f4f0e6" font-family="Segoe UI,system-ui,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
@@ -829,7 +833,10 @@ class OnAirStandaloneApp {
           .then((st) => {
             if (st?.version) {
               this.serverPluginVersion = st.version;
-              if (this.session && compareSemver(CLIENT_VERSION, st.version) > 0) {
+              if (
+                this.session &&
+                needsServerPluginUpdate(MIN_REQUIRED_SERVER_PLUGIN_VERSION, st.version)
+              ) {
                 this.renderWorkspace();
               }
             }
@@ -1314,13 +1321,16 @@ class OnAirStandaloneApp {
       banner.setAttribute('aria-label', 'App update available');
 
       const textWrap = el('div', 'onair-desktop-update-banner-text');
+      const releaseRequiresPlugin = needsServerPluginUpdate(
+        upd.minServerPluginVersion,
+        this.serverPluginVersion,
+      );
+      const updateSubtitle = releaseRequiresPlugin && upd.minServerPluginVersion
+        ? `You are running v${upd.currentVersion}. This update also requires On Air server plugin v${upd.minServerPluginVersion}+ in Jellyfin Dashboard → Plugins.`
+        : `You are running v${upd.currentVersion}. Client-only update — no Jellyfin server restart needed.`;
       textWrap.append(
         el('strong', '', `On Air v${upd.latestVersion} is available`),
-        el(
-          'span',
-          '',
-          `You are running v${upd.currentVersion}. Remember to also update the On Air plugin in Jellyfin Dashboard → Plugins and restart Jellyfin.`,
-        ),
+        el('span', '', updateSubtitle),
       );
 
       const bannerActions = el('div', 'onair-desktop-update-banner-actions');
@@ -1341,23 +1351,23 @@ class OnAirStandaloneApp {
     } else if (
       this.serverPluginVersion &&
       !this.pluginMismatchDismissed &&
-      compareSemver(CLIENT_VERSION, this.serverPluginVersion) > 0
+      needsServerPluginUpdate(MIN_REQUIRED_SERVER_PLUGIN_VERSION, this.serverPluginVersion)
     ) {
       const warn = el('div', 'onair-desktop-update-banner is-plugin-mismatch');
       warn.setAttribute('role', 'region');
-      warn.setAttribute('aria-label', 'Jellyfin server plugin update needed');
+      warn.setAttribute('aria-label', 'Jellyfin server plugin update required');
 
       const textWrap = el('div', 'onair-desktop-update-banner-text');
       textWrap.append(
         el(
           'strong',
           '',
-          `Jellyfin server plugin is v${this.serverPluginVersion} (App is v${CLIENT_VERSION})`,
+          `Jellyfin server plugin update required (server v${this.serverPluginVersion}, needs v${MIN_REQUIRED_SERVER_PLUGIN_VERSION}+)`,
         ),
         el(
           'span',
           '',
-          'Update On Air in Jellyfin Dashboard → Plugins and restart Jellyfin. If Jellyfin keeps loading an older version, remove old On Air entries under My Plugins first.',
+          'Update On Air in Jellyfin Dashboard → Plugins and restart Jellyfin to enable new server features in this release.',
         ),
       );
 

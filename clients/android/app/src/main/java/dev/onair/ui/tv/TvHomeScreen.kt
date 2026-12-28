@@ -87,6 +87,7 @@ import dev.onair.ui.TvCircularIconButton
 import dev.onair.ui.TvFocusButton
 import dev.onair.ui.TvOverlayToast
 import dev.onair.ui.UserAvatarCircle
+import dev.onair.ui.ServerPluginUpdateBanner
 import dev.onair.ui.UserAvatarTopBarButton
 import dev.onair.ui.WeekPlannerView
 import dev.onair.ui.theme.ConnectionPill
@@ -137,6 +138,7 @@ fun TvHomeScreen(
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onDismissServerPluginMismatch: () -> Unit = {},
     onClearBanner: () -> Unit,
 ) {
     val plan = state.dayPlan
@@ -287,7 +289,8 @@ fun TvHomeScreen(
             when (state.activeTab) {
                 AppNavTab.ON_AIR -> {
                     val hasAlertBanner = state.visibleReadyWaitingShows.isNotEmpty() ||
-                        (state.availableUpdate != null && !state.updateBannerDismissed)
+                        (state.availableUpdate != null && !state.updateBannerDismissed) ||
+                        (state.needsServerPluginUpdate && !state.serverPluginMismatchDismissed)
 
                     if (state.visibleReadyWaitingShows.isNotEmpty()) {
                         NewSeasonAlertBanner(
@@ -307,6 +310,19 @@ fun TvHomeScreen(
                             isTv = true,
                             onDownloadAndInstall = onDownloadUpdate,
                             onDismiss = onDismissUpdate,
+                            serverPluginVersion = state.serverPluginVersion,
+                            modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
+                        )
+                    } else if (
+                        state.needsServerPluginUpdate &&
+                        !state.serverPluginMismatchDismissed &&
+                        !state.serverPluginVersion.isNullOrBlank()
+                    ) {
+                        ServerPluginUpdateBanner(
+                            serverVersion = state.serverPluginVersion,
+                            requiredVersion = dev.onair.data.UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION,
+                            isTv = true,
+                            onDismiss = onDismissServerPluginMismatch,
                             modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
                     }

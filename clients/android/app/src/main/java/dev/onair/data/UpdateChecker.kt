@@ -28,6 +28,7 @@ data class AppUpdateInfo(
     val htmlUrl: String,
     val assetName: String,
     val assetSizeBytes: Long,
+    val minServerPluginVersion: String? = null,
 )
 
 @Serializable
@@ -49,6 +50,12 @@ private data class GitHubReleaseAssetDto(
 object UpdateChecker {
     const val RELEASES_API_URL = "https://api.github.com/repos/LarryYapper/on-air-for-jellyfin/releases/latest"
     const val PREFERRED_APK_NAME = "OnAir-Android.apk"
+    /**
+     * Minimum Jellyfin server plugin version required by this Android client build.
+     * Only bump this when a release introduces server-side API/DTO/scheduling changes
+     * so client-only updates never nag users to restart Jellyfin.
+     */
+    const val MIN_REQUIRED_SERVER_PLUGIN_VERSION = "2.8.0"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -94,6 +101,37 @@ object UpdateChecker {
         return false
     }
 
+    private val commentMinPluginRegex = Regex(
+        """<!--\s*onair:min-server-plugin\s*=\s*v?(\d+\.\d+(?:\.\d+)?)\s*-->""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val plainMinPluginRegex = Regex(
+        """min[- ]server[- ]plugin(?:\s+version)?\s*[:=]\s*v?(\d+\.\d+(?:\.\d+)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Extracts an optional minimum required Jellyfin server plugin version from GitHub release notes.
+     * Returns null when a release is client-only and does not require updating the server plugin.
+     */
+    fun parseMinServerPluginVersion(releaseNotes: String): String? {
+        if (releaseNotes.isBlank()) return null
+        commentMinPluginRegex.find(releaseNotes)?.groupValues?.getOrNull(1)?.let { return it }
+        return plainMinPluginRegex.find(releaseNotes)?.groupValues?.getOrNull(1)
+    }
+
+    /**
+     * Returns true ONLY when the installed Jellyfin server plugin is strictly older than
+     * [requiredMinVersion]. Returns false when no minimum is declared or the server meets it.
+     */
+    fun needsServerPluginUpdate(
+        requiredMinVersion: String?,
+        installedServerVersion: String?,
+    ): Boolean {
+        if (requiredMinVersion.isNullOrBlank() || installedServerVersion.isNullOrBlank()) return false
+        return isNewerVersion(requiredMinVersion, installedServerVersion)
+    }
+
     /**
      * Pure parser for GitHub latest-release JSON so tests can verify asset selection & semver gating without network.
      */
@@ -109,13 +147,15 @@ object UpdateChecker {
 
         if (apkAsset.browserDownloadUrl.isBlank()) return null
 
+        val notes = release.body.trim()
         return AppUpdateInfo(
             versionName = versionTag,
-            releaseNotes = release.body.trim(),
+            releaseNotes = notes,
             apkDownloadUrl = apkAsset.browserDownloadUrl,
             htmlUrl = release.htmlUrl,
             assetName = apkAsset.name,
             assetSizeBytes = apkAsset.size,
+            minServerPluginVersion = parseMinServerPluginVersion(notes),
         )
     }
 

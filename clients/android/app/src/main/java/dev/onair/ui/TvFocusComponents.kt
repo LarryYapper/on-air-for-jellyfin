@@ -835,8 +835,13 @@ fun AppUpdateBanner(
     isTv: Boolean,
     onDownloadAndInstall: () -> Unit,
     onDismiss: (() -> Unit)? = null,
+    serverPluginVersion: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val requiresServerUpdate = dev.onair.data.UpdateChecker.needsServerPluginUpdate(
+        update.minServerPluginVersion,
+        serverPluginVersion,
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -861,10 +866,13 @@ fun AppUpdateBanner(
                     " · %.1f MB".format(update.assetSizeBytes / (1024.0 * 1024.0))
                 } else ""
                 Text(
-                    text = if (downloadProgress != null) {
-                        "Downloading OnAir-Android.apk ($downloadProgress%)… Safe to leave screen."
-                    } else {
-                        "New On Air release ready$sizeMb · Also update the On Air plugin on your Jellyfin server & restart it."
+                    text = when {
+                        downloadProgress != null ->
+                            "Downloading OnAir-Android.apk ($downloadProgress%)… Safe to leave screen."
+                        requiresServerUpdate && !update.minServerPluginVersion.isNullOrBlank() ->
+                            "New On Air release ready$sizeMb · Also requires On Air server plugin v${update.minServerPluginVersion}+ in Jellyfin Dashboard → Plugins."
+                        else ->
+                            "New On Air release ready$sizeMb · Client-only update (no server restart needed)."
                     },
                     color = OnAirColors.Cream.copy(alpha = 0.85f),
                     fontSize = 12.sp,
@@ -928,5 +936,47 @@ fun AppUpdateBanner(
                 }
             }
         }
+    }
+}
+
+/**
+ * Shown ONLY when the connected Jellyfin server plugin is strictly older than this app's
+ * [dev.onair.data.UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION].
+ */
+@Composable
+fun ServerPluginUpdateBanner(
+    serverVersion: String,
+    requiredVersion: String,
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
+            .border(1.5.dp, OnAirColors.Terracotta.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+            .padding(if (isTv) 14.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Jellyfin Server Plugin Update Required",
+                color = OnAirColors.Terracotta,
+                fontSize = if (isTv) 15.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Server is on v$serverVersion, while this app needs v$requiredVersion+. Update On Air in Jellyfin Dashboard → Plugins and restart Jellyfin.",
+                color = OnAirColors.Cream.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+            )
+        }
+        OnAirFocusableButton(
+            label = "Dismiss",
+            isTv = isTv,
+            onClick = onDismiss,
+        )
     }
 }

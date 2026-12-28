@@ -61,4 +61,21 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.parseReleaseUpdate(releaseJson, currentVersion = "2.2.0"))
         assertNull(UpdateChecker.parseReleaseUpdate(releaseJson, currentVersion = "2.3.0"))
     }
+
+    @Test
+    fun parseMinServerPluginVersion_andGating_onlyFlagWhenServerIsBehindRequiredMinimum() {
+        val commentNotes = "UI polish\n<!-- onair:min-server-plugin=2.8.0 -->"
+        assertEquals("2.8.0", UpdateChecker.parseMinServerPluginVersion(commentNotes))
+        assertEquals("2.9.0", UpdateChecker.parseMinServerPluginVersion("Min-Server-Plugin: v2.9.0"))
+        assertNull(UpdateChecker.parseMinServerPluginVersion("Client-only bug fixes."))
+
+        // Client 2.8.1 requiring server 2.8.0 -> server 2.8.0 does NOT need update
+        assertFalse(UpdateChecker.needsServerPluginUpdate("2.8.0", "2.8.0"))
+        assertFalse(UpdateChecker.needsServerPluginUpdate("2.8.0", "2.8.1"))
+        // Server 2.7.3 is strictly older than 2.8.0 -> DOES need update
+        assertTrue(UpdateChecker.needsServerPluginUpdate("2.8.0", "2.7.3"))
+        // Missing/null -> never false-alarm
+        assertFalse(UpdateChecker.needsServerPluginUpdate(null, "2.7.3"))
+        assertFalse(UpdateChecker.needsServerPluginUpdate("2.8.0", null))
+    }
 }

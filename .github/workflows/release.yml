@@ -201,10 +201,31 @@ jobs:
         with:
           path: release-artifacts
 
+      - name: Prepare server plugin compatibility metadata
+        id: compat
+        run: |
+          TAG="${{ needs.build-plugin.outputs.release_tag }}"
+          REL_VER="${TAG#v}"
+          MIN_SRV=$(grep -oE "MIN_REQUIRED_SERVER_PLUGIN_VERSION\s*=\s*'[^']+'" web/src/standalone/connection.ts | sed -E "s/.*'([^']+)'/\1/" || true)
+          if [ -z "$MIN_SRV" ]; then
+            MIN_SRV="$REL_VER"
+          fi
+          {
+            echo "body<<EOF"
+            echo "<!-- onair:min-server-plugin=${MIN_SRV} -->"
+            if [ "$MIN_SRV" = "$REL_VER" ]; then
+              echo "> **Server Plugin Update Required:** Update the **On Air** plugin to **v${MIN_SRV}+** in Jellyfin Dashboard → Plugins and restart Jellyfin."
+            else
+              echo "> **Client-Only Update:** Works with Jellyfin server plugin **v${MIN_SRV}+** — no Jellyfin server restart needed if you are already on v${MIN_SRV}+."
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-plugin.outputs.release_tag }}
+          body: ${{ steps.compat.outputs.body }}
           generate_release_notes: true
           files: |
             release-artifacts/plugin-dist/dist/on-air_*.zip

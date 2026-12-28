@@ -96,6 +96,7 @@ import dev.onair.ui.PosterColorExtractor
 import dev.onair.ui.NewSeasonAlertBanner
 import dev.onair.ui.OnAirFocusableButton
 import dev.onair.ui.OnAirUiState
+import dev.onair.ui.ServerPluginUpdateBanner
 import dev.onair.ui.SettingsScreen
 import dev.onair.ui.UserAvatarCircle
 import dev.onair.ui.UserAvatarTopBarButton
@@ -154,6 +155,7 @@ fun PhoneHomeScreen(
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onDismissServerPluginMismatch: () -> Unit = {},
 ) {
     var detailItem by remember { mutableStateOf<DayPlanItem?>(null) }
     var movieSheetTarget by remember { mutableStateOf<SelectedMovieSheetTarget?>(null) }
@@ -309,6 +311,7 @@ fun PhoneHomeScreen(
                     onDismissReadyWaiting = onDismissReadyWaiting,
                     onDownloadUpdate = onDownloadUpdate,
                     onDismissUpdate = onDismissUpdate,
+                    onDismissServerPluginMismatch = onDismissServerPluginMismatch,
                 )
                 AppNavTab.WEEK -> WeekPlannerView(
                     baseUrl = state.session.activeUrl,
@@ -479,6 +482,7 @@ private fun PhoneOnAirTab(
     onDismissReadyWaiting: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onDismissServerPluginMismatch: () -> Unit = {},
 ) {
     val plan = state.dayPlan
     if (state.isLoading && plan == null) {
@@ -520,6 +524,20 @@ private fun PhoneOnAirTab(
                     isTv = false,
                     onDownloadAndInstall = onDownloadUpdate,
                     onDismiss = onDismissUpdate,
+                    serverPluginVersion = state.serverPluginVersion,
+                )
+            }
+        } else if (
+            state.needsServerPluginUpdate &&
+            !state.serverPluginMismatchDismissed &&
+            !state.serverPluginVersion.isNullOrBlank()
+        ) {
+            item(key = "server_plugin_update_banner") {
+                ServerPluginUpdateBanner(
+                    serverVersion = state.serverPluginVersion,
+                    requiredVersion = dev.onair.data.UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION,
+                    isTv = false,
+                    onDismiss = onDismissServerPluginMismatch,
                 )
             }
         }

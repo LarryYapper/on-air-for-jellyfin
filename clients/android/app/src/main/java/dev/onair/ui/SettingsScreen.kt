@@ -119,6 +119,7 @@ fun SettingsScreen(
                 downloadProgress = state.updateDownloadProgress,
                 isTv = isTv,
                 onDownloadAndInstall = onDownloadUpdate,
+                serverPluginVersion = state.serverPluginVersion,
             )
         }
 
