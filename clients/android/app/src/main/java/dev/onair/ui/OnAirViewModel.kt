@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.LibraryMovieItem
+import dev.onair.data.MoviesPlanResponse
 import dev.onair.data.PlaybackMode
 import dev.onair.data.PublicUserDto
 import dev.onair.data.QuickConnectResult
@@ -67,6 +68,7 @@ data class OnAirUiState(
     val dayPlan: DayPlanResponse? = null,
     val waitingShows: List<WaitingShowItem> = emptyList(),
     val dismissedReadyShowIds: Set<String> = emptySet(),
+    val moviesPlan: MoviesPlanResponse? = null,
     val scheduledMovies: List<ScheduledMovieItem> = emptyList(),
     val watchlistMovies: List<LibraryMovieItem> = emptyList(),
     val browseMovies: List<LibraryMovieItem> = emptyList(),
@@ -466,6 +468,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     val scheduled = movies.allScheduledMovies
                     _uiState.update {
                         it.copy(
+                            moviesPlan = movies,
                             scheduledMovies = scheduled,
                             watchlistMovies = movies.watchlist,
                         )
@@ -580,6 +583,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            moviesPlan = movies,
                             scheduledMovies = deduped,
                             watchlistMovies = movies.watchlist,
                             statusBanner = "Scheduled movie for $isoDate",
@@ -631,6 +635,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             mutatingMovieIds = it.mutatingMovieIds - movieId,
+                            moviesPlan = movies,
                             scheduledMovies = movies.allScheduledMovies.distinctBy { it.movieId }.sortedBy { it.date },
                             watchlistMovies = movies.watchlist,
                             statusBanner = "Removed movie from $isoDate",
@@ -667,6 +672,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { movies ->
                 _uiState.update {
                     it.copy(
+                        moviesPlan = movies,
                         scheduledMovies = movies.allScheduledMovies,
                         watchlistMovies = movies.watchlist,
                         statusBanner = if (currentlyInWatchlist) "Removed from Watchlist" else "Added to Watchlist",
@@ -709,6 +715,7 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { movies ->
                     _uiState.update {
                         it.copy(
+                            moviesPlan = movies,
                             scheduledMovies = movies.allScheduledMovies
                                 .filterNot { mv -> mv.isPlayed }
                                 .distinctBy { mv -> mv.movieId }
