@@ -1,13 +1,16 @@
 package dev.onair.data
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import dev.onair.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -144,55 +147,140 @@ object UpdateChecker {
         onProgress: (percent: Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(updatesDir, PREFERRED_APK_NAME)
-            val tmpFile = File(updatesDir, "$PREFERRED_APK_NAME.part")
-            if (tmpFile.exists()) tmpFile.delete()
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            val extDownloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            if (dm != null && extDownloadsDir != null) {
+                downloadViaSystemManager(context, dm, extDownloadsDir, downloadUrl, onProgress)
+            } else {
+                downloadViaOkHttpFallback(context, downloadUrl, onProgress)
+            }
+        }
+    }
 
-            val req = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "OnAir-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
+    /**
+     * Uses Android's system DownloadManager so APK downloads continue reliably in the background
+     * even when the user switches apps or turns off the screen.
+     */
+    private suspend fun downloadViaSystemManager(
+        context: Context,
+        dm: DownloadManager,
+        extDownloadsDir: File,
+        downloadUrl: String,
+        onProgress: (percent: Int) -> Unit,
+    ): File {
+        extDownloadsDir.mkdirs()
+        val outFile = File(extDownloadsDir, PREFERRED_APK_NAME)
+        if (outFile.exists()) {
+            outFile.delete()
+        }
 
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    error("Download failed (HTTP ${res.code})")
+        val request = DownloadManager.Request(Uri.parse(downloadUrl))
+            .setTitle("On Air Update")
+            .setDescription("Downloading On Air APK…")
+            .setMimeType("application/vnd.android.package-archive")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(true)
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, PREFERRED_APK_NAME)
+
+        val downloadId = dm.enqueue(request)
+        var lastPct = -1
+
+        while (true) {
+            val query = DownloadManager.Query().setFilterById(downloadId)
+            var status = DownloadManager.STATUS_PENDING
+            var downloaded = 0L
+            var total = 0L
+            var reason = 0
+
+            dm.query(query)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    error("Download was cancelled.")
                 }
-                val body = res.body ?: error("Empty download body")
-                val totalBytes = body.contentLength()
-                var downloaded = 0L
-                var lastPct = -1
+                status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+            } ?: error("Download manager unavailable.")
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0L) {
-                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
-                                }
+            if (total > 0L) {
+                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    onProgress(pct)
+                }
+            }
+
+            when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    onProgress(100)
+                    if (!outFile.exists()) {
+                        error("Downloaded APK file missing.")
+                    }
+                    return outFile
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    error("Background download failed (code $reason).")
+                }
+            }
+
+            delay(400)
+        }
+    }
+
+    private fun downloadViaOkHttpFallback(
+        context: Context,
+        downloadUrl: String,
+        onProgress: (percent: Int) -> Unit,
+    ): File {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val outFile = File(updatesDir, PREFERRED_APK_NAME)
+        val tmpFile = File(updatesDir, "$PREFERRED_APK_NAME.part")
+        if (tmpFile.exists()) tmpFile.delete()
+
+        val req = Request.Builder()
+            .url(downloadUrl)
+            .header("User-Agent", "OnAir-Android/${BuildConfig.VERSION_NAME}")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                error("Download failed (HTTP ${res.code})")
+            }
+            val body = res.body ?: error("Empty download body")
+            val totalBytes = body.contentLength()
+            var downloaded = 0L
+            var lastPct = -1
+
+            body.byteStream().use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (totalBytes > 0L) {
+                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
                             }
                         }
-                        output.flush()
                     }
+                    output.flush()
                 }
             }
-
-            if (outFile.exists()) outFile.delete()
-            if (!tmpFile.renameTo(outFile)) {
-                tmpFile.copyTo(outFile, overwrite = true)
-                tmpFile.delete()
-            }
-            onProgress(100)
-            outFile
         }
+
+        if (outFile.exists()) outFile.delete()
+        if (!tmpFile.renameTo(outFile)) {
+            tmpFile.copyTo(outFile, overwrite = true)
+            tmpFile.delete()
+        }
+        onProgress(100)
+        return outFile
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean {

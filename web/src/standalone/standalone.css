@@ -2722,3 +2722,35 @@ html.onair-pip-active dialog.onair-player-dialog,
   border-color: #ffbeb3;
   color: #fff;
 }
+
+.onair-desktop-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(224, 90, 71, 0.45);
+  background: linear-gradient(135deg, rgba(224, 90, 71, 0.14), rgba(24, 22, 19, 0.92));
+}
+
+.onair-desktop-update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--onair-text-muted, rgba(244, 240, 230, 0.72));
+}
+
+.onair-desktop-update-banner-text strong {
+  color: var(--onair-ivory, #f4f0e6);
+  font-size: 14px;
+}
+
+.onair-desktop-update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

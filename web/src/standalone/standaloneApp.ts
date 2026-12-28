@@ -156,6 +156,7 @@ class OnAirStandaloneApp {
   private lastFetchedAt = 0;
   private refreshInFlight = false;
   private latestUpdateInfo: UpdateCheckResult | null = null;
+  private updateBannerDismissed = false;
   private updateCheckScheduled = false;
   private lastLocalReprobeAt = 0;
   private stopLoginPolling: (() => void) | null = null;
@@ -1281,6 +1282,35 @@ class OnAirStandaloneApp {
     header.append(leftBrand, nav);
 
     const main = el('main', 'onair-desktop-main');
+
+    if (this.latestUpdateInfo?.hasUpdate && !this.updateBannerDismissed) {
+      const upd = this.latestUpdateInfo;
+      const banner = el('div', 'onair-desktop-update-banner');
+      banner.setAttribute('role', 'region');
+      banner.setAttribute('aria-label', 'App update available');
+
+      const textWrap = el('div', 'onair-desktop-update-banner-text');
+      textWrap.append(
+        el('strong', '', `On Air v${upd.latestVersion} is available`),
+        el('span', '', `You are running v${upd.currentVersion}. Update now for the latest fixes and improvements.`),
+      );
+
+      const bannerActions = el('div', 'onair-desktop-update-banner-actions');
+      const installBtn = el('button', 'onair-btn-primary', `Download & Install v${upd.latestVersion}`);
+      installBtn.type = 'button';
+      installBtn.addEventListener('click', () => this.openSettings('updates'));
+
+      const laterBtn = el('button', 'onair-btn-quiet', 'Later');
+      laterBtn.type = 'button';
+      laterBtn.addEventListener('click', () => {
+        this.updateBannerDismissed = true;
+        this.renderWorkspace();
+      });
+
+      bannerActions.append(installBtn, laterBtn);
+      banner.append(textWrap, bannerActions);
+      main.appendChild(banner);
+    }
 
     if (!this.latestDayPlan) {
       const loading = el('div', 'onair-desktop-loading', 'Loading today’s broadcast lineup…');
