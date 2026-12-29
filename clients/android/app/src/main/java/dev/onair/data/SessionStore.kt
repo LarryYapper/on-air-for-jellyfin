@@ -41,6 +41,8 @@ class SessionStore(private val context: Context) {
         val REMOTE_PROFILE_JSON = stringPreferencesKey("remote_profile_json")
         val SAVED_USERS_JSON = stringPreferencesKey("saved_users_json")
         val SUBTITLE_STYLE_JSON = stringPreferencesKey("subtitle_style_json")
+        val PREFERRED_AUDIO_LANG = stringPreferencesKey("preferred_audio_lang")
+        val PREFERRED_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_lang")
     }
 
     val stateFlow: Flow<SessionState> = context.onAirDataStore.data.map { p ->
@@ -146,6 +148,8 @@ class SessionStore(private val context: Context) {
             remoteProfile = remoteProfile,
             savedUsers = initialSavedUsers,
             subtitleStyle = subtitleStyle,
+            preferredAudioLanguage = LanguagePrefs.normalizeAudioCode(p[Keys.PREFERRED_AUDIO_LANG]),
+            preferredSubtitleLanguage = LanguagePrefs.normalizeSubtitleCode(p[Keys.PREFERRED_SUBTITLE_LANG]),
         )
     }
 
@@ -181,6 +185,15 @@ class SessionStore(private val context: Context) {
             p[Keys.REMOTE_PROFILE_JSON] = json.encodeToString(ServerProfile.serializer(), synced.remoteProfile)
             p[Keys.SAVED_USERS_JSON] = json.encodeToString(ListSerializer(SavedUserProfile.serializer()), synced.savedUsers)
             p[Keys.SUBTITLE_STYLE_JSON] = json.encodeToString(SubtitleStylePrefs.serializer(), synced.subtitleStyle)
+            p[Keys.PREFERRED_AUDIO_LANG] = LanguagePrefs.normalizeAudioCode(synced.preferredAudioLanguage)
+            p[Keys.PREFERRED_SUBTITLE_LANG] = LanguagePrefs.normalizeSubtitleCode(synced.preferredSubtitleLanguage)
+        }
+    }
+
+    suspend fun saveLanguagePrefs(preferredAudioLanguage: String, preferredSubtitleLanguage: String) {
+        context.onAirDataStore.edit { p ->
+            p[Keys.PREFERRED_AUDIO_LANG] = LanguagePrefs.normalizeAudioCode(preferredAudioLanguage)
+            p[Keys.PREFERRED_SUBTITLE_LANG] = LanguagePrefs.normalizeSubtitleCode(preferredSubtitleLanguage)
         }
     }
 

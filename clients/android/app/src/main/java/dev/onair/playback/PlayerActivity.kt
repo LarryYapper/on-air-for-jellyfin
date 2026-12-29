@@ -89,6 +89,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import dev.onair.data.JellyfinApiClient
+import dev.onair.data.LanguagePrefs
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.SessionState
 import dev.onair.data.SessionStore
@@ -223,6 +224,8 @@ class PlayerActivity : ComponentActivity() {
                 session = session,
                 itemId = itemId,
                 startPositionTicks = explicitStartTicks,
+                preferredAudioLanguage = session.preferredAudioLanguage,
+                preferredSubtitleLanguage = session.preferredSubtitleLanguage,
             )
             res.onSuccess { plan ->
                 activePlan = plan
@@ -334,6 +337,25 @@ class PlayerActivity : ComponentActivity() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(fastLoadControl)
             .build()
+
+        // Apply user's default audio & subtitle language preferences
+        val audioPref = LanguagePrefs.normalizeAudioCode(session.preferredAudioLanguage)
+        val subPref = LanguagePrefs.normalizeSubtitleCode(session.preferredSubtitleLanguage)
+        val trackParamsBuilder = player.trackSelectionParameters.buildUpon()
+        val audioAliases = LanguagePrefs.isoAliases(audioPref)
+        if (audioPref != LanguagePrefs.AUDIO_ORIGINAL && audioAliases.isNotEmpty()) {
+            trackParamsBuilder.setPreferredAudioLanguages(*audioAliases.toTypedArray())
+        }
+        if (subPref == LanguagePrefs.SUBTITLE_OFF) {
+            trackParamsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            trackParamsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            val subAliases = LanguagePrefs.isoAliases(subPref)
+            if (subAliases.isNotEmpty()) {
+                trackParamsBuilder.setPreferredTextLanguages(*subAliases.toTypedArray())
+            }
+        }
+        player.trackSelectionParameters = trackParamsBuilder.build()
 
         val subtitleConfigs = plan.subtitleTracks
             .filter { !it.vttUrl.isNullOrBlank() }

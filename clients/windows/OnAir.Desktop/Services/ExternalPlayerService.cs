@@ -30,7 +30,9 @@ public sealed record ExternalLaunchRequestDto(
     [property: JsonPropertyName("durationSeconds")] double DurationSeconds,
     [property: JsonPropertyName("preset")] string Preset,
     [property: JsonPropertyName("executablePath")] string ExecutablePath,
-    [property: JsonPropertyName("subtitleUrls")] List<ExternalSubtitleDto>? SubtitleUrls);
+    [property: JsonPropertyName("subtitleUrls")] List<ExternalSubtitleDto>? SubtitleUrls,
+    [property: JsonPropertyName("preferredAudioLanguage")] string? PreferredAudioLanguage = null,
+    [property: JsonPropertyName("preferredSubtitleLanguage")] string? PreferredSubtitleLanguage = null);
 
 public sealed record ExternalPlaybackStoppedDto(
     [property: JsonPropertyName("itemId")] string ItemId,
@@ -246,6 +248,8 @@ public sealed class ExternalPlayerService
         var args = new List<string>();
         var preset = (request.Preset ?? "custom").Trim().ToLowerInvariant();
         var startSec = Math.Max(0, (int)Math.Floor(request.StartPositionSeconds));
+        var audioLang = (request.PreferredAudioLanguage ?? string.Empty).Trim().ToLowerInvariant();
+        var subLang = (request.PreferredSubtitleLanguage ?? string.Empty).Trim().ToLowerInvariant();
 
         switch (preset)
         {
@@ -264,6 +268,20 @@ public sealed class ExternalPlayerService
                 if (!string.IsNullOrWhiteSpace(mpvPipeName))
                 {
                     args.Add($@"--input-ipc-server=\\.\pipe\{mpvPipeName}");
+                }
+
+                if (!string.IsNullOrEmpty(audioLang) && audioLang != "original")
+                {
+                    args.Add($"--alang={GetLanguageAliasList(audioLang)}");
+                }
+
+                if (subLang == "off")
+                {
+                    args.Add("--sid=no");
+                }
+                else if (!string.IsNullOrEmpty(subLang))
+                {
+                    args.Add($"--slang={GetLanguageAliasList(subLang)}");
                 }
 
                 if (request.SubtitleUrls is not null)
@@ -290,6 +308,21 @@ public sealed class ExternalPlayerService
                 if (startSec > 2)
                 {
                     args.Add($"--start-time={startSec}");
+                }
+
+                if (!string.IsNullOrEmpty(audioLang) && audioLang != "original")
+                {
+                    args.Add($"--audio-language={GetLanguageAliasList(audioLang)}");
+                }
+
+                if (subLang == "off")
+                {
+                    args.Add("--no-sub-autodetect-file");
+                    args.Add("--sub-track=-1");
+                }
+                else if (!string.IsNullOrEmpty(subLang))
+                {
+                    args.Add($"--sub-language={GetLanguageAliasList(subLang)}");
                 }
 
                 args.Add(request.StreamUrl);
@@ -323,6 +356,24 @@ public sealed class ExternalPlayerService
         }
 
         return args;
+    }
+
+    public static string GetLanguageAliasList(string code)
+    {
+        return (code ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "eng" => "eng,en",
+            "ces" => "ces,cze,cs",
+            "slk" => "slk,slo,sk",
+            "deu" => "deu,ger,de",
+            "fra" => "fra,fre,fr",
+            "spa" => "spa,es",
+            "pol" => "pol,pl",
+            "ita" => "ita,it",
+            "jpn" => "jpn,ja",
+            "kor" => "kor,ko",
+            var other => other,
+        };
     }
 
     public static double? ParseMpvDoubleProperty(string jsonLine)

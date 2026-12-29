@@ -104,6 +104,8 @@ export interface ExternalLaunchRequest {
   preset: ExternalPlayerPreset;
   executablePath: string;
   subtitleUrls: Array<{ label: string; language: string; url: string }>;
+  preferredAudioLanguage?: string;
+  preferredSubtitleLanguage?: string;
 }
 
 export interface ExternalPlaybackStoppedEvent {

@@ -20,6 +20,7 @@ import dev.onair.playback.TvChannelSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.onair.data.JellyfinApiClient
+import dev.onair.data.LanguagePrefs
 import dev.onair.data.LibraryMovieItem
 import dev.onair.data.MoviesPlanResponse
 import dev.onair.data.PlaybackMode
@@ -445,7 +446,22 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             val dayRes = JellyfinApiClient.getDayPlan(session)
             dayRes.onSuccess { plan ->
                 lastRefreshAtMs = System.currentTimeMillis()
-                _uiState.update { it.copy(dayPlan = plan, isLoading = false) }
+                val serverPrefs = plan.preferences
+                var syncedSession = _uiState.value.session
+                if (serverPrefs != null) {
+                    val serverAudio = LanguagePrefs.normalizeAudioCode(serverPrefs.preferredAudioLanguage)
+                    val serverSub = LanguagePrefs.normalizeSubtitleCode(serverPrefs.preferredSubtitleLanguage)
+                    if (serverAudio != syncedSession.preferredAudioLanguage ||
+                        serverSub != syncedSession.preferredSubtitleLanguage
+                    ) {
+                        syncedSession = syncedSession.copy(
+                            preferredAudioLanguage = serverAudio,
+                            preferredSubtitleLanguage = serverSub,
+                        )
+                        store.saveLanguagePrefs(serverAudio, serverSub)
+                    }
+                }
+                _uiState.update { it.copy(session = syncedSession, dayPlan = plan, isLoading = false) }
                 preloadDayPlanArtwork(session.activeUrl, plan)
                 syncTvChannel(session, plan)
             }.onFailure { err ->
@@ -1299,6 +1315,27 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             today = plan.today.copy(items = patchList(plan.today.items)),
             tomorrow = plan.tomorrow.copy(items = patchList(plan.tomorrow.items)),
         )
+    }
+
+    fun updateLanguagePreferences(preferredAudioLanguage: String, preferredSubtitleLanguage: String) {
+        viewModelScope.launch {
+            val normAudio = LanguagePrefs.normalizeAudioCode(preferredAudioLanguage)
+            val normSub = LanguagePrefs.normalizeSubtitleCode(preferredSubtitleLanguage)
+            val updated = _uiState.value.session.copy(
+                preferredAudioLanguage = normAudio,
+                preferredSubtitleLanguage = normSub,
+            )
+            store.saveLanguagePrefs(normAudio, normSub)
+            _uiState.update {
+                it.copy(
+                    session = updated,
+                    statusBanner = "Audio: ${LanguagePrefs.audioLabel(normAudio)} · Subtitles: ${LanguagePrefs.subtitleLabel(normSub)}",
+                )
+            }
+            if (updated.isAuthenticated && updated.activeUrl.isNotBlank()) {
+                JellyfinApiClient.updateLanguagePreferences(updated, normAudio, normSub)
+            }
+        }
     }
 
     fun updatePlaybackSettings(

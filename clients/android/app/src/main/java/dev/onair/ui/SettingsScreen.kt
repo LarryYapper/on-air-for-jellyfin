@@ -23,8 +23,10 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import dev.onair.BuildConfig
 import dev.onair.data.ConnectionKind
 import dev.onair.data.JellyfinApiClient
+import dev.onair.data.LanguageOption
+import dev.onair.data.LanguagePrefs
 import dev.onair.data.PlaybackMode
 import dev.onair.data.ServerConnectionResolver
 import dev.onair.data.ServerProfile
@@ -58,6 +62,7 @@ fun SettingsScreen(
     isTv: Boolean,
     state: OnAirUiState,
     onUpdatePlayback: (mode: PlaybackMode, preferredClientId: String, externalPackage: String) -> Unit,
+    onUpdateLanguagePrefs: (preferredAudioLanguage: String, preferredSubtitleLanguage: String) -> Unit = { _, _ -> },
     onRefreshPlayers: () -> Unit = {},
     onOpenPlayerWizard: () -> Unit,
     onSwitchUserProfile: (profileKey: String) -> Unit,
@@ -70,6 +75,8 @@ fun SettingsScreen(
     onDownloadUpdate: () -> Unit,
 ) {
     val activeSlot = state.session.activeProfileSlot
+    var showAudioPicker by remember { mutableStateOf(false) }
+    var showSubtitlePicker by remember { mutableStateOf(false) }
     var localStructured by remember(activeSlot, state.session.localUrl) {
         mutableStateOf(ServerConnectionResolver.parseStructuredUrl(state.session.localUrl))
     }
@@ -384,6 +391,62 @@ fun SettingsScreen(
                     lineHeight = 16.sp,
                 )
             }
+        }
+
+        // --- 2b. Default Audio & Subtitle Tracks (synced with Jellyfin server) ---
+        Spacer(Modifier.height(4.dp))
+        SectionHeader("Default Audio & Subtitle Tracks")
+
+        TvFocusableOptionCard(
+            title = "Default Audio Track",
+            subtitle = "Applied automatically in Built-in MPV & ExoPlayer and synced across your devices.",
+            badgeText = LanguagePrefs.audioLabel(state.session.preferredAudioLanguage),
+            badgeColor = OnAirColors.Amber,
+            selected = false,
+            isTv = isTv,
+            onClick = { showAudioPicker = true },
+        )
+
+        TvFocusableOptionCard(
+            title = "Default Subtitle Track",
+            subtitle = "Auto-select subtitles in this language, or keep them off by default.",
+            badgeText = LanguagePrefs.subtitleLabel(state.session.preferredSubtitleLanguage),
+            badgeColor = if (LanguagePrefs.normalizeSubtitleCode(state.session.preferredSubtitleLanguage) == LanguagePrefs.SUBTITLE_OFF) {
+                OnAirColors.Muted
+            } else {
+                OnAirColors.Sage
+            },
+            selected = false,
+            isTv = isTv,
+            onClick = { showSubtitlePicker = true },
+        )
+
+        if (showAudioPicker) {
+            LanguagePickerDialog(
+                title = "Default Audio Track",
+                options = LanguagePrefs.AUDIO_LANGUAGE_OPTIONS,
+                selectedCode = LanguagePrefs.normalizeAudioCode(state.session.preferredAudioLanguage),
+                isTv = isTv,
+                onSelect = { code ->
+                    showAudioPicker = false
+                    onUpdateLanguagePrefs(code, state.session.preferredSubtitleLanguage)
+                },
+                onDismiss = { showAudioPicker = false },
+            )
+        }
+
+        if (showSubtitlePicker) {
+            LanguagePickerDialog(
+                title = "Default Subtitle Track",
+                options = LanguagePrefs.SUBTITLE_LANGUAGE_OPTIONS,
+                selectedCode = LanguagePrefs.normalizeSubtitleCode(state.session.preferredSubtitleLanguage),
+                isTv = isTv,
+                onSelect = { code ->
+                    showSubtitlePicker = false
+                    onUpdateLanguagePrefs(state.session.preferredAudioLanguage, code)
+                },
+                onDismiss = { showSubtitlePicker = false },
+            )
         }
 
         // --- 3. User Profiles & Jellyfin Server Connection ---
@@ -731,6 +794,55 @@ private fun ExternalPlayersToggleChip(
         Text(label, color = OnAirColors.Cream, fontSize = if (isTv) 12.sp else 11.sp, fontWeight = FontWeight.Medium)
         Icon(Icons.Default.ExpandLess, contentDescription = null, tint = OnAirColors.Muted, modifier = Modifier.size(16.dp))
     }
+}
+
+@Composable
+private fun LanguagePickerDialog(
+    title: String,
+    options: List<LanguageOption>,
+    selectedCode: String,
+    isTv: Boolean,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OnAirColors.Surface,
+        titleContentColor = OnAirColors.Text,
+        textContentColor = OnAirColors.Text,
+        title = {
+            Text(
+                text = title,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                color = OnAirColors.Text,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { opt ->
+                    val isSelected = opt.code == selectedCode
+                    OnAirFocusableButton(
+                        label = if (isSelected) "✓  ${opt.label}" else opt.label,
+                        isTv = isTv,
+                        primary = isSelected,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onSelect(opt.code) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = OnAirColors.Muted)
+            }
+        },
+    )
 }
 
 @Composable

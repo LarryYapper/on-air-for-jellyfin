@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.8.1"
+    private const val CLIENT_VERSION = "2.8.2"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -417,12 +417,43 @@ object JellyfinApiClient {
         }
     }
 
+    suspend fun updateLanguagePreferences(
+        session: SessionState,
+        preferredAudioLanguage: String,
+        preferredSubtitleLanguage: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val today = LocalDate.now().toString()
+            val query = "date=${enc(today)}&hour=${LocalTime.now().hour}"
+            val dayReq = authedRequest(session, "OnAir/Plan/Day?$query").get().build()
+            val existingPrefsObj = httpClient.newCall(dayReq).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+                val raw = res.body?.string().orEmpty()
+                val root = json.parseToJsonElement(raw).jsonObject
+                root["preferences"]?.jsonObject ?: buildJsonObject {}
+            }
+
+            val merged = buildJsonObject {
+                existingPrefsObj.forEach { (k, v) -> put(k, v) }
+                put("preferredAudioLanguage", LanguagePrefs.normalizeAudioCode(preferredAudioLanguage))
+                put("preferredSubtitleLanguage", LanguagePrefs.normalizeSubtitleCode(preferredSubtitleLanguage))
+            }.toString().toRequestBody(jsonType)
+
+            val putReq = authedRequest(session, "OnAir/Preferences").put(merged).build()
+            httpClient.newCall(putReq).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+            }
+        }
+    }
+
     suspend fun requestPlaybackPlan(
         session: SessionState,
         itemId: String,
         startPositionTicks: Long? = null,
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
+        preferredAudioLanguage: String? = null,
+        preferredSubtitleLanguage: String? = null,
         forceH264Transcode: Boolean = false,
     ): Result<ResolvedAndroidPlayback> = withContext(Dispatchers.IO) {
         runCatching {
@@ -526,6 +557,17 @@ object JellyfinApiClient {
             val resolvedStartTicks = startPositionTicks
                 ?: if (itemDetail?.userData?.played == true) 0L else (itemDetail?.userData?.playbackPositionTicks ?: 0L)
 
+            val resolvedAudioIndex = audioStreamIndex ?: LanguagePrefs.pickPreferredAudioIndex(
+                tracks = audioTracks,
+                preferredLanguage = preferredAudioLanguage ?: session.preferredAudioLanguage,
+                serverDefaultIndex = source.defaultAudioStreamIndex,
+            )
+            val resolvedSubtitleIndex = subtitleStreamIndex ?: LanguagePrefs.pickPreferredSubtitleIndex(
+                tracks = subtitleTracks,
+                preferredLanguage = preferredSubtitleLanguage ?: session.preferredSubtitleLanguage,
+                serverDefaultIndex = source.defaultSubtitleStreamIndex,
+            )
+
             ResolvedAndroidPlayback(
                 itemId = itemId,
                 mediaSourceId = source.id,
@@ -540,8 +582,8 @@ object JellyfinApiClient {
                 runTimeTicks = source.runTimeTicks ?: itemDetail?.runTimeTicks ?: 0L,
                 audioTracks = audioTracks,
                 subtitleTracks = subtitleTracks,
-                selectedAudioIndex = audioStreamIndex ?: source.defaultAudioStreamIndex ?: audioTracks.firstOrNull()?.index,
-                selectedSubtitleIndex = subtitleStreamIndex ?: source.defaultSubtitleStreamIndex,
+                selectedAudioIndex = resolvedAudioIndex,
+                selectedSubtitleIndex = resolvedSubtitleIndex,
             )
         }
     }

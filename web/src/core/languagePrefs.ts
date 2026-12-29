@@ -4,7 +4,7 @@ export interface LanguageOption {
 }
 
 export const AUDIO_LANGUAGE_OPTIONS: readonly LanguageOption[] = [
-  { value: 'original', label: 'Prefer original (Default)' },
+  { value: 'original', label: 'Original audio track (Default)' },
   { value: 'eng', label: 'English' },
   { value: 'ces', label: 'Czech (Čeština)' },
   { value: 'slk', label: 'Slovak (Slovenčina)' },

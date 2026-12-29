@@ -225,6 +225,26 @@ class OnAirStandaloneApp {
         await this.persist();
         this.showToast(`Playback set to ${formatActivePlayerSummary(prefs)}`);
       },
+      onSaveLanguagePrefs: async (preferredAudioLanguage, preferredSubtitleLanguage) => {
+        const currentPrefs = this.latestDayPlan?.preferences;
+        if (!currentPrefs) return;
+        const nextPrefs = {
+          ...currentPrefs,
+          preferredAudioLanguage,
+          preferredSubtitleLanguage,
+        };
+        if (this.latestDayPlan) {
+          this.latestDayPlan = { ...this.latestDayPlan, preferences: nextPrefs };
+        }
+        try {
+          const saved = await onAirApi.updatePreferences(nextPrefs);
+          if (this.latestDayPlan) {
+            this.latestDayPlan = { ...this.latestDayPlan, preferences: saved };
+          }
+        } catch {
+          // Keep optimistic local preference if offline
+        }
+      },
       onUpdateServerUrls: async (localUrl, tailscaleUrl, activeUrl, kind) => {
         if (!this.session) return;
         this.session = {
@@ -980,6 +1000,8 @@ class OnAirStandaloneApp {
       servers: this.servers,
       activeServerId: this.activeServerId,
       currentPrefs: this.playerPrefs,
+      preferredAudioLanguage: this.latestDayPlan?.preferences?.preferredAudioLanguage ?? 'original',
+      preferredSubtitleLanguage: this.latestDayPlan?.preferences?.preferredSubtitleLanguage ?? 'off',
       detectedPlayersOverride: this.isPreviewMode ? PREVIEW_DETECTED_PLAYERS : undefined,
       forceNativeMode: this.isPreviewMode || undefined,
       cachedUpdateInfo: this.latestUpdateInfo,
@@ -1547,6 +1569,8 @@ class OnAirStandaloneApp {
           subtitleUrls: plan.subtitleTracks
             .filter((s) => Boolean(s.vttUrl))
             .map((s) => ({ label: s.label, language: s.language, url: s.vttUrl! })),
+          preferredAudioLanguage: this.latestDayPlan?.preferences?.preferredAudioLanguage ?? 'original',
+          preferredSubtitleLanguage: this.latestDayPlan?.preferences?.preferredSubtitleLanguage ?? 'off',
         });
 
         if (!res.started) {

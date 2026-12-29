@@ -1,3 +1,4 @@
+import { AUDIO_LANGUAGE_OPTIONS, SUBTITLE_LANGUAGE_OPTIONS } from '../core/languagePrefs';
 import { el, ICONS } from '../ui/dom';
 import { resolveBestServerUrl } from './connection';
 import {
@@ -27,6 +28,7 @@ import { createServerUrlPicker } from './urlPicker';
 
 export interface DesktopSettingsCallbacks {
   onSavePlayerPrefs: (prefs: DesktopPlayerPreferences) => Promise<void>;
+  onSaveLanguagePrefs?: (preferredAudioLanguage: string, preferredSubtitleLanguage: string) => Promise<void>;
   onUpdateServerUrls: (
     localUrl: string,
     tailscaleUrl: string,
@@ -45,6 +47,8 @@ export interface DesktopSettingsOpenOptions {
   servers: SavedServerProfile[];
   activeServerId: string | null;
   currentPrefs: DesktopPlayerPreferences;
+  preferredAudioLanguage?: string;
+  preferredSubtitleLanguage?: string;
   detectedPlayersOverride?: DetectedExternalPlayer[];
   forceNativeMode?: boolean;
   cachedUpdateInfo?: UpdateCheckResult | null;
@@ -412,7 +416,69 @@ export class DesktopSettingsModal {
     syncModeUi();
 
     modeGrid.append(integratedCard, externalCard);
-    playerSection.append(modeGrid, extDisclosureBtn, externalArea);
+
+    // Default Audio & Subtitle Track selectors (synced to Jellyfin user preferences)
+    let selectedAudioLang = (opts.preferredAudioLanguage ?? 'original').trim().toLowerCase() || 'original';
+    let selectedSubLang = (opts.preferredSubtitleLanguage ?? 'off').trim().toLowerCase() || 'off';
+
+    const langBlock = el('div', 'onair-desk-lang-block');
+    langBlock.style.marginTop = '14px';
+    langBlock.style.paddingTop = '12px';
+    langBlock.style.borderTop = '1px solid rgba(255,255,255,0.08)';
+    langBlock.appendChild(el('div', 'onair-field-label', 'Default Audio & Subtitle Tracks'));
+
+    const langGrid = el('div', 'onair-desk-mode-grid');
+    langGrid.style.marginTop = '8px';
+
+    const audioField = el('div', 'onair-field');
+    const audioLabel = document.createElement('label');
+    audioLabel.htmlFor = 'onair-desk-default-audio';
+    audioLabel.textContent = 'Default Audio Track';
+    const audioSelect = document.createElement('select');
+    audioSelect.id = 'onair-desk-default-audio';
+    audioSelect.className = 'onair-select';
+    for (const opt of AUDIO_LANGUAGE_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = selectedAudioLang === opt.value;
+      audioSelect.appendChild(o);
+    }
+    audioSelect.addEventListener('change', () => {
+      selectedAudioLang = audioSelect.value;
+    });
+    audioField.append(audioLabel, audioSelect);
+
+    const subField = el('div', 'onair-field');
+    const subLabel = document.createElement('label');
+    subLabel.htmlFor = 'onair-desk-default-sub';
+    subLabel.textContent = 'Default Subtitle Track';
+    const subSelect = document.createElement('select');
+    subSelect.id = 'onair-desk-default-sub';
+    subSelect.className = 'onair-select';
+    for (const opt of SUBTITLE_LANGUAGE_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = selectedSubLang === opt.value;
+      subSelect.appendChild(o);
+    }
+    subSelect.addEventListener('change', () => {
+      selectedSubLang = subSelect.value;
+    });
+    subField.append(subLabel, subSelect);
+
+    langGrid.append(audioField, subField);
+    langBlock.append(
+      langGrid,
+      el(
+        'p',
+        'onair-field-hint',
+        'Applied automatically in the built-in player and external players (mpv, VLC). Synced across your devices.',
+      ),
+    );
+
+    playerSection.append(modeGrid, extDisclosureBtn, externalArea, langBlock);
 
     // ── 2. Servers (Home + Remote Profiles + Structured URL Pickers) ──
     const serversSection = el('section', 'onair-desk-section');
@@ -669,6 +735,9 @@ export class DesktopSettingsModal {
         externalPreset: selectedPreset,
         externalExecutablePath: selectedPath,
       });
+      if (this.callbacks.onSaveLanguagePrefs) {
+        await this.callbacks.onSaveLanguagePrefs(selectedAudioLang, selectedSubLang);
+      }
       this.close();
     });
 

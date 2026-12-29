@@ -179,6 +179,8 @@ data class SessionState(
     val remoteProfile: ServerProfile = ServerProfile(slot = ServerProfileSlot.REMOTE, label = "Remote Server"),
     val savedUsers: List<SavedUserProfile> = emptyList(),
     val subtitleStyle: SubtitleStylePrefs = SubtitleStylePrefs(),
+    val preferredAudioLanguage: String = LanguagePrefs.AUDIO_ORIGINAL,
+    val preferredSubtitleLanguage: String = LanguagePrefs.SUBTITLE_OFF,
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && userId.isNotBlank() && (localUrl.isNotBlank() || tailscaleUrl.isNotBlank() || activeUrl.isNotBlank())
@@ -374,10 +376,17 @@ data class SessionState(
 }
 
 @Serializable
+data class UserPreferencesSummary(
+    val preferredAudioLanguage: String = LanguagePrefs.AUDIO_ORIGINAL,
+    val preferredSubtitleLanguage: String = LanguagePrefs.SUBTITLE_OFF,
+)
+
+@Serializable
 data class DayPlanResponse(
     val activeDayPart: String = "evening",
     val today: DaySchedule = DaySchedule(),
     val tomorrow: DaySchedule = DaySchedule(),
+    val preferences: UserPreferencesSummary? = null,
     val waitingNewSeasonCount: Int = 0,
     val readyWaitingShows: List<WaitingShowItem> = emptyList(),
     val hasAnyTrackedContent: Boolean = false,

@@ -71,6 +71,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import dev.jdtech.mpv.MPVLib
 import dev.onair.data.JellyfinApiClient
+import dev.onair.data.LanguagePrefs
 import dev.onair.data.MediaTrackOption
 import dev.onair.data.ResolvedAndroidPlayback
 import dev.onair.data.SessionState
@@ -218,6 +219,8 @@ class MpvPlayerActivity : ComponentActivity() {
                 session = session,
                 itemId = itemId,
                 startPositionTicks = explicitStartTicks,
+                preferredAudioLanguage = session.preferredAudioLanguage,
+                preferredSubtitleLanguage = session.preferredSubtitleLanguage,
             )
             res.onSuccess { plan ->
                 activePlan = plan
@@ -333,6 +336,30 @@ class MpvPlayerActivity : ComponentActivity() {
     private fun loadStreamIntoMpv(plan: ResolvedAndroidPlayback) {
         if (!mpvInitialized) return
         runCatching {
+            val session = activeSession
+            val audioPref = LanguagePrefs.normalizeAudioCode(session?.preferredAudioLanguage)
+            val subPref = LanguagePrefs.normalizeSubtitleCode(session?.preferredSubtitleLanguage)
+
+            if (audioPref == LanguagePrefs.AUDIO_ORIGINAL) {
+                MPVLib.setPropertyString("alang", "")
+            } else {
+                MPVLib.setPropertyString("alang", LanguagePrefs.mpvLanguageList(audioPref))
+            }
+
+            if (subPref == LanguagePrefs.SUBTITLE_OFF) {
+                MPVLib.setPropertyString("slang", "")
+                MPVLib.setPropertyString("sid", "no")
+                selectedSubtitleIndexState.intValue = 0
+            } else {
+                MPVLib.setPropertyString("slang", LanguagePrefs.mpvLanguageList(subPref))
+                MPVLib.setPropertyString("sid", "auto")
+            }
+
+            val audioOneBased = plan.audioTracks.indexOfFirst { it.index == plan.selectedAudioIndex }
+            if (audioOneBased >= 0) {
+                selectedAudioIndexState.intValue = audioOneBased + 1
+            }
+
             val startSec = (plan.startPositionTicks / 10_000_000.0).coerceAtLeast(0.0)
             if (startSec > 2.0) {
                 MPVLib.setOptionString("start", startSec.toInt().toString())
@@ -343,10 +370,18 @@ class MpvPlayerActivity : ComponentActivity() {
             plan.subtitleTracks
                 .filter { !it.vttUrl.isNullOrBlank() }
                 .take(8)
-                .forEach { sub ->
-                    val selectFlag = if (plan.selectedSubtitleIndex == sub.index) "select" else "auto"
+                .forEachIndexed { idx, sub ->
+                    val shouldSelect = subPref != LanguagePrefs.SUBTITLE_OFF && plan.selectedSubtitleIndex == sub.index
+                    val selectFlag = if (shouldSelect) "select" else "auto"
                     MPVLib.command(arrayOf("sub-add", sub.vttUrl!!, selectFlag, sub.label, sub.language))
+                    if (shouldSelect) {
+                        selectedSubtitleIndexState.intValue = idx + 1
+                    }
                 }
+
+            if (subPref == LanguagePrefs.SUBTITLE_OFF) {
+                MPVLib.setPropertyString("sid", "no")
+            }
         }.onFailure { err ->
             errorState.value = err.message ?: "mpv failed to open stream."
         }

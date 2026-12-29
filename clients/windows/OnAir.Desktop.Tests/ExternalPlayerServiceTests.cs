@@ -514,7 +514,7 @@ public sealed class ExternalPlayerServiceTests
     [Fact]
     public void UpdateService_VersionHelpers_ReturnCurrentVersionAndNormalizeMetadata()
     {
-        Assert.Equal("2.8.1", UpdateService.GetCurrentAppVersion());
+        Assert.Equal("2.8.2", UpdateService.GetCurrentAppVersion());
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("2.8.0"));
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("v2.8.0"));
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("2.8.0+abcdef123456"));
@@ -564,6 +564,45 @@ public sealed class ExternalPlayerServiceTests
 
         using var icon = new Icon(icoPath);
         Assert.True(icon.Width > 0 && icon.Height > 0);
+    }
+
+    [Fact]
+    public void BuildLaunchArguments_PassesDefaultAudioAndSubtitleLanguagesToMpvAndVlc()
+    {
+        var mpvReq = new ExternalLaunchRequestDto(
+            ItemId: "ep-1",
+            Title: "Test Show",
+            StreamUrl: "http://192.168.1.50:8096/Videos/ep-1/stream",
+            StartPositionSeconds: 0,
+            DurationSeconds: 2400,
+            Preset: "mpv",
+            ExecutablePath: @"C:\Program Files\mpv\mpv.exe",
+            SubtitleUrls: null,
+            PreferredAudioLanguage: "ces",
+            PreferredSubtitleLanguage: "eng");
+
+        var mpvArgs = ExternalPlayerService.BuildLaunchArguments(mpvReq);
+        Assert.Contains("--alang=ces,cze,cs", mpvArgs);
+        Assert.Contains("--slang=eng,en", mpvArgs);
+        Assert.DoesNotContain("--sid=no", mpvArgs);
+
+        var mpvOrigOffArgs = ExternalPlayerService.BuildLaunchArguments(mpvReq with
+        {
+            PreferredAudioLanguage = "original",
+            PreferredSubtitleLanguage = "off",
+        });
+        Assert.DoesNotContain(mpvOrigOffArgs, a => a.StartsWith("--alang=", StringComparison.Ordinal));
+        Assert.Contains("--sid=no", mpvOrigOffArgs);
+
+        var vlcArgs = ExternalPlayerService.BuildLaunchArguments(mpvReq with
+        {
+            Preset = "vlc",
+            ExecutablePath = @"C:\Program Files\VideoLAN\VLC\vlc.exe",
+            PreferredAudioLanguage = "deu",
+            PreferredSubtitleLanguage = "off",
+        });
+        Assert.Contains("--audio-language=deu,ger,de", vlcArgs);
+        Assert.Contains("--sub-track=-1", vlcArgs);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler
