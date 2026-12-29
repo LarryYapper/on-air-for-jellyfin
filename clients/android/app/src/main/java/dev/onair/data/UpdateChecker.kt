@@ -31,6 +31,19 @@ data class AppUpdateInfo(
     val minServerPluginVersion: String? = null,
 )
 
+enum class LocalUpdateStatus {
+    NONE,
+    IN_PROGRESS,
+    READY,
+}
+
+data class LocalUpdateDownloadState(
+    val status: LocalUpdateStatus,
+    val progressPercent: Int? = null,
+    val readyFile: File? = null,
+    val activeDownloadId: Long? = null,
+)
+
 @Serializable
 private data class GitHubReleaseDto(
     @SerialName("tag_name") val tagName: String = "",
@@ -50,6 +63,11 @@ private data class GitHubReleaseAssetDto(
 object UpdateChecker {
     const val RELEASES_API_URL = "https://api.github.com/repos/LarryYapper/on-air-for-jellyfin/releases/latest"
     const val PREFERRED_APK_NAME = "OnAir-Android.apk"
+    private const val PREFS_NAME = "onair_update_state"
+    private const val KEY_PENDING_ID = "pending_download_id"
+    private const val KEY_PENDING_VERSION = "pending_version"
+    private const val KEY_DOWNLOADED_VERSION = "downloaded_version"
+    private const val KEY_DOWNLOADED_PATH = "downloaded_file_path"
     /**
      * Minimum Jellyfin server plugin version required by this Android client build.
      * Only bump this when a release introduces server-side API/DTO/scheduling changes
@@ -181,19 +199,188 @@ object UpdateChecker {
         }
     }
 
+    /**
+     * Checks whether an APK for [targetVersion] is already downloaded on disk or currently
+     * downloading via Android's system DownloadManager (e.g. after returning from background).
+     */
+    fun inspectLocalDownloadState(
+        context: Context,
+        targetVersion: String,
+        expectedSizeBytes: Long = 0L,
+    ): LocalUpdateDownloadState {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        val extDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val defaultOutFile = if (extDir != null) File(extDir, PREFERRED_APK_NAME) else null
+
+        // 1. Check active/completed DownloadManager entry for this version
+        val pendingId = prefs.getLong(KEY_PENDING_ID, -1L)
+        val pendingVer = prefs.getString(KEY_PENDING_VERSION, "").orEmpty()
+        if (dm != null && pendingId > 0L && pendingVer == targetVersion) {
+            val query = DownloadManager.Query().setFilterById(pendingId)
+            var found = false
+            var status = DownloadManager.STATUS_FAILED
+            var downloaded = 0L
+            var total = 0L
+            runCatching {
+                dm.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        found = true
+                        status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                    }
+                }
+            }
+
+            if (found) {
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        if (defaultOutFile != null && isValidApkFile(defaultOutFile, expectedSizeBytes)) {
+                            markDownloadReady(context, targetVersion, defaultOutFile)
+                            return LocalUpdateDownloadState(
+                                status = LocalUpdateStatus.READY,
+                                progressPercent = 100,
+                                readyFile = defaultOutFile,
+                            )
+                        }
+                        clearPendingDownload(context)
+                    }
+                    DownloadManager.STATUS_PENDING,
+                    DownloadManager.STATUS_RUNNING,
+                    DownloadManager.STATUS_PAUSED,
+                    -> {
+                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        return LocalUpdateDownloadState(
+                            status = LocalUpdateStatus.IN_PROGRESS,
+                            progressPercent = pct,
+                            activeDownloadId = pendingId,
+                        )
+                    }
+                    else -> clearPendingDownload(context)
+                }
+            } else {
+                clearPendingDownload(context)
+            }
+        }
+
+        // 2. Check previously recorded completed APK for this exact version
+        val savedVer = prefs.getString(KEY_DOWNLOADED_VERSION, "").orEmpty()
+        val savedPath = prefs.getString(KEY_DOWNLOADED_PATH, "").orEmpty()
+        if (savedVer == targetVersion && savedPath.isNotBlank()) {
+            val savedFile = File(savedPath)
+            if (isValidApkFile(savedFile, expectedSizeBytes)) {
+                return LocalUpdateDownloadState(
+                    status = LocalUpdateStatus.READY,
+                    progressPercent = 100,
+                    readyFile = savedFile,
+                )
+            }
+        }
+
+        // 3. Fallback: exact-size match in Downloads folder (handles downloads finished before prefs existed)
+        if (defaultOutFile != null && expectedSizeBytes > 0L && defaultOutFile.exists() && defaultOutFile.length() == expectedSizeBytes) {
+            markDownloadReady(context, targetVersion, defaultOutFile)
+            return LocalUpdateDownloadState(
+                status = LocalUpdateStatus.READY,
+                progressPercent = 100,
+                readyFile = defaultOutFile,
+            )
+        }
+
+        return LocalUpdateDownloadState(status = LocalUpdateStatus.NONE)
+    }
+
+    private fun isValidApkFile(file: File, expectedSizeBytes: Long): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val len = file.length()
+        if (len <= 0L) return false
+        return expectedSizeBytes <= 0L || len == expectedSizeBytes
+    }
+
+    private fun savePendingDownload(context: Context, downloadId: Long, versionName: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_PENDING_ID, downloadId)
+            .putString(KEY_PENDING_VERSION, versionName)
+            .apply()
+    }
+
+    private fun clearPendingDownload(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PENDING_ID)
+            .remove(KEY_PENDING_VERSION)
+            .apply()
+    }
+
+    private fun markDownloadReady(context: Context, versionName: String, file: File) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PENDING_ID)
+            .remove(KEY_PENDING_VERSION)
+            .putString(KEY_DOWNLOADED_VERSION, versionName)
+            .putString(KEY_DOWNLOADED_PATH, file.absolutePath)
+            .apply()
+    }
+
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
+        versionName: String = "",
+        expectedSizeBytes: Long = 0L,
         onProgress: (percent: Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
             val extDownloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            if (dm != null && extDownloadsDir != null) {
-                downloadViaSystemManager(context, dm, extDownloadsDir, downloadUrl, onProgress)
-            } else {
-                downloadViaOkHttpFallback(context, downloadUrl, onProgress)
+
+            // Reuse already-downloaded APK or re-attach to active DownloadManager job
+            if (versionName.isNotBlank()) {
+                val local = inspectLocalDownloadState(context, versionName, expectedSizeBytes)
+                if (local.status == LocalUpdateStatus.READY && local.readyFile != null) {
+                    onProgress(100)
+                    return@runCatching local.readyFile
+                }
+                if (local.status == LocalUpdateStatus.IN_PROGRESS &&
+                    local.activeDownloadId != null &&
+                    dm != null &&
+                    extDownloadsDir != null
+                ) {
+                    val outFile = File(extDownloadsDir, PREFERRED_APK_NAME)
+                    return@runCatching awaitDownloadManagerCompletion(
+                        context = context,
+                        dm = dm,
+                        outFile = outFile,
+                        downloadId = local.activeDownloadId,
+                        versionName = versionName,
+                        onProgress = onProgress,
+                    )
+                }
             }
+
+            if (dm != null && extDownloadsDir != null) {
+                downloadViaSystemManager(context, dm, extDownloadsDir, downloadUrl, versionName, onProgress)
+            } else {
+                val file = downloadViaOkHttpFallback(context, downloadUrl, onProgress)
+                if (versionName.isNotBlank()) {
+                    markDownloadReady(context, versionName, file)
+                }
+                file
+            }
+        }
+    }
+
+    suspend fun awaitExistingDownload(
+        context: Context,
+        downloadId: Long,
+        versionName: String,
+        onProgress: (percent: Int) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: error("Download manager unavailable.")
+            val extDownloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: error("Downloads directory unavailable.")
+            val outFile = File(extDownloadsDir, PREFERRED_APK_NAME)
+            awaitDownloadManagerCompletion(context, dm, outFile, downloadId, versionName, onProgress)
         }
     }
 
@@ -206,6 +393,7 @@ object UpdateChecker {
         dm: DownloadManager,
         extDownloadsDir: File,
         downloadUrl: String,
+        versionName: String,
         onProgress: (percent: Int) -> Unit,
     ): File {
         extDownloadsDir.mkdirs()
@@ -215,7 +403,7 @@ object UpdateChecker {
         }
 
         val request = DownloadManager.Request(Uri.parse(downloadUrl))
-            .setTitle("On Air Update")
+            .setTitle(if (versionName.isNotBlank()) "On Air v$versionName" else "On Air Update")
             .setDescription("Downloading On Air APK…")
             .setMimeType("application/vnd.android.package-archive")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -224,6 +412,20 @@ object UpdateChecker {
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, PREFERRED_APK_NAME)
 
         val downloadId = dm.enqueue(request)
+        if (versionName.isNotBlank()) {
+            savePendingDownload(context, downloadId, versionName)
+        }
+        return awaitDownloadManagerCompletion(context, dm, outFile, downloadId, versionName, onProgress)
+    }
+
+    private suspend fun awaitDownloadManagerCompletion(
+        context: Context,
+        dm: DownloadManager,
+        outFile: File,
+        downloadId: Long,
+        versionName: String,
+        onProgress: (percent: Int) -> Unit,
+    ): File {
         var lastPct = -1
 
         while (true) {
@@ -235,6 +437,7 @@ object UpdateChecker {
 
             dm.query(query)?.use { cursor ->
                 if (!cursor.moveToFirst()) {
+                    clearPendingDownload(context)
                     error("Download was cancelled.")
                 }
                 status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
@@ -255,11 +458,18 @@ object UpdateChecker {
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     onProgress(100)
                     if (!outFile.exists()) {
+                        clearPendingDownload(context)
                         error("Downloaded APK file missing.")
+                    }
+                    if (versionName.isNotBlank()) {
+                        markDownloadReady(context, versionName, outFile)
+                    } else {
+                        clearPendingDownload(context)
                     }
                     return outFile
                 }
                 DownloadManager.STATUS_FAILED -> {
+                    clearPendingDownload(context)
                     error("Background download failed (code $reason).")
                 }
             }

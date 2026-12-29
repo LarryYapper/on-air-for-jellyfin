@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import dev.onair.data.JellyfinApiClient
 import dev.onair.data.LanguagePrefs
 import dev.onair.data.LibraryMovieItem
+import dev.onair.data.LocalUpdateStatus
 import dev.onair.data.MoviesPlanResponse
 import dev.onair.data.PlaybackMode
 import dev.onair.data.PublicUserDto
@@ -92,6 +93,7 @@ data class OnAirUiState(
     val serverPluginMismatchDismissed: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val updateDownloadProgress: Int? = null,
+    val isUpdateReadyToInstall: Boolean = false,
     val isTv: Boolean = false,
     val weekPlan: WeekPlanResponse? = null,
     val isLoadingWeek: Boolean = false,
@@ -1469,17 +1471,29 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             }
             val res = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
             res.onSuccess { info ->
+                val ctx = getApplication<Application>().applicationContext
+                val localState = if (info != null) {
+                    UpdateChecker.inspectLocalDownloadState(ctx, info.versionName, info.assetSizeBytes)
+                } else {
+                    null
+                }
                 _uiState.update {
                     it.copy(
                         isCheckingUpdate = false,
                         availableUpdate = info,
-                        updateBannerDismissed = if (info != null && !silent) false else it.updateBannerDismissed,
+                        isUpdateReadyToInstall = localState?.status == LocalUpdateStatus.READY,
+                        updateBannerDismissed = if (info != null && (!silent || localState?.status == LocalUpdateStatus.READY)) false else it.updateBannerDismissed,
                         statusBanner = when {
+                            localState?.status == LocalUpdateStatus.READY && info != null ->
+                                "Update v${info.versionName} downloaded — tap Install Update"
                             silent -> it.statusBanner
                             info != null -> "Update v${info.versionName} available!"
                             else -> "On Air v${BuildConfig.VERSION_NAME} is up to date"
                         },
                     )
+                }
+                if (info != null && localState?.status == LocalUpdateStatus.IN_PROGRESS && localState.activeDownloadId != null) {
+                    attachToActiveDownload(info, localState.activeDownloadId, localState.progressPercent ?: 0)
                 }
             }.onFailure { err ->
                 _uiState.update {
@@ -1500,18 +1514,96 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(serverPluginMismatchDismissed = true) }
     }
 
+    fun syncUpdateDownloadState() {
+        val update = _uiState.value.availableUpdate ?: return
+        val ctx = getApplication<Application>().applicationContext
+        val local = UpdateChecker.inspectLocalDownloadState(ctx, update.versionName, update.assetSizeBytes)
+        when (local.status) {
+            LocalUpdateStatus.READY -> {
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        isUpdateReadyToInstall = true,
+                        updateBannerDismissed = false,
+                    )
+                }
+            }
+            LocalUpdateStatus.IN_PROGRESS -> {
+                val id = local.activeDownloadId
+                if (id != null && _uiState.value.updateDownloadProgress == null) {
+                    attachToActiveDownload(update, id, local.progressPercent ?: 0)
+                }
+            }
+            LocalUpdateStatus.NONE -> {
+                if (_uiState.value.isUpdateReadyToInstall) {
+                    _uiState.update { it.copy(isUpdateReadyToInstall = false) }
+                }
+            }
+        }
+    }
+
+    private fun attachToActiveDownload(update: AppUpdateInfo, downloadId: Long, initialPct: Int) {
+        if (_uiState.value.updateDownloadProgress != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateDownloadProgress = initialPct) }
+            val ctx = getApplication<Application>().applicationContext
+            val res = UpdateChecker.awaitExistingDownload(ctx, downloadId, update.versionName) { pct ->
+                _uiState.update { it.copy(updateDownloadProgress = pct) }
+            }
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        isUpdateReadyToInstall = true,
+                        updateBannerDismissed = false,
+                        statusBanner = "Update v${update.versionName} downloaded — tap Install Update",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        errorMessage = err.message ?: "APK download failed.",
+                    )
+                }
+            }
+        }
+    }
+
     fun downloadUpdateApk(onDownloaded: (File) -> Unit) {
         val update = _uiState.value.availableUpdate ?: return
         if (_uiState.value.updateDownloadProgress != null) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(updateDownloadProgress = 0) }
             val ctx = getApplication<Application>().applicationContext
-            val res = UpdateChecker.downloadApk(ctx, update.apkDownloadUrl) { pct ->
+            val local = UpdateChecker.inspectLocalDownloadState(ctx, update.versionName, update.assetSizeBytes)
+            if (local.status == LocalUpdateStatus.READY && local.readyFile != null) {
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        isUpdateReadyToInstall = true,
+                    )
+                }
+                onDownloaded(local.readyFile)
+                return@launch
+            }
+
+            _uiState.update { it.copy(updateDownloadProgress = local.progressPercent ?: 0) }
+            val res = UpdateChecker.downloadApk(
+                context = ctx,
+                downloadUrl = update.apkDownloadUrl,
+                versionName = update.versionName,
+                expectedSizeBytes = update.assetSizeBytes,
+            ) { pct ->
                 _uiState.update { it.copy(updateDownloadProgress = pct) }
             }
             res.onSuccess { file ->
-                _uiState.update { it.copy(updateDownloadProgress = null) }
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        isUpdateReadyToInstall = true,
+                    )
+                }
                 onDownloaded(file)
             }.onFailure { err ->
                 _uiState.update {

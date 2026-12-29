@@ -254,6 +254,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.syncUpdateDownloadState()
         if (launchedExternalClient) {
             launchedExternalClient = false
             viewModel.refreshAll()

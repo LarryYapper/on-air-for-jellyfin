@@ -836,17 +836,25 @@ fun AppUpdateBanner(
     onDownloadAndInstall: () -> Unit,
     onDismiss: (() -> Unit)? = null,
     serverPluginVersion: String? = null,
+    isReadyToInstall: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val requiresServerUpdate = dev.onair.data.UpdateChecker.needsServerPluginUpdate(
         update.minServerPluginVersion,
         serverPluginVersion,
     )
+    val accentColor = if (isReadyToInstall && downloadProgress == null) OnAirColors.SageGreen else OnAirColors.Amber
+    val actionLabel = when {
+        downloadProgress != null -> "Downloading $downloadProgress%"
+        isReadyToInstall -> "Install Update"
+        else -> "Download & Install"
+    }
+    val actionAccent = if (isReadyToInstall && downloadProgress == null) OnAirColors.SageGreen else OnAirColors.Terracotta
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
-            .border(1.5.dp, OnAirColors.Amber.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+            .border(1.5.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
             .padding(if (isTv) 14.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -857,8 +865,12 @@ fun AppUpdateBanner(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Update Available (v${update.versionName})",
-                    color = OnAirColors.Amber,
+                    text = if (isReadyToInstall && downloadProgress == null) {
+                        "Update Ready to Install (v${update.versionName})"
+                    } else {
+                        "Update Available (v${update.versionName})"
+                    },
+                    color = accentColor,
                     fontSize = if (isTv) 15.sp else 14.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -869,6 +881,8 @@ fun AppUpdateBanner(
                     text = when {
                         downloadProgress != null ->
                             "Downloading OnAir-Android.apk ($downloadProgress%)… Safe to leave screen."
+                        isReadyToInstall ->
+                            "Downloaded and ready to install — tap Install Update to apply v${update.versionName}."
                         requiresServerUpdate && !update.minServerPluginVersion.isNullOrBlank() ->
                             "New On Air release ready$sizeMb · Also requires On Air server plugin v${update.minServerPluginVersion}+ in Jellyfin Dashboard → Plugins."
                         else ->
@@ -882,9 +896,9 @@ fun AppUpdateBanner(
             if (isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OnAirFocusableButton(
-                        label = if (downloadProgress != null) "Downloading $downloadProgress%" else "Download & Install",
+                        label = actionLabel,
                         primary = true,
-                        accentColor = OnAirColors.Terracotta,
+                        accentColor = actionAccent,
                         enabled = downloadProgress == null,
                         isTv = true,
                         onClick = onDownloadAndInstall,
@@ -918,9 +932,9 @@ fun AppUpdateBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OnAirFocusableButton(
-                    label = if (downloadProgress != null) "Downloading $downloadProgress%" else "Download & Install",
+                    label = actionLabel,
                     primary = true,
-                    accentColor = OnAirColors.Terracotta,
+                    accentColor = actionAccent,
                     enabled = downloadProgress == null,
                     isTv = false,
                     modifier = Modifier.weight(1.4f),

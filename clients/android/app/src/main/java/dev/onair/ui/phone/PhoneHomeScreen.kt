@@ -527,6 +527,7 @@ private fun PhoneOnAirTab(
                     onDownloadAndInstall = onDownloadUpdate,
                     onDismiss = onDismissUpdate,
                     serverPluginVersion = state.serverPluginVersion,
+                    isReadyToInstall = state.isUpdateReadyToInstall,
                 )
             }
         } else if (

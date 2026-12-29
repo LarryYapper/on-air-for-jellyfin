@@ -312,6 +312,7 @@ fun TvHomeScreen(
                             onDownloadAndInstall = onDownloadUpdate,
                             onDismiss = onDismissUpdate,
                             serverPluginVersion = state.serverPluginVersion,
+                            isReadyToInstall = state.isUpdateReadyToInstall,
                             modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
                     } else if (
