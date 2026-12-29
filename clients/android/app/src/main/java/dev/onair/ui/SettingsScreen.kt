@@ -414,7 +414,7 @@ fun SettingsScreen(
             badgeColor = if (LanguagePrefs.normalizeSubtitleCode(state.session.preferredSubtitleLanguage) == LanguagePrefs.SUBTITLE_OFF) {
                 OnAirColors.Muted
             } else {
-                OnAirColors.Sage
+                OnAirColors.SageGreen
             },
             selected = false,
             isTv = isTv,
@@ -808,14 +808,14 @@ private fun LanguagePickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = OnAirColors.Surface,
-        titleContentColor = OnAirColors.Text,
-        textContentColor = OnAirColors.Text,
+        titleContentColor = OnAirColors.Cream,
+        textContentColor = OnAirColors.Cream,
         title = {
             Text(
                 text = title,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 18.sp,
-                color = OnAirColors.Text,
+                color = OnAirColors.Cream,
             )
         },
         text = {
