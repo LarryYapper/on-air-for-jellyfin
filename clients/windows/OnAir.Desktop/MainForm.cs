@@ -10,6 +10,9 @@ namespace OnAir.Desktop;
 public sealed class MainForm : Form
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int WmSetIcon = 0x0080;
+    private const int IconSmall = 0;
+    private const int IconBig = 1;
     private const int WmNcHitTest = 0x0084;
     private const int WmNcLButtonDown = 0x00A1;
     private const int WmSizing = 0x0214;
@@ -53,7 +56,8 @@ public sealed class MainForm : Form
     private readonly WebView2 _webView = new();
     private readonly CancellationTokenSource _shutdownCts = new();
     private LocalStaticServer? _staticServer;
-    private Icon? _appIcon;
+    private Icon? _appIconBig;
+    private Icon? _appIconSmall;
 
     public MainForm()
     {
@@ -208,28 +212,64 @@ public sealed class MainForm : Form
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyTaskbarIcons();
+    }
+
     private void ApplyWindowIcon()
     {
         try
         {
-            var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            if (exeIcon is not null)
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "onair.ico");
+            if (File.Exists(icoPath))
             {
-                _appIcon = exeIcon;
-                Icon = exeIcon;
+                // Load explicit HiDPI-ready sizes instead of Icon.ExtractAssociatedIcon (which returns a single
+                // 32x32 bitmap that Windows 11 renders shifted top-left on 125%/150%/200% DPI taskbars).
+                _appIconBig = new Icon(icoPath, new Size(128, 128));
+                _appIconSmall = new Icon(icoPath, new Size(32, 32));
+                Icon = _appIconBig;
+                ApplyTaskbarIcons();
                 return;
             }
 
-            var fallbackPath = Path.Combine(AppContext.BaseDirectory, "Assets", "onair.ico");
-            if (File.Exists(fallbackPath))
+            var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (exeIcon is not null)
             {
-                _appIcon = new Icon(fallbackPath);
-                Icon = _appIcon;
+                _appIconBig = exeIcon;
+                Icon = exeIcon;
+                ApplyTaskbarIcons();
             }
         }
         catch
         {
             // Non-fatal fallback to default form icon.
+        }
+    }
+
+    private void ApplyTaskbarIcons()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_appIconBig is not null)
+            {
+                SendMessage(Handle, WmSetIcon, (IntPtr)IconBig, _appIconBig.Handle);
+            }
+
+            if (_appIconSmall is not null)
+            {
+                SendMessage(Handle, WmSetIcon, (IntPtr)IconSmall, _appIconSmall.Handle);
+            }
+        }
+        catch
+        {
+            // Non-fatal.
         }
     }
 
@@ -822,7 +862,8 @@ public sealed class MainForm : Form
             _updateService.Dispose();
             _staticServer?.Dispose();
             _webView.Dispose();
-            _appIcon?.Dispose();
+            _appIconBig?.Dispose();
+            _appIconSmall?.Dispose();
         }
 
         base.Dispose(disposing);
