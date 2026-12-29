@@ -20,6 +20,7 @@ export interface HomeSectionCallbacks {
   onOpenSetupWizard: () => void;
   onDismissSetup: () => void;
   onOpenWaiting?: () => void;
+  onRescheduleMovie?: (item: DayPlanItem) => void;
   onWaitingShowRestored?: (seriesId: string) => Promise<void> | void;
   onToggleItemWatched?: (item: DayPlanItem, nextCompleted: boolean) => Promise<void> | void;
 }
@@ -571,6 +572,25 @@ export class HomeSectionController {
       watchBtn.setAttribute('aria-pressed', String(item.isCompleted));
       watchBtn.appendChild(ICONS.check());
       posterWrap.appendChild(watchBtn);
+
+      // Below the Mark Watched button: Reschedule button for planned movies
+      if (item.kind === 'movie') {
+        const rescheduleBtn = el('button', 'onair-reschedule-btn');
+        rescheduleBtn.type = 'button';
+        rescheduleBtn.title = 'Reschedule movie';
+        rescheduleBtn.setAttribute('aria-label', `Reschedule ${item.title}`);
+        rescheduleBtn.appendChild(ICONS.calendarGrid(13));
+        rescheduleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          if (this.callbacks.onRescheduleMovie) {
+            this.callbacks.onRescheduleMovie(item);
+          } else {
+            this.callbacks.onOpenMoviePicker();
+          }
+        });
+        posterWrap.appendChild(rescheduleBtn);
+      }
     }
 
     // Airing accent pip (bottom-right so it never collides with the top-right hover checkmark)

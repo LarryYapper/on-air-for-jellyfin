@@ -32,8 +32,8 @@ export function svgIcon(pathD: string, size = 16, viewBox = '0 0 24 24', fill = 
 }
 
 export const ICONS = {
-  calendarGrid: () =>
-    svgIcon('M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm0 4h18M9 4v17M15 4v17', 16),
+  calendarGrid: (size = 16) =>
+    svgIcon('M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm0 4h18M9 4v17M15 4v17', size),
   film: (size = 16) =>
     svgIcon('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm4 0v16m8-16v16M3 9h5m8 0h5M3 15h5m8 0h5', size),
   settings: () =>
