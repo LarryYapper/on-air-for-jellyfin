@@ -212,7 +212,8 @@ object ServerConnectionResolver {
             )
         }
 
-        val errors = mutableListOf<String>()
+        val triedLocal = localUrl.isNotEmpty()
+        val triedRemote = remoteUrl.isNotEmpty()
         for ((url, kind, timeout) in attempts) {
             if (url.isEmpty()) continue
             val res = probeServer(url, timeout)
@@ -220,10 +221,16 @@ object ServerConnectionResolver {
                 val (resolvedUrl, info) = res.getOrThrow()
                 return Result.success(ResolvedEndpoint(resolvedUrl, kind, info))
             }
-            val label = if (kind == ConnectionKind.LOCAL) "Home LAN" else "Remote"
-            errors.add("$label ($url): ${res.exceptionOrNull()?.message ?: "unreachable"}")
         }
 
-        return Result.failure(IllegalStateException(errors.joinToString("; ").ifBlank { "Could not reach Jellyfin server." }))
+        val friendlyMessage = when {
+            triedLocal && triedRemote ->
+                "Can't reach your Jellyfin server right now. Check your Wi-Fi or Tailscale connection and make sure Jellyfin is running, then tap Refresh."
+            triedLocal ->
+                "Can't reach your Home Jellyfin server. Make sure you're on your home Wi-Fi and Jellyfin is running, then tap Refresh."
+            else ->
+                "Can't reach your Remote Jellyfin server. Check your internet or Tailscale connection and make sure Jellyfin is running, then tap Refresh."
+        }
+        return Result.failure(IllegalStateException(friendlyMessage))
     }
 }

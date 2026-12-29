@@ -8,7 +8,7 @@ import type {
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.8.7';
+export const CLIENT_VERSION = '2.8.8';
 /**
  * Minimum Jellyfin server plugin version required by this client build.
  * Only bump this when a release introduces server-side API/DTO/scheduling changes
@@ -338,8 +338,6 @@ export async function resolveBestServerUrl(
     throw new Error('Enter at least a Home (Local LAN) or Remote (Tailscale / Public) Jellyfin server URL.');
   }
 
-  let lastError = 'Could not reach Jellyfin server.';
-
   if (localUrl) {
     const localProbe = await probeServerInfo(localUrl, localTimeoutMs);
     if (localProbe.ok) {
@@ -349,7 +347,6 @@ export async function resolveBestServerUrl(
         info: localProbe.info,
       };
     }
-    lastError = `Home LAN (${localUrl}): ${localProbe.error}`;
   }
 
   if (tailscaleUrl) {
@@ -361,12 +358,15 @@ export async function resolveBestServerUrl(
         info: tsProbe.info,
       };
     }
-    lastError = localUrl
-      ? `Home LAN unreachable and Remote (${tailscaleUrl}) failed: ${tsProbe.error}`
-      : `Remote (${tailscaleUrl}): ${tsProbe.error}`;
   }
 
-  throw new Error(lastError);
+  const friendlyMessage =
+    localUrl && tailscaleUrl
+      ? "Can't reach your Jellyfin server right now. Check your Wi-Fi or Tailscale connection and make sure Jellyfin is running."
+      : localUrl
+        ? "Can't reach your Home Jellyfin server. Make sure you're on your home network and Jellyfin is running."
+        : "Can't reach your Remote Jellyfin server. Check your internet or Tailscale connection and make sure Jellyfin is running.";
+  throw new Error(friendlyMessage);
 }
 
 export async function authenticateByName(
