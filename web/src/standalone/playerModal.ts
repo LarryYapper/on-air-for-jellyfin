@@ -146,6 +146,7 @@ export class IntegratedPlayerModal {
   private pipPlayBtnRef: HTMLButtonElement | null = null;
   private spinnerOverlay: HTMLElement | null = null;
   private spinnerTextEl: HTMLElement | null = null;
+  private bufferingTimer: number | null = null;
   private cornerStatusPill: HTMLElement | null = null;
   private cornerStatusTextEl: HTMLElement | null = null;
   private closePopoversFn: (() => void) | null = null;
@@ -1211,6 +1212,33 @@ export class IntegratedPlayerModal {
       }
     };
 
+    let lastObservedTime = -1;
+    const clearBufferingOverlay = () => {
+      if (this.bufferingTimer !== null) {
+        window.clearTimeout(this.bufferingTimer);
+        this.bufferingTimer = null;
+      }
+      this.setLoadingState(false);
+    };
+    const scheduleBufferingOverlay = (delayMs = 350) => {
+      if (video.paused || video.ended) {
+        clearBufferingOverlay();
+        return;
+      }
+      if (this.bufferingTimer !== null) {
+        window.clearTimeout(this.bufferingTimer);
+      }
+      const snapshotTime = video.currentTime || 0;
+      this.bufferingTimer = window.setTimeout(() => {
+        this.bufferingTimer = null;
+        if (video.paused || video.ended) return;
+        const advanced = (video.currentTime || 0) > snapshotTime + 0.05;
+        if (!advanced && video.readyState < 4) {
+          this.setLoadingState(true, 'Buffering…');
+        }
+      }, delayMs);
+    };
+
     video.addEventListener('play', () => {
       syncPlayIcon(true);
       this.scheduleHudAutoHide(stage);
@@ -1218,32 +1246,36 @@ export class IntegratedPlayerModal {
     });
     video.addEventListener('pause', () => {
       syncPlayIcon(false);
+      clearBufferingOverlay();
       stage.classList.add('is-hud-visible');
       this.clearHudTimer();
       this.sendProgress();
     });
     video.addEventListener('waiting', () => {
-      this.setLoadingState(true, 'Buffering…');
+      scheduleBufferingOverlay(350);
     });
     video.addEventListener('stalled', () => {
-      if (video.readyState < 3) {
-        this.setLoadingState(true, 'Buffering…');
+      if (!video.paused && video.readyState < 3) {
+        scheduleBufferingOverlay(450);
       }
     });
     video.addEventListener('seeking', () => {
       if (video.readyState < 3) {
-        this.setLoadingState(true, 'Buffering…');
+        scheduleBufferingOverlay(250);
       }
     });
     video.addEventListener('playing', () => {
-      this.setLoadingState(false);
+      clearBufferingOverlay();
     });
     video.addEventListener('canplay', () => {
-      this.setLoadingState(false);
+      clearBufferingOverlay();
+    });
+    video.addEventListener('canplaythrough', () => {
+      clearBufferingOverlay();
     });
     video.addEventListener('seeked', () => {
-      if (video.readyState >= 3 || video.paused) {
-        this.setLoadingState(false);
+      if (video.readyState >= 2 || video.paused) {
+        clearBufferingOverlay();
       }
     });
     video.addEventListener('loadedmetadata', () => {
@@ -1261,6 +1293,10 @@ export class IntegratedPlayerModal {
     const initialStartSec = plan.startPositionTicks / TICKS_PER_SECOND;
     video.addEventListener('timeupdate', () => {
       const cur = video.currentTime || 0;
+      if (!video.paused && lastObservedTime >= 0 && cur > lastObservedTime + 0.05) {
+        clearBufferingOverlay();
+      }
+      lastObservedTime = cur;
       if (
         !isMockPreview &&
         !this.hasRetriedH264Fallback &&
@@ -1550,6 +1586,10 @@ export class IntegratedPlayerModal {
     this.fsBtnRef = null;
     this.pipBtnRef = null;
     this.pipPlayBtnRef = null;
+    if (this.bufferingTimer !== null) {
+      window.clearTimeout(this.bufferingTimer);
+      this.bufferingTimer = null;
+    }
     this.spinnerOverlay = null;
     this.spinnerTextEl = null;
     this.cornerStatusPill = null;
