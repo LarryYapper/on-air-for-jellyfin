@@ -8,7 +8,7 @@ import type {
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.8.3';
+export const CLIENT_VERSION = '2.8.4';
 /**
  * Minimum Jellyfin server plugin version required by this client build.
  * Only bump this when a release introduces server-side API/DTO/scheduling changes

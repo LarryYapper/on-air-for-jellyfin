@@ -1,6 +1,6 @@
 export const GITHUB_LATEST_RELEASE_URL =
   'https://api.github.com/repos/LarryYapper/on-air-for-jellyfin/releases/latest';
-export const FALLBACK_APP_VERSION = '2.8.3';
+export const FALLBACK_APP_VERSION = '2.8.4';
 
 export interface GitHubReleaseAsset {
   name: string;

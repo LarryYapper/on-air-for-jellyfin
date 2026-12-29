@@ -480,11 +480,36 @@ export class IntegratedPlayerModal {
     });
 
     const pipControls = el('div', 'onair-pip-controls');
+
+    const pipBackBtn = el('button', 'onair-pip-btn');
+    pipBackBtn.type = 'button';
+    pipBackBtn.setAttribute('aria-label', 'Rewind 10 seconds');
+    pipBackBtn.title = 'Rewind 10s (J / ←)';
+    pipBackBtn.appendChild(PLAYER_ICONS.rewind10());
+    pipBackBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+      this.sendProgress();
+    });
+
     const pipPlayBtn = el('button', 'onair-pip-btn is-primary');
     pipPlayBtn.type = 'button';
     pipPlayBtn.setAttribute('aria-label', 'Pause');
     pipPlayBtn.appendChild(PLAYER_ICONS.pause(16));
     this.pipPlayBtnRef = pipPlayBtn;
+
+    const pipFwdBtn = el('button', 'onair-pip-btn');
+    pipFwdBtn.type = 'button';
+    pipFwdBtn.setAttribute('aria-label', 'Forward 30 seconds');
+    pipFwdBtn.title = 'Forward 30s (L / →)';
+    pipFwdBtn.appendChild(PLAYER_ICONS.forward30());
+    pipFwdBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const maxT = Number.isFinite(video.duration) ? video.duration : totalSecondsInit;
+      const curT = video.currentTime || 0;
+      video.currentTime = Math.min(maxT || curT + 30, curT + 30);
+      this.sendProgress();
+    });
 
     let pipSubBtn: HTMLButtonElement | null = null;
     let togglePipSubtitles: (() => void) | null = null;
@@ -521,9 +546,9 @@ export class IntegratedPlayerModal {
     });
 
     if (pipSubBtn) {
-      pipControls.append(pipPlayBtn, pipSubBtn, pipExitBtn, pipCloseBtn);
+      pipControls.append(pipBackBtn, pipPlayBtn, pipFwdBtn, pipSubBtn, pipExitBtn, pipCloseBtn);
     } else {
-      pipControls.append(pipPlayBtn, pipExitBtn, pipCloseBtn);
+      pipControls.append(pipBackBtn, pipPlayBtn, pipFwdBtn, pipExitBtn, pipCloseBtn);
     }
     pipOverlay.append(pipDragSurface, pipControls);
 
