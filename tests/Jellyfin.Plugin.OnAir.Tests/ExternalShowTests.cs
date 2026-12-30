@@ -152,4 +152,71 @@ public sealed class ExternalShowTests
         Assert.True(w2.IsExternal);
         Assert.Equal("BBC iPlayer", w2.ExternalService);
     }
+
+    [Fact]
+    public void ExternalShow_SupportsYearSeasonNumber_AndManualNextAirDateHiatus()
+    {
+        var seriesId = Guid.NewGuid();
+        var today = new DateOnly(2026, 12, 30); // Wednesday
+
+        var show = new TrackedShow
+        {
+            SeriesId = seriesId,
+            Mode = ShowMode.Library,
+            Status = ShowStatus.Active,
+            Weekdays = new List<int> { 3 },
+            WeekdayTimeSlots = new Dictionary<int, List<DayPart>> { [3] = new List<DayPart> { DayPart.Evening } },
+            PreferredTimeOfDay = DayPart.Evening,
+            RuntimeOverrideMinutes = 50,
+            IsExternal = true,
+            ExternalTitle = "Hyde Park Civilizace",
+            ExternalService = "Oneplay",
+            ExternalCurrentSeason = 2026,
+            ExternalCurrentEpisode = 4,
+            ExternalNextAirDate = "2027-01-10"
+        };
+
+        var plan = new WatchPlanData { Shows = new List<TrackedShow> { show } };
+        var seriesMap = new Dictionary<Guid, SeriesSnapshot>
+        {
+            [seriesId] = SeriesSnapshot.FromExternalShow(show, today)
+        };
+
+        // On break until 2027-01-10 -> excluded from Today's plan and marked Hiatus in WeekGrid with 0 runtime
+        var dayOnBreak = DayPlanResolver.Resolve(
+            plan,
+            seriesMap,
+            new Dictionary<Guid, MovieSnapshot>(),
+            new Dictionary<string, TmdbShowInfo>(),
+            today,
+            localHour: 20,
+            tzOffsetMinutes: 60);
+        Assert.Empty(dayOnBreak.Today.Items);
+
+        var weekOnBreak = WeekGridResolver.Resolve(
+            plan,
+            seriesMap,
+            new Dictionary<string, TmdbShowInfo>(),
+            today,
+            tmdbConfigured: false);
+        var wedCell = weekOnBreak.Cells.Single(c => c.Weekday == 3 && c.DayPart == DayPart.Evening);
+        var entry = Assert.Single(wedCell.Entries);
+        Assert.True(entry.IsHiatus);
+        Assert.Equal("2027-01-10", entry.NextAirDate);
+        Assert.Equal(0, wedCell.TotalRuntimeMinutes);
+
+        // Once 2027-01-13 (Wednesday after return date) arrives, it appears normally with S2026E04
+        var afterReturn = new DateOnly(2027, 1, 13);
+        seriesMap[seriesId] = SeriesSnapshot.FromExternalShow(show, afterReturn);
+        var dayActive = DayPlanResolver.Resolve(
+            plan,
+            seriesMap,
+            new Dictionary<Guid, MovieSnapshot>(),
+            new Dictionary<string, TmdbShowInfo>(),
+            afterReturn,
+            localHour: 20,
+            tzOffsetMinutes: 60);
+        var activeItem = Assert.Single(dayActive.Today.Items);
+        Assert.Equal("S2026E04", activeItem.EpisodeCode);
+    }
 }

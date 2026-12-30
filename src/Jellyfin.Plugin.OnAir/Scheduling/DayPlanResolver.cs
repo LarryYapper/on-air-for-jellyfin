@@ -53,6 +53,20 @@ public static class DayPlanResolver
 
             if (show.Mode == ShowMode.Library)
             {
+                // External show with a future manual Next Episode Date is on break until that date arrives.
+                DateOnly? manualNextAir = show.IsExternal && DateOnly.TryParse(show.ExternalNextAirDate, out var parsedNextAir)
+                    ? parsedNextAir
+                    : null;
+
+                var hideTodayForBreak = manualNextAir.HasValue && localToday < manualNextAir.Value;
+                var hideTomorrowForBreak = manualNextAir.HasValue && localTomorrow < manualNextAir.Value;
+                if (hideTodayForBreak && hideTomorrowForBreak)
+                {
+                    continue;
+                }
+
+                var beforeTodayCount = todayItems.Count;
+                var beforeTomorrowCount = tomorrowItems.Count;
                 ResolveLibraryShowForTodayAndTomorrow(
                     show,
                     series,
@@ -65,6 +79,16 @@ public static class DayPlanResolver
                     pauseTomorrowEveningLibrary,
                     todayItems,
                     tomorrowItems);
+
+                if (hideTodayForBreak && todayItems.Count > beforeTodayCount)
+                {
+                    todayItems.RemoveRange(beforeTodayCount, todayItems.Count - beforeTodayCount);
+                }
+
+                if (hideTomorrowForBreak && tomorrowItems.Count > beforeTomorrowCount)
+                {
+                    tomorrowItems.RemoveRange(beforeTomorrowCount, tomorrowItems.Count - beforeTomorrowCount);
+                }
             }
             else
             {

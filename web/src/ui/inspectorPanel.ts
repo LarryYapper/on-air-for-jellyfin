@@ -123,9 +123,9 @@ export function renderInspectorPanel(
     seasonInput.type = 'number';
     seasonInput.className = 'onair-input';
     seasonInput.min = '1';
-    seasonInput.max = '99';
+    seasonInput.max = '9999';
     seasonInput.value = String(show.externalCurrentSeason ?? 1);
-    seasonInput.title = 'Current Season';
+    seasonInput.title = 'Current Season (supports year e.g. 2026)';
     seasonInput.setAttribute('aria-label', 'Current Season');
 
     const epInput = document.createElement('input');
@@ -142,6 +142,8 @@ export function renderInspectorPanel(
       req.isExternal = true;
       req.externalService = svcInput.value.trim() || 'External';
       req.externalUrl = urlInput.value.trim() || '';
+      req.externalPosterUrl = posterInput.value.trim() || '';
+      req.externalNextAirDate = nextDateInput.value.trim() || '';
       const sVal = parseInt(seasonInput.value, 10);
       const eVal = parseInt(epInput.value, 10);
       if (Number.isFinite(sVal) && sVal > 0) req.externalCurrentSeason = sVal;
@@ -166,9 +168,27 @@ export function renderInspectorPanel(
     urlInput.className = 'onair-input';
     urlInput.value = show.externalUrl ?? '';
     urlInput.placeholder = 'Watch URL (https://...)';
+    urlInput.style.marginBottom = '6px';
     urlInput.addEventListener('change', commitExt);
 
-    extSection.append(epRow, svcInput, urlInput);
+    const posterInput = document.createElement('input');
+    posterInput.type = 'url';
+    posterInput.className = 'onair-input';
+    posterInput.value = show.externalPosterUrl ?? '';
+    posterInput.placeholder = 'Poster URL (https://...)';
+    posterInput.style.marginBottom = '6px';
+    posterInput.addEventListener('change', commitExt);
+
+    const nextDateLabel = el('div', 'onair-inspector-hint', 'Next available episode date (optional):');
+    nextDateLabel.style.marginBottom = '3px';
+    const nextDateInput = document.createElement('input');
+    nextDateInput.type = 'date';
+    nextDateInput.className = 'onair-input';
+    nextDateInput.value = show.externalNextAirDate ?? '';
+    nextDateInput.title = 'Hold show as hiatus until this date';
+    nextDateInput.addEventListener('change', commitExt);
+
+    extSection.append(epRow, svcInput, urlInput, posterInput, nextDateLabel, nextDateInput);
     body.appendChild(extSection);
   }
 

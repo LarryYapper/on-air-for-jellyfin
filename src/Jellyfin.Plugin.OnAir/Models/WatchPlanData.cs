@@ -307,6 +307,12 @@ public sealed class TrackedShow
     public string? ExternalStatus { get; set; }
 
     /// <summary>
+    /// Optional manual next-available episode date (yyyy-MM-dd) for external shows on hiatus/break.
+    /// While this date is in the future, the show is held as hiatus until that date arrives.
+    /// </summary>
+    public string? ExternalNextAirDate { get; set; }
+
+    /// <summary>
     /// Returns normalized, deduplicated, sorted slots for a given ISO weekday.
     /// </summary>
     public IReadOnlyList<DayPart> GetSlotsForWeekday(IsoWeekday weekday)
@@ -439,6 +445,12 @@ public sealed class UserPreferences
     /// Preferred subtitle track language ("off" = no automatic subtitles, or ISO-639 code like "eng", "ces").
     /// </summary>
     public string PreferredSubtitleLanguage { get; set; } = "off";
+
+    /// <summary>
+    /// User-saved custom external streaming/broadcast platforms (e.g., "Oneplay", "Prima+", "Arte").
+    /// Automatically populated whenever a user adds an external show with a new platform name.
+    /// </summary>
+    public List<string> CustomExternalServices { get; set; } = new();
 
     public int DefaultAirOffsetDays { get; set; }
 

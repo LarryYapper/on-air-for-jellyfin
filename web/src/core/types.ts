@@ -36,6 +36,7 @@ export interface UserPreferences {
   defaultMovieDayPart?: DayPart;
   preferredAudioLanguage?: string;
   preferredSubtitleLanguage?: string;
+  customExternalServices?: string[];
   defaultAirOffsetDays?: number;
   setupCompleted?: boolean;
   setupDismissed?: boolean;
@@ -198,6 +199,7 @@ export interface TrackedShowView {
   externalTmdbId?: string | null;
   externalCurrentSeason?: number;
   externalCurrentEpisode?: number;
+  externalNextAirDate?: string | null;
 }
 
 export interface UnassignedWatchingShow {
@@ -248,6 +250,7 @@ export interface UpsertShowRequest {
   externalCurrentSeason?: number;
   externalCurrentEpisode?: number;
   externalStatus?: string | null;
+  externalNextAirDate?: string | null;
 }
 
 export interface ExternalTmdbSearchResult {
@@ -269,6 +272,7 @@ export interface CreateExternalShowRequest {
   currentSeason?: number;
   currentEpisode?: number;
   seriesStatus?: string | null;
+  nextAirDate?: string | null;
   mode?: ShowMode;
   weekdays?: IsoWeekday[];
   weekdayTimeSlots?: Record<number, DayPart[]>;

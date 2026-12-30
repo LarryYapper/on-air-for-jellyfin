@@ -787,6 +787,15 @@ public sealed class OnAirService
             {
                 existing.ExternalStatus = request.ExternalStatus.Trim();
             }
+
+            if (request.ExternalNextAirDate is not null)
+            {
+                existing.ExternalNextAirDate = string.IsNullOrWhiteSpace(request.ExternalNextAirDate)
+                    ? null
+                    : request.ExternalNextAirDate.Trim();
+            }
+
+            RememberCustomExternalService(plan, existing.ExternalService);
         }
 
         if (existing.Status == ShowStatus.Waiting && !wasWaiting)
@@ -980,7 +989,8 @@ public sealed class OnAirService
             ExternalTmdbId = tmdbId,
             ExternalCurrentSeason = Math.Max(1, request.CurrentSeason),
             ExternalCurrentEpisode = Math.Max(1, request.CurrentEpisode),
-            ExternalStatus = effectiveStatus
+            ExternalStatus = effectiveStatus,
+            ExternalNextAirDate = string.IsNullOrWhiteSpace(request.NextAirDate) ? null : request.NextAirDate.Trim()
         };
 
         await _store.UpdateAsync(user.Id, plan =>
@@ -1037,6 +1047,34 @@ public sealed class OnAirService
         }, cancellationToken).ConfigureAwait(false);
 
         return found;
+    }
+
+    private static readonly HashSet<string> BuiltInExternalServices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "External",
+        "iVysílání",
+        "BBC iPlayer",
+        "Netflix",
+        "Max",
+        "Apple TV+",
+        "Disney+",
+        "YouTube"
+    };
+
+    private static void RememberCustomExternalService(WatchPlanData plan, string? serviceName)
+    {
+        var trimmed = serviceName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed) || BuiltInExternalServices.Contains(trimmed))
+        {
+            return;
+        }
+
+        plan.Preferences ??= new UserPreferences();
+        plan.Preferences.CustomExternalServices ??= new List<string>();
+        if (!plan.Preferences.CustomExternalServices.Any(s => string.Equals(s, trimmed, StringComparison.OrdinalIgnoreCase)))
+        {
+            plan.Preferences.CustomExternalServices.Add(trimmed);
+        }
     }
 
     private Dictionary<Guid, SeriesSnapshot> GetCombinedSeriesSnapshots(

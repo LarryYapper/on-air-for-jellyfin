@@ -65,9 +65,25 @@ public static class WeekGridResolver
 
             if (show.Mode == ShowMode.Library)
             {
+                DateOnly? manualNextAir = show.IsExternal && DateOnly.TryParse(show.ExternalNextAirDate, out var parsedNextAir)
+                    ? parsedNextAir
+                    : null;
+                var isOnBreakThisWeek = manualNextAir.HasValue && manualNextAir.Value > weekEnd;
+                if (manualNextAir.HasValue && manualNextAir.Value > localToday)
+                {
+                    nextAirDate = manualNextAir;
+                }
+
                 var weekdays = show.GetNormalizedWeekdays();
                 foreach (var day in weekdays)
                 {
+                    var dayDate = weekStart.AddDays((int)day - 1);
+                    var slotOnBreak = isOnBreakThisWeek || (manualNextAir.HasValue && dayDate < manualNextAir.Value);
+                    if (slotOnBreak)
+                    {
+                        isHiatus = true;
+                    }
+
                     foreach (var part in show.GetSlotsForWeekday(day))
                     {
                         var entry = new WeekGridEntryDto
@@ -79,7 +95,8 @@ public static class WeekGridResolver
                             Weekday = (int)day,
                             DayPart = part,
                             EffectiveRuntimeMinutes = effectiveRuntime,
-                            IsHiatus = false,
+                            IsHiatus = slotOnBreak,
+                            NextAirDate = nextAirDate?.ToString("yyyy-MM-dd"),
                             IsExternal = series.IsExternal,
                             ExternalService = series.ExternalService,
                             ExternalUrl = series.ExternalUrl,
@@ -88,7 +105,10 @@ public static class WeekGridResolver
 
                         var cell = cellMap[(day, part)];
                         cell.Entries.Add(entry);
-                        cell.TotalRuntimeMinutes += effectiveRuntime;
+                        if (!slotOnBreak)
+                        {
+                            cell.TotalRuntimeMinutes += effectiveRuntime;
+                        }
                     }
                 }
             }
@@ -214,7 +234,8 @@ public static class WeekGridResolver
                 ExternalPosterUrl = series.ExternalPosterUrl,
                 ExternalTmdbId = show.ExternalTmdbId,
                 ExternalCurrentSeason = Math.Max(1, show.ExternalCurrentSeason),
-                ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode)
+                ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode),
+                ExternalNextAirDate = show.ExternalNextAirDate
             });
         }
 

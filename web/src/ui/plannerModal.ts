@@ -348,6 +348,7 @@ export class PlannerModalController {
       addExtBtn.addEventListener('click', () => {
         openAddExternalShowModal({
           tmdbConfigured: Boolean(plan.tmdbConfigured),
+          customServices: plan.preferences.customExternalServices ?? [],
           onCreated: (updatedPlan) => {
             this.plan = updatedPlan;
             this.render();

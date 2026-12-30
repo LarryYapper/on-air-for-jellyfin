@@ -249,6 +249,8 @@ public sealed class TrackedShowViewDto
     public int ExternalCurrentSeason { get; set; } = 1;
 
     public int ExternalCurrentEpisode { get; set; } = 1;
+
+    public string? ExternalNextAirDate { get; set; }
 }
 
 /// <summary>
@@ -415,6 +417,8 @@ public sealed class UpsertShowRequestDto
     public int? ExternalCurrentEpisode { get; set; }
 
     public string? ExternalStatus { get; set; }
+
+    public string? ExternalNextAirDate { get; set; }
 }
 
 public sealed class CreateExternalShowRequestDto
@@ -436,6 +440,8 @@ public sealed class CreateExternalShowRequestDto
     public int CurrentEpisode { get; set; } = 1;
 
     public string? SeriesStatus { get; set; }
+
+    public string? NextAirDate { get; set; }
 
     public ShowMode Mode { get; set; } = ShowMode.Library;
 

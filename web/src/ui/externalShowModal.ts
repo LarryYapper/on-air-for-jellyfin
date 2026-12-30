@@ -22,6 +22,7 @@ const SERVICE_PRESETS = [
 
 export interface ExternalShowModalOptions {
   tmdbConfigured: boolean;
+  customServices?: string[];
   onCreated: (updatedPlan: WeekPlanResponse) => void;
 }
 
@@ -54,6 +55,7 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
   let runtimeMinutes = 45;
   let currentSeason = 1;
   let currentEpisode = 1;
+  let nextAirDate = '';
   let mode: ShowMode = 'library';
   const selectedWeekdays = new Set<IsoWeekday>([1]);
   let preferredDayPart: DayPart = 'evening';
@@ -180,12 +182,14 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
           title = item.title;
           titleInput.value = item.title;
           posterUrl = item.posterUrl ?? null;
+          posterUrlInput.value = posterUrl ?? '';
           tmdbId = item.tmdbId;
           searchResults = [];
           searchQuery = '';
           tmdbInput.value = '';
           renderResults();
           syncTmdbBadge();
+          syncPosterPreview();
           syncAiringState();
         });
         resultsList.appendChild(row);
@@ -252,7 +256,6 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
     clearTmdbBtn.type = 'button';
     clearTmdbBtn.addEventListener('click', () => {
       tmdbId = null;
-      posterUrl = null;
       syncTmdbBadge();
       syncAiringState();
     });
@@ -275,7 +278,7 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
   titleField.append(titleLabel, titleInput);
   body.appendChild(titleField);
 
-  // 3. Service presets + custom service input
+  // 3. Service presets + saved custom platforms + "+ Custom" button
   const serviceField = el('div', 'onair-field');
   const serviceLabel = el('label', 'onair-field-label', 'Platform / Service');
   serviceLabel.htmlFor = 'onair-ext-service';
@@ -291,23 +294,44 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
   serviceInput.type = 'text';
   serviceInput.className = 'onair-input';
   serviceInput.value = service;
-  serviceInput.placeholder = 'iVysílání, BBC iPlayer, Netflix…';
+  serviceInput.placeholder = 'Enter custom platform (saved automatically for next time)…';
+  serviceInput.style.display = 'none';
 
+  const allServices: Array<{ name: string; urlHint?: string }> = [...SERVICE_PRESETS];
+  for (const custom of opts.customServices ?? []) {
+    const trimmed = custom.trim();
+    if (trimmed && !allServices.some((s) => s.name.toLowerCase() === trimmed.toLowerCase())) {
+      allServices.push({ name: trimmed });
+    }
+  }
+
+  let customInputOpen = false;
   const presetBtns: HTMLButtonElement[] = [];
+  const customBtn = el('button', 'onair-ghost-pill');
+  customBtn.type = 'button';
+  customBtn.append(ICONS.plus(11), el('span', '', 'Add platform'));
+
   const syncPresetButtons = () => {
+    let matchedBuiltInOrSaved = false;
     for (const b of presetBtns) {
       const active = b.dataset.service?.toLowerCase() === service.trim().toLowerCase();
       b.classList.toggle('is-active', active);
+      if (active) matchedBuiltInOrSaved = true;
     }
+    const showInput = customInputOpen || !matchedBuiltInOrSaved;
+    serviceInput.style.display = showInput ? '' : 'none';
+    customBtn.classList.toggle('is-active', showInput);
   };
-  for (const p of SERVICE_PRESETS) {
+
+  for (const p of allServices) {
     const btn = el('button', 'onair-ghost-pill', p.name);
     btn.type = 'button';
     btn.dataset.service = p.name;
     btn.addEventListener('click', () => {
       service = p.name;
       serviceInput.value = p.name;
-      if (!watchUrlInput.value.trim()) {
+      customInputOpen = false;
+      if (p.urlHint && !watchUrlInput.value.trim()) {
         watchUrlInput.placeholder = p.urlHint;
       }
       syncPresetButtons();
@@ -315,12 +339,147 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
     presetBtns.push(btn);
     presetRow.appendChild(btn);
   }
+
+  customBtn.addEventListener('click', () => {
+    customInputOpen = true;
+    service = '';
+    serviceInput.value = '';
+    syncPresetButtons();
+    serviceInput.focus();
+  });
+  presetRow.appendChild(customBtn);
+
   serviceInput.addEventListener('input', () => {
     service = serviceInput.value;
     syncPresetButtons();
   });
   serviceField.append(serviceLabel, presetRow, serviceInput);
   body.appendChild(serviceField);
+
+  // 4. Poster Image (manual URL or 1-click TMDB poster picker)
+  const posterField = el('div', 'onair-field');
+  posterField.appendChild(el('label', 'onair-field-label', 'Poster (optional — paste image URL or search TMDB)'));
+
+  const posterRow = el('div', '');
+  posterRow.style.display = 'flex';
+  posterRow.style.alignItems = 'center';
+  posterRow.style.gap = '8px';
+
+  const posterPreviewWrap = el('div', '');
+  posterPreviewWrap.style.width = '34px';
+  posterPreviewWrap.style.height = '50px';
+  posterPreviewWrap.style.borderRadius = '5px';
+  posterPreviewWrap.style.overflow = 'hidden';
+  posterPreviewWrap.style.border = '1px solid var(--onair-border)';
+  posterPreviewWrap.style.background = 'rgba(255,255,255,0.04)';
+  posterPreviewWrap.style.display = 'flex';
+  posterPreviewWrap.style.alignItems = 'center';
+  posterPreviewWrap.style.justifyContent = 'center';
+  posterPreviewWrap.style.flexShrink = '0';
+
+  const posterUrlInput = document.createElement('input');
+  posterUrlInput.id = 'onair-ext-poster-url';
+  posterUrlInput.type = 'url';
+  posterUrlInput.className = 'onair-input';
+  posterUrlInput.style.flex = '1';
+  posterUrlInput.placeholder = 'https://... (image URL)';
+
+  const syncPosterPreview = () => {
+    posterPreviewWrap.replaceChildren();
+    const u = (posterUrl ?? '').trim();
+    if (u) {
+      const img = document.createElement('img');
+      img.src = u;
+      img.alt = title || 'Poster preview';
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.objectFit = 'cover';
+      posterPreviewWrap.appendChild(img);
+    } else {
+      const ph = el('span', '', '—');
+      ph.style.fontSize = '11px';
+      ph.style.color = 'var(--onair-muted)';
+      posterPreviewWrap.appendChild(ph);
+    }
+  };
+  syncPosterPreview();
+
+  posterUrlInput.addEventListener('input', () => {
+    posterUrl = posterUrlInput.value.trim() || null;
+    syncPosterPreview();
+  });
+
+  posterRow.append(posterPreviewWrap, posterUrlInput);
+
+  const posterPickerStrip = el('div', '');
+  posterPickerStrip.style.display = 'none';
+  posterPickerStrip.style.gap = '6px';
+  posterPickerStrip.style.overflowX = 'auto';
+  posterPickerStrip.style.paddingTop = '6px';
+
+  if (opts.tmdbConfigured) {
+    const findPosterBtn = el('button', 'onair-btn-quiet onair-btn-sm', 'Find Poster');
+    findPosterBtn.type = 'button';
+    findPosterBtn.title = 'Search TMDB for posters matching the show title';
+    findPosterBtn.addEventListener('click', async () => {
+      const q = title.trim();
+      if (!q) {
+        titleInput.focus();
+        return;
+      }
+      findPosterBtn.disabled = true;
+      findPosterBtn.textContent = 'Searching…';
+      try {
+        const hits = await onAirApi.searchExternalShows(q);
+        const withPosters = hits.filter((h) => Boolean(h.posterUrl));
+        posterPickerStrip.replaceChildren();
+        posterPickerStrip.style.display = 'flex';
+        if (withPosters.length === 0) {
+          posterPickerStrip.appendChild(el('span', 'onair-field-hint', 'No TMDB posters found — paste any image URL above.'));
+        } else {
+          for (const h of withPosters.slice(0, 8)) {
+            const pBtn = el('button', '');
+            pBtn.type = 'button';
+            pBtn.title = `${h.title}${h.firstAirYear ? ` (${h.firstAirYear})` : ''}`;
+            pBtn.style.padding = '0';
+            pBtn.style.border = '1.5px solid var(--onair-border)';
+            pBtn.style.borderRadius = '6px';
+            pBtn.style.overflow = 'hidden';
+            pBtn.style.cursor = 'pointer';
+            pBtn.style.flexShrink = '0';
+            pBtn.style.background = 'transparent';
+            const img = document.createElement('img');
+            img.src = h.posterUrl!;
+            img.alt = h.title;
+            img.style.width = '42px';
+            img.style.height = '62px';
+            img.style.objectFit = 'cover';
+            img.style.display = 'block';
+            pBtn.appendChild(img);
+            pBtn.addEventListener('click', () => {
+              posterUrl = h.posterUrl ?? null;
+              posterUrlInput.value = posterUrl ?? '';
+              if (!tmdbId && h.tmdbId) {
+                tmdbId = h.tmdbId;
+                syncTmdbBadge();
+                syncAiringState();
+              }
+              syncPosterPreview();
+              posterPickerStrip.style.display = 'none';
+            });
+            posterPickerStrip.appendChild(pBtn);
+          }
+        }
+      } finally {
+        findPosterBtn.disabled = false;
+        findPosterBtn.textContent = 'Find Poster';
+      }
+    });
+    posterRow.appendChild(findPosterBtn);
+  }
+
+  posterField.append(posterRow, posterPickerStrip);
+  body.appendChild(posterField);
 
   // 4. Watch URL
   const urlField = el('div', 'onair-field');
@@ -368,7 +527,7 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
     makeNumField('onair-ext-runtime', 'Runtime (min)', runtimeMinutes, 5, 240, (v) => {
       runtimeMinutes = v;
     }),
-    makeNumField('onair-ext-season', 'Season', currentSeason, 1, 99, (v) => {
+    makeNumField('onair-ext-season', 'Season (or Year)', currentSeason, 1, 9999, (v) => {
       currentSeason = v;
     }),
     makeNumField('onair-ext-episode', 'Next Episode', currentEpisode, 1, 999, (v) => {
@@ -376,6 +535,25 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
     }),
   );
   body.appendChild(numRow);
+
+  // 5b. Optional Next Available Episode Date (for shows on holiday/seasonal break)
+  const nextDateField = el('div', 'onair-field');
+  const nextDateLabel = el('label', 'onair-field-label', 'Next Available Episode Date (optional)');
+  nextDateLabel.htmlFor = 'onair-ext-next-date';
+  const nextDateInput = document.createElement('input');
+  nextDateInput.id = 'onair-ext-next-date';
+  nextDateInput.type = 'date';
+  nextDateInput.className = 'onair-input';
+  nextDateInput.addEventListener('input', () => {
+    nextAirDate = nextDateInput.value.trim();
+  });
+  const nextDateHint = el(
+    'div',
+    'onair-field-hint',
+    'If the show is on break (e.g. end-of-year hiatus), it stays paused until this date.',
+  );
+  nextDateField.append(nextDateLabel, nextDateInput, nextDateHint);
+  body.appendChild(nextDateField);
 
   // 6. Schedule Mode + Weekdays + Part of Day
   const modeField = el('div', 'onair-field');
@@ -410,6 +588,8 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
   const partWrap = el('div', 'onair-field');
   partWrap.appendChild(el('div', 'onair-field-label', 'Part of Day'));
   const partRow = el('div', 'onair-inspector-segmented');
+  partRow.style.gridTemplateColumns = 'repeat(3, 1fr)';
+  partRow.style.gap = '4px';
   const partBtns: Array<{ part: DayPart; btn: HTMLButtonElement }> = [];
   for (const p of ['morning', 'afternoon', 'evening'] as DayPart[]) {
     const b = el('button', `onair-seg-opt${preferredDayPart === p ? ' is-active' : ''}`);
@@ -505,6 +685,7 @@ export function openAddExternalShowModal(opts: ExternalShowModalOptions): void {
       runtimeMinutes,
       currentSeason,
       currentEpisode,
+      nextAirDate: nextAirDate || null,
       mode,
       weekdays: weekdaysArr,
       weekdayTimeSlots,
