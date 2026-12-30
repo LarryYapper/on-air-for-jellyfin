@@ -185,8 +185,22 @@ export function renderInspectorPanel(
     nextDateInput.type = 'date';
     nextDateInput.className = 'onair-input';
     nextDateInput.value = show.externalNextAirDate ?? '';
-    nextDateInput.title = 'Hold show as hiatus until this date';
-    nextDateInput.addEventListener('change', commitExt);
+    nextDateInput.title = 'Hold show as hiatus until this date (press Enter or click outside to save)';
+    const commitNextDateIfValid = () => {
+      const val = nextDateInput.value.trim();
+      const prev = (show.externalNextAirDate ?? '').trim();
+      if (val === prev) return;
+      // Ignore partial year values while typing (e.g. "0002-01-04")
+      if (val && !/^(19|20)\d{2}-\d{2}-\d{2}$/.test(val)) return;
+      commitExt();
+    };
+    nextDateInput.addEventListener('blur', commitNextDateIfValid);
+    nextDateInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        nextDateInput.blur();
+      }
+    });
 
     extSection.append(epRow, svcInput, urlInput, posterInput, nextDateLabel, nextDateInput);
     body.appendChild(extSection);
