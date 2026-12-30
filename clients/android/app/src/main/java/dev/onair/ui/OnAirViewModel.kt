@@ -484,11 +484,20 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Refresh Waiting, Movies, Server Plugin Version, and Recently Added Unwatched Movies quietly in background + preload artwork
-            if (_uiState.value.serverPluginVersion.isNullOrBlank()) {
+            if (_uiState.value.serverPluginVersion.isNullOrBlank() || _uiState.value.needsServerPluginUpdate) {
                 launch {
                     JellyfinApiClient.getServerPluginVersion(session).onSuccess { ver ->
                         if (!ver.isNullOrBlank()) {
-                            _uiState.update { it.copy(serverPluginVersion = ver) }
+                            _uiState.update {
+                                val stillNeedsUpdate = UpdateChecker.needsServerPluginUpdate(
+                                    UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION,
+                                    ver,
+                                )
+                                it.copy(
+                                    serverPluginVersion = ver,
+                                    serverPluginMismatchDismissed = if (!stillNeedsUpdate) false else it.serverPluginMismatchDismissed,
+                                )
+                            }
                         }
                     }
                 }

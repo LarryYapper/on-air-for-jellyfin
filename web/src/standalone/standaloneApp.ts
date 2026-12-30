@@ -970,7 +970,24 @@ class OnAirStandaloneApp {
       onAirApi.invalidateCaches();
     }
     try {
-      const plan = await onAirApi.getDayPlan();
+      const shouldCheckPluginVersion =
+        force ||
+        !this.serverPluginVersion ||
+        needsServerPluginUpdate(MIN_REQUIRED_SERVER_PLUGIN_VERSION, this.serverPluginVersion);
+      const [plan, status] = await Promise.all([
+        onAirApi.getDayPlan(),
+        shouldCheckPluginVersion ? onAirApi.getStatus().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (status?.version) {
+        const wasMismatch = needsServerPluginUpdate(
+          MIN_REQUIRED_SERVER_PLUGIN_VERSION,
+          this.serverPluginVersion,
+        );
+        this.serverPluginVersion = status.version;
+        if (wasMismatch && !needsServerPluginUpdate(MIN_REQUIRED_SERVER_PLUGIN_VERSION, status.version)) {
+          this.pluginMismatchDismissed = false;
+        }
+      }
       this.latestDayPlan = plan;
       this.lastFetchedLocalDate = plan.today?.date || getLocalDateString();
       this.lastFetchedAt = Date.now();
