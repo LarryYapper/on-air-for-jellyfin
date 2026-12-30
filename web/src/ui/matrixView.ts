@@ -361,6 +361,8 @@ function renderTile(
     entry.title,
     'onair-tile-img',
     160,
+    'auto',
+    entry.externalPosterUrl,
   );
   tile.appendChild(poster);
 

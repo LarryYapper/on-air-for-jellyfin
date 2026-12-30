@@ -29,6 +29,7 @@ import type {
 } from '../core/types';
 import { createManagedDialog, type ManagedDialog } from './dialogUtils';
 import { createClearableSearchBar, createModeSwitcher, createPosterElement, el, ICONS } from './dom';
+import { openAddExternalShowModal } from './externalShowModal';
 import { renderInspectorPanel } from './inspectorPanel';
 import { createLibraryFilterButton } from './libraryFilter';
 import { renderListView } from './listView';
@@ -338,6 +339,24 @@ export class PlannerModalController {
     }
 
     const actions = el('div', 'onair-modal-header-actions');
+
+    if (this.activeTab === 'week' || this.activeTab === 'list') {
+      const addExtBtn = el('button', 'onair-ghost-pill');
+      addExtBtn.type = 'button';
+      addExtBtn.title = 'Add a show outside Jellyfin (iVysílání, BBC iPlayer, Netflix, etc.)';
+      addExtBtn.append(ICONS.plus(12), el('span', '', 'External'));
+      addExtBtn.addEventListener('click', () => {
+        openAddExternalShowModal({
+          tmdbConfigured: Boolean(plan.tmdbConfigured),
+          onCreated: (updatedPlan) => {
+            this.plan = updatedPlan;
+            this.render();
+            this.callbacks.onPlanMutated();
+          },
+        });
+      });
+      actions.appendChild(addExtBtn);
+    }
 
     if (this.activeTab === 'week') {
       const unassignedBtn = el('button', 'onair-ghost-pill');

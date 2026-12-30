@@ -8,13 +8,13 @@ import type {
 } from './types';
 
 export const CLIENT_NAME = 'On Air Desktop';
-export const CLIENT_VERSION = '2.8.8';
+export const CLIENT_VERSION = '2.9.0';
 /**
  * Minimum Jellyfin server plugin version required by this client build.
  * Only bump this when a release introduces server-side API/DTO/scheduling changes
  * so pure client updates never nag users to restart Jellyfin.
  */
-export const MIN_REQUIRED_SERVER_PLUGIN_VERSION = '2.8.0';
+export const MIN_REQUIRED_SERVER_PLUGIN_VERSION = '2.9.0';
 export const DEVICE_NAME = 'Windows PC';
 export const DEFAULT_HTTP_PORT = '8096';
 

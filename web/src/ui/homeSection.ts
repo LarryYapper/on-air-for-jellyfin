@@ -542,6 +542,7 @@ export class HomeSectionController {
       'onair-home-poster-img',
       300,
       isAboveFold ? 'high' : 'auto',
+      item.externalPosterUrl,
     );
     posterWrap.appendChild(poster);
 
@@ -602,8 +603,21 @@ export class HomeSectionController {
       posterWrap.appendChild(airingPip);
     }
 
-    // Hover / focus / touch Play overlay button
-    if (item.isAvailableInLibrary) {
+    // Hover / focus / touch Play (or External Open) overlay button
+    if (item.isExternal) {
+      if (item.externalUrl) {
+        const openExtBtn = el('button', 'onair-card-play-btn');
+        openExtBtn.type = 'button';
+        openExtBtn.title = `Open on ${item.externalService || 'External'}`;
+        openExtBtn.setAttribute('aria-label', `Open ${item.title} on ${item.externalService || 'External'}`);
+        openExtBtn.appendChild(ICONS.externalLink(18));
+        openExtBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          playJellyfinItem(item.itemId, item);
+        });
+        posterWrap.appendChild(openExtBtn);
+      }
+    } else if (item.isAvailableInLibrary) {
       const playBtn = el('button', 'onair-card-play-btn');
       playBtn.type = 'button';
       playBtn.title = `Play ${item.title}`;
@@ -681,7 +695,9 @@ export class HomeSectionController {
 
         const commit = async () => {
           try {
-            if (this.callbacks.onToggleItemWatched) {
+            if (item.isExternal) {
+              await onAirApi.setExternalShowWatched(item.seriesId ?? item.itemId, nextCompleted);
+            } else if (this.callbacks.onToggleItemWatched) {
               await this.callbacks.onToggleItemWatched(item, nextCompleted);
             } else {
               await setJellyfinItemPlayed(item.itemId, nextCompleted);
@@ -724,6 +740,7 @@ export class HomeSectionController {
 
     const subParts: string[] = [];
     if (item.episodeCode) subParts.push(item.episodeCode);
+    if (item.isExternal && item.externalService) subParts.push(item.externalService);
     if (item.kind === 'movie' && item.subtitle) subParts.push(item.subtitle);
     if (item.runtimeMinutes) subParts.push(formatDuration(item.runtimeMinutes));
 

@@ -487,6 +487,73 @@ public sealed class OnAirController : ControllerBase
         return CamelOk(result);
     }
 
+    [HttpGet("External/Search")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> SearchExternalShows(
+        [FromQuery] string? query,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out _))
+        {
+            return Unauthorized();
+        }
+
+        var results = await _service.SearchExternalShowsAsync(query ?? string.Empty, cancellationToken)
+            .ConfigureAwait(false);
+        return CamelOk(results);
+    }
+
+    [HttpPost("External/Shows")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> CreateExternalShow(
+        [FromQuery] string? date,
+        [FromQuery] int? tzOffsetMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var body = await ReadJsonBodyAsync<CreateExternalShowRequestDto>(cancellationToken).ConfigureAwait(false);
+        if (body is null || string.IsNullOrWhiteSpace(body.Title))
+        {
+            return BadRequest(new { error = "Title is required for an external show." });
+        }
+
+        var today = ParseLocalDateOrDefault(date, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var result = await _service.CreateExternalShowAsync(user, body, today, cancellationToken)
+            .ConfigureAwait(false);
+        return CamelOk(result);
+    }
+
+    [HttpPost("External/Shows/{seriesId:guid}/Watched")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SetExternalShowWatched(
+        [FromRoute] Guid seriesId,
+        [FromQuery] bool watched = true,
+        [FromQuery] string? date = null,
+        [FromQuery] int? tzOffsetMinutes = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var user))
+        {
+            return Unauthorized();
+        }
+
+        var today = ParseLocalDateOrDefault(date, Math.Clamp(tzOffsetMinutes ?? 0, -720, 840));
+        var updated = await _service.SetExternalShowWatchedAsync(user, seriesId, watched, today, cancellationToken)
+            .ConfigureAwait(false);
+        if (!updated)
+        {
+            return NotFound();
+        }
+
+        return CamelOk(new { seriesId, watched });
+    }
+
     [HttpPost("Library/Shows/{seriesId:guid}/Played")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

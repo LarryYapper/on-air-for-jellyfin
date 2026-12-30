@@ -62,6 +62,10 @@ export interface DayPlanItem {
   isCompleted: boolean;
   isAvailableInLibrary: boolean;
   airDateLabel?: string | null;
+  isExternal?: boolean;
+  externalService?: string | null;
+  externalUrl?: string | null;
+  externalPosterUrl?: string | null;
 }
 
 export interface DaySchedule {
@@ -95,6 +99,10 @@ export interface WaitingShowView {
   waitingReason?: string | null;
   addedAtUtc?: string;
   waitingSinceUtc?: string | null;
+  isExternal?: boolean;
+  externalService?: string | null;
+  externalUrl?: string | null;
+  externalPosterUrl?: string | null;
 }
 
 export interface DayPlanResponse {
@@ -123,6 +131,10 @@ export interface WeekGridEntry {
   nextAirDate?: string | null;
   episodeCode?: string | null;
   airDate?: string | null;
+  isExternal?: boolean;
+  externalService?: string | null;
+  externalUrl?: string | null;
+  externalPosterUrl?: string | null;
 }
 
 export interface WeekMovieEntry {
@@ -179,6 +191,13 @@ export interface TrackedShowView {
   waitingReason?: string | null;
   addedAtUtc: string;
   waitingSinceUtc?: string | null;
+  isExternal?: boolean;
+  externalService?: string | null;
+  externalUrl?: string | null;
+  externalPosterUrl?: string | null;
+  externalTmdbId?: string | null;
+  externalCurrentSeason?: number;
+  externalCurrentEpisode?: number;
 }
 
 export interface UnassignedWatchingShow {
@@ -220,6 +239,41 @@ export interface UpsertShowRequest {
   airOffsetDays: number;
   runtimeOverrideMinutes: number | null;
   constrainAiringWeekdays?: boolean;
+  isExternal?: boolean;
+  externalTitle?: string | null;
+  externalService?: string | null;
+  externalUrl?: string | null;
+  externalPosterUrl?: string | null;
+  externalTmdbId?: string | null;
+  externalCurrentSeason?: number;
+  externalCurrentEpisode?: number;
+  externalStatus?: string | null;
+}
+
+export interface ExternalTmdbSearchResult {
+  tmdbId: string;
+  title: string;
+  originalTitle?: string | null;
+  firstAirYear?: number | null;
+  posterUrl?: string | null;
+  overview?: string | null;
+}
+
+export interface CreateExternalShowRequest {
+  title: string;
+  service?: string | null;
+  url?: string | null;
+  posterUrl?: string | null;
+  tmdbId?: string | null;
+  runtimeMinutes?: number | null;
+  currentSeason?: number;
+  currentEpisode?: number;
+  seriesStatus?: string | null;
+  mode?: ShowMode;
+  weekdays?: IsoWeekday[];
+  weekdayTimeSlots?: Record<number, DayPart[]>;
+  preferredTimeOfDay?: DayPart;
+  airOffsetDays?: number;
 }
 
 export type ShowSortBy = 'dateAdded' | 'name' | 'year';

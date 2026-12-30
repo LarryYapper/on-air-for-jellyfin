@@ -514,7 +514,7 @@ public sealed class ExternalPlayerServiceTests
     [Fact]
     public void UpdateService_VersionHelpers_ReturnCurrentVersionAndNormalizeMetadata()
     {
-        Assert.Equal("2.8.8", UpdateService.GetCurrentAppVersion());
+        Assert.Equal("2.9.0", UpdateService.GetCurrentAppVersion());
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("2.8.0"));
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("v2.8.0"));
         Assert.Equal("2.8.0", UpdateService.NormalizeVersion("2.8.0+abcdef123456"));

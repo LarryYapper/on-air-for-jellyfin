@@ -57,7 +57,7 @@ export function renderInspectorPanel(
   posterBox.draggable = true;
   posterBox.title = 'Drag onto any day/slot to duplicate';
   posterBox.appendChild(
-    createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-inspector-poster', 140),
+    createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-inspector-poster', 140, 'auto', show.externalPosterUrl),
   );
   const dupBadge = el('span', 'onair-inspector-poster-plus');
   dupBadge.setAttribute('aria-hidden', 'true');
@@ -86,6 +86,9 @@ export function renderInspectorPanel(
   } else {
     subParts.push('Unassigned');
   }
+  if (show.isExternal && show.externalService) {
+    subParts.unshift(show.externalService);
+  }
   if (isEnded) {
     subParts.push('Ended');
   }
@@ -106,6 +109,69 @@ export function renderInspectorPanel(
   const body = el('div', 'onair-inspector-body');
 
   // 1. Mode toggle (Library | Airing — Airing disabled for ended shows!)
+  if (show.isExternal) {
+    const extSection = el('div', 'onair-inspector-section');
+    extSection.appendChild(el('div', 'onair-inspector-label', 'External Source & Progress'));
+
+    const epRow = el('div', '');
+    epRow.style.display = 'grid';
+    epRow.style.gridTemplateColumns = '1fr 1fr';
+    epRow.style.gap = '6px';
+    epRow.style.marginBottom = '6px';
+
+    const seasonInput = document.createElement('input');
+    seasonInput.type = 'number';
+    seasonInput.className = 'onair-input';
+    seasonInput.min = '1';
+    seasonInput.max = '99';
+    seasonInput.value = String(show.externalCurrentSeason ?? 1);
+    seasonInput.title = 'Current Season';
+    seasonInput.setAttribute('aria-label', 'Current Season');
+
+    const epInput = document.createElement('input');
+    epInput.type = 'number';
+    epInput.className = 'onair-input';
+    epInput.min = '1';
+    epInput.max = '999';
+    epInput.value = String(show.externalCurrentEpisode ?? 1);
+    epInput.title = 'Next Episode';
+    epInput.setAttribute('aria-label', 'Next Episode');
+
+    const commitExt = () => {
+      const req = toUpsertRequest(show);
+      req.isExternal = true;
+      req.externalService = svcInput.value.trim() || 'External';
+      req.externalUrl = urlInput.value.trim() || '';
+      const sVal = parseInt(seasonInput.value, 10);
+      const eVal = parseInt(epInput.value, 10);
+      if (Number.isFinite(sVal) && sVal > 0) req.externalCurrentSeason = sVal;
+      if (Number.isFinite(eVal) && eVal > 0) req.externalCurrentEpisode = eVal;
+      callbacks.onUpdateShow(show.seriesId, req);
+    };
+
+    seasonInput.addEventListener('change', commitExt);
+    epInput.addEventListener('change', commitExt);
+    epRow.append(seasonInput, epInput);
+
+    const svcInput = document.createElement('input');
+    svcInput.type = 'text';
+    svcInput.className = 'onair-input';
+    svcInput.value = show.externalService ?? '';
+    svcInput.placeholder = 'Service (e.g. iVysílání, BBC iPlayer)';
+    svcInput.style.marginBottom = '6px';
+    svcInput.addEventListener('change', commitExt);
+
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    urlInput.className = 'onair-input';
+    urlInput.value = show.externalUrl ?? '';
+    urlInput.placeholder = 'Watch URL (https://...)';
+    urlInput.addEventListener('change', commitExt);
+
+    extSection.append(epRow, svcInput, urlInput);
+    body.appendChild(extSection);
+  }
+
   const modeSection = el('div', 'onair-inspector-section');
   modeSection.appendChild(el('div', 'onair-inspector-label', 'Mode'));
   const modeSeg = el('div', 'onair-inspector-segmented');

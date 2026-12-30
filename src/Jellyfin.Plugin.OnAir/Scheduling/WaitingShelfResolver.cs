@@ -36,25 +36,29 @@ public static class WaitingShelfResolver
                 .ThenBy(e => e.EpisodeNumber)
                 .ToList();
 
-            var highestWatched = regularEpisodes
-                .Where(e => e.IsPlayed)
-                .Select(e => (e.SeasonNumber, e.EpisodeNumber))
-                .DefaultIfEmpty((0, 0))
-                .Max();
+            var highestWatched = series.IsExternal
+                ? (Math.Max(1, show.ExternalCurrentSeason), Math.Max(0, show.ExternalCurrentEpisode - 1))
+                : regularEpisodes
+                    .Where(e => e.IsPlayed)
+                    .Select(e => (e.SeasonNumber, e.EpisodeNumber))
+                    .DefaultIfEmpty((0, 0))
+                    .Max();
 
-            // 1. Check Jellyfin library for a newly available unwatched episode.
-            var newJellyfinEp = regularEpisodes
-                .Where(e => !e.IsPlayed && !e.IsMissing)
-                .FirstOrDefault(e =>
-                {
-                    var isAfterWatched = CompareSeasonEpisode((e.SeasonNumber, e.EpisodeNumber), highestWatched) > 0;
-                    var hasAiredOrUnknown = !e.PremiereDate.HasValue || e.PremiereDate.Value <= localToday;
-                    var addedSinceWaiting = show.WaitingSinceUtc.HasValue &&
-                                            e.DateCreatedUtc.HasValue &&
-                                            e.DateCreatedUtc.Value > show.WaitingSinceUtc.Value;
+            // 1. Check Jellyfin library for a newly available unwatched episode (skipped for external shows).
+            var newJellyfinEp = series.IsExternal
+                ? null
+                : regularEpisodes
+                    .Where(e => !e.IsPlayed && !e.IsMissing)
+                    .FirstOrDefault(e =>
+                    {
+                        var isAfterWatched = CompareSeasonEpisode((e.SeasonNumber, e.EpisodeNumber), highestWatched) > 0;
+                        var hasAiredOrUnknown = !e.PremiereDate.HasValue || e.PremiereDate.Value <= localToday;
+                        var addedSinceWaiting = show.WaitingSinceUtc.HasValue &&
+                                                e.DateCreatedUtc.HasValue &&
+                                                e.DateCreatedUtc.Value > show.WaitingSinceUtc.Value;
 
-                    return (isAfterWatched && hasAiredOrUnknown) || addedSinceWaiting;
-                });
+                        return (isAfterWatched && hasAiredOrUnknown) || addedSinceWaiting;
+                    });
 
             var hasNewSeason = newJellyfinEp is not null;
             string? newEpisodeCode = newJellyfinEp is not null
@@ -146,7 +150,14 @@ public static class WaitingShelfResolver
                 NewEpisodeCode = newEpisodeCode,
                 WaitingReason = show.WaitingReason,
                 AddedAtUtc = show.AddedAtUtc,
-                WaitingSinceUtc = show.WaitingSinceUtc
+                WaitingSinceUtc = show.WaitingSinceUtc,
+                IsExternal = series.IsExternal,
+                ExternalService = series.ExternalService,
+                ExternalUrl = series.ExternalUrl,
+                ExternalPosterUrl = series.ExternalPosterUrl,
+                ExternalTmdbId = show.ExternalTmdbId,
+                ExternalCurrentSeason = Math.Max(1, show.ExternalCurrentSeason),
+                ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode)
             });
         }
 

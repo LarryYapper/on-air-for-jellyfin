@@ -422,6 +422,10 @@ data class DayPlanItem(
     val isCompleted: Boolean = false,
     val isAvailableInLibrary: Boolean = true,
     val airDateLabel: String? = null,
+    val isExternal: Boolean = false,
+    val externalService: String? = null,
+    val externalUrl: String? = null,
+    val externalPosterUrl: String? = null,
 )
 
 @Serializable
@@ -478,6 +482,10 @@ data class WeekGridEntryItem(
     val nextAirDate: String? = null,
     val episodeCode: String? = null,
     val airDate: String? = null,
+    val isExternal: Boolean = false,
+    val externalService: String? = null,
+    val externalUrl: String? = null,
+    val externalPosterUrl: String? = null,
 )
 
 @Serializable
@@ -519,6 +527,10 @@ data class TrackedShowItem(
     val hasNewSeasonAvailable: Boolean = false,
     val newEpisodeCode: String? = null,
     val waitingReason: String? = null,
+    val isExternal: Boolean = false,
+    val externalService: String? = null,
+    val externalUrl: String? = null,
+    val externalPosterUrl: String? = null,
 ) {
     val displayTitle: String get() = title.ifBlank { name }
 }
@@ -535,6 +547,10 @@ data class WaitingShowItem(
     val nextAirDate: String? = null,
     val waitingReason: String? = null,
     val statusText: String? = null,
+    val isExternal: Boolean = false,
+    val externalService: String? = null,
+    val externalUrl: String? = null,
+    val externalPosterUrl: String? = null,
 ) {
     val displayEpisodeCode: String?
         get() = newEpisodeCode?.takeIf { it.isNotBlank() }

@@ -638,7 +638,7 @@ private fun WeekShowTile(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused && isTv) 1.03f else 1f, label = "wkShowScale")
-    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 180)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 180, entry.externalPosterUrl)
     val isAiring = entry.mode.equals("airing", ignoreCase = true)
 
     Row(

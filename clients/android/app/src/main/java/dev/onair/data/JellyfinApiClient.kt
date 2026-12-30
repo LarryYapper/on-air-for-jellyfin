@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 object JellyfinApiClient {
     const val TICKS_PER_SECOND = 10_000_000L
     private const val CLIENT_NAME = "On Air Android"
-    private const val CLIENT_VERSION = "2.8.8"
+    private const val CLIENT_VERSION = "2.9.0"
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val json = Json {
@@ -52,7 +52,14 @@ object JellyfinApiClient {
         return "MediaBrowser ${parts.joinToString(", ")}"
     }
 
-    fun posterUrl(baseUrl: String, itemId: String?, imageTag: String?, fillWidth: Int = 340): String? {
+    fun posterUrl(
+        baseUrl: String,
+        itemId: String?,
+        imageTag: String?,
+        fillWidth: Int = 340,
+        externalPosterUrl: String? = null,
+    ): String? {
+        if (!externalPosterUrl.isNullOrBlank()) return externalPosterUrl.trim()
         if (baseUrl.isBlank() || itemId.isNullOrBlank() || imageTag.isNullOrBlank()) return null
         return "${baseUrl.trimEnd('/')}/Items/${enc(itemId)}/Images/Primary?fillWidth=$fillWidth&quality=90&tag=${enc(imageTag)}"
     }
@@ -611,6 +618,23 @@ object JellyfinApiClient {
 
             val req = authedRequest(session, endpoint).post(payload).build()
             httpClient.newCall(req).execute().close()
+        }
+    }
+
+    suspend fun setExternalShowWatched(
+        session: SessionState,
+        seriesId: String,
+        watched: Boolean,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val today = LocalDate.now().toString()
+            val req = authedRequest(
+                session,
+                "OnAir/External/Shows/${enc(seriesId)}/Watched?watched=$watched&date=${enc(today)}",
+            ).post("{}".toRequestBody(jsonType)).build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("HTTP ${res.code}")
+            }
         }
     }
 

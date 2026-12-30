@@ -35,7 +35,7 @@ public sealed class OnAirService
         CancellationToken cancellationToken = default)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        var seriesMap = _library.GetSeriesSnapshots(user, plan.Shows.Select(s => s.SeriesId));
+        var seriesMap = GetCombinedSeriesSnapshots(user, plan.Shows, localToday);
 
         var relevantDates = new HashSet<DateOnly> { localToday, localToday.AddDays(1) };
         var movieIds = plan.ScheduledMovies
@@ -444,7 +444,7 @@ public sealed class OnAirService
         CancellationToken cancellationToken)
     {
         var plan = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        var seriesMap = _library.GetSeriesSnapshots(user, plan.Shows.Select(s => s.SeriesId));
+        var seriesMap = GetCombinedSeriesSnapshots(user, plan.Shows, localToday);
 
         var weekStart = TimeSlotHelpers.GetIsoWeekStart(localToday);
         var weekEnd = weekStart.AddDays(6);
@@ -495,7 +495,11 @@ public sealed class OnAirService
         DateOnly localToday,
         CancellationToken cancellationToken = default)
     {
-        var snapshots = _library.GetSeriesSnapshots(user, [seriesId]);
+        var planForLookup = await _store.GetAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        var existingForLookup = planForLookup.Shows.FirstOrDefault(s => s.SeriesId == seriesId);
+        var snapshots = existingForLookup?.IsExternal == true
+            ? new Dictionary<Guid, SeriesSnapshot> { [seriesId] = SeriesSnapshot.FromExternalShow(existingForLookup, localToday) }
+            : _library.GetSeriesSnapshots(user, [seriesId]);
         snapshots.TryGetValue(seriesId, out var targetSnapshot);
 
         // Enforce server-side rule: ended shows cannot be switched to Airing mode.
@@ -503,7 +507,7 @@ public sealed class OnAirService
         if (effectiveMode == ShowMode.Airing &&
             (targetSnapshot is not null
                 ? SeriesStatusHelper.IsEnded(targetSnapshot.SeriesStatus)
-                : _library.IsSeriesEnded(user, seriesId)))
+                : existingForLookup?.IsExternal != true && _library.IsSeriesEnded(user, seriesId)))
         {
             effectiveMode = ShowMode.Library;
         }
@@ -517,10 +521,13 @@ public sealed class OnAirService
 
         // Fast single-show TMDB summary warm for Airing shows (never waits on unrelated shows or full season lists;
         // tightly capped at 900ms, 0ms if already warm, falling back cleanly to local Jellyfin episodes + AirDays).
-        if (effectiveMode == ShowMode.Airing && !string.IsNullOrWhiteSpace(targetSnapshot?.TmdbId))
+        var tmdbIdToWarm = !string.IsNullOrWhiteSpace(request.ExternalTmdbId)
+            ? request.ExternalTmdbId
+            : targetSnapshot?.TmdbId;
+        if (effectiveMode == ShowMode.Airing && !string.IsNullOrWhiteSpace(tmdbIdToWarm))
         {
             await _tmdb.WarmShowSummaryFastAsync(
-                targetSnapshot.TmdbId,
+                tmdbIdToWarm,
                 TimeSpan.FromMilliseconds(900),
                 cancellationToken).ConfigureAwait(false);
         }
@@ -726,6 +733,62 @@ public sealed class OnAirService
         existing.AirOffsetDays = Math.Clamp(request.AirOffsetDays, 0, 3);
         existing.RuntimeOverrideMinutes = request.RuntimeOverrideMinutes is > 0 ? request.RuntimeOverrideMinutes : null;
 
+        if (request.IsExternal == true)
+        {
+            existing.IsExternal = true;
+        }
+
+        if (existing.IsExternal)
+        {
+            if (!string.IsNullOrWhiteSpace(request.ExternalTitle))
+            {
+                existing.ExternalTitle = request.ExternalTitle.Trim();
+            }
+
+            if (request.ExternalService is not null)
+            {
+                existing.ExternalService = string.IsNullOrWhiteSpace(request.ExternalService)
+                    ? "External"
+                    : request.ExternalService.Trim();
+            }
+
+            if (request.ExternalUrl is not null)
+            {
+                existing.ExternalUrl = string.IsNullOrWhiteSpace(request.ExternalUrl)
+                    ? null
+                    : request.ExternalUrl.Trim();
+            }
+
+            if (request.ExternalPosterUrl is not null)
+            {
+                existing.ExternalPosterUrl = string.IsNullOrWhiteSpace(request.ExternalPosterUrl)
+                    ? null
+                    : request.ExternalPosterUrl.Trim();
+            }
+
+            if (request.ExternalTmdbId is not null)
+            {
+                existing.ExternalTmdbId = string.IsNullOrWhiteSpace(request.ExternalTmdbId)
+                    ? null
+                    : request.ExternalTmdbId.Trim();
+            }
+
+            if (request.ExternalCurrentSeason is > 0)
+            {
+                existing.ExternalCurrentSeason = request.ExternalCurrentSeason.Value;
+            }
+
+            if (request.ExternalCurrentEpisode is > 0)
+            {
+                existing.ExternalCurrentEpisode = request.ExternalCurrentEpisode.Value;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.ExternalStatus))
+            {
+                existing.ExternalStatus = request.ExternalStatus.Trim();
+            }
+        }
+
         if (existing.Status == ShowStatus.Waiting && !wasWaiting)
         {
             existing.WaitingSinceUtc = DateTime.UtcNow;
@@ -855,6 +918,141 @@ public sealed class OnAirService
         }, cancellationToken).ConfigureAwait(false);
 
         return _library.GetUserMediaLibraries(user, plan);
+    }
+
+    /// <summary>
+    /// Searches TMDB for TV shows outside the user's Jellyfin library.
+    /// </summary>
+    public Task<List<ExternalTmdbSearchResultDto>> SearchExternalShowsAsync(
+        string query,
+        CancellationToken cancellationToken = default)
+        => _tmdb.SearchTvShowsAsync(query, cancellationToken);
+
+    /// <summary>
+    /// Creates a new external (non-Jellyfin) show in the user's watch plan and returns the refreshed WeekPlan.
+    /// </summary>
+    public async Task<WeekPlanResponseDto> CreateExternalShowAsync(
+        JellyfinUser user,
+        CreateExternalShowRequestDto request,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        var title = request.Title?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            throw new ArgumentException("Title is required.", nameof(request));
+        }
+
+        var tmdbId = string.IsNullOrWhiteSpace(request.TmdbId) ? null : request.TmdbId.Trim();
+        var effectiveStatus = string.IsNullOrWhiteSpace(request.SeriesStatus) ? "Continuing" : request.SeriesStatus.Trim();
+        if (!string.IsNullOrWhiteSpace(tmdbId))
+        {
+            var warmed = await _tmdb.WarmShowSummaryFastAsync(
+                tmdbId,
+                TimeSpan.FromMilliseconds(900),
+                cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(warmed?.Status))
+            {
+                effectiveStatus = warmed.Status;
+            }
+        }
+
+        var effectiveMode = request.Mode == ShowMode.Airing && !SeriesStatusHelper.IsEnded(effectiveStatus)
+            ? ShowMode.Airing
+            : ShowMode.Library;
+
+        var seriesId = Guid.NewGuid();
+        var upsertReq = new UpsertShowRequestDto
+        {
+            Mode = effectiveMode,
+            Status = ShowStatus.Active,
+            Weekdays = request.Weekdays ?? new List<int>(),
+            WeekdayTimeSlots = request.WeekdayTimeSlots ?? new Dictionary<int, List<DayPart>>(),
+            PreferredTimeOfDay = request.PreferredTimeOfDay,
+            AirOffsetDays = request.AirOffsetDays,
+            RuntimeOverrideMinutes = request.RuntimeMinutes is > 0 ? request.RuntimeMinutes : 45,
+            ConstrainAiringWeekdays = effectiveMode == ShowMode.Airing ? (request.Weekdays?.Count > 0) : null,
+            IsExternal = true,
+            ExternalTitle = title,
+            ExternalService = string.IsNullOrWhiteSpace(request.Service) ? "External" : request.Service.Trim(),
+            ExternalUrl = string.IsNullOrWhiteSpace(request.Url) ? null : request.Url.Trim(),
+            ExternalPosterUrl = string.IsNullOrWhiteSpace(request.PosterUrl) ? null : request.PosterUrl.Trim(),
+            ExternalTmdbId = tmdbId,
+            ExternalCurrentSeason = Math.Max(1, request.CurrentSeason),
+            ExternalCurrentEpisode = Math.Max(1, request.CurrentEpisode),
+            ExternalStatus = effectiveStatus
+        };
+
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            ApplyUpsertShowToPlan(plan, seriesId, upsertReq, effectiveMode);
+        }, cancellationToken).ConfigureAwait(false);
+
+        return await BuildWeekPlanAsync(user, localToday, TimeSpan.Zero, reconcileAutoWaiting: false, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Marks an external show as watched/unwatched for today, auto-advancing (or rolling back) its episode counter.
+    /// </summary>
+    public async Task<bool> SetExternalShowWatchedAsync(
+        JellyfinUser user,
+        Guid seriesId,
+        bool watched,
+        DateOnly localToday,
+        CancellationToken cancellationToken = default)
+    {
+        var found = false;
+        var todayIso = localToday.ToString("yyyy-MM-dd");
+
+        await _store.UpdateAsync(user.Id, plan =>
+        {
+            var show = plan.Shows.FirstOrDefault(s => s.SeriesId == seriesId && s.IsExternal);
+            if (show is null)
+            {
+                return;
+            }
+
+            found = true;
+            var wasWatchedToday = string.Equals(show.ExternalLastWatchedDate, todayIso, StringComparison.Ordinal);
+            if (watched)
+            {
+                if (!wasWatchedToday)
+                {
+                    show.ExternalCurrentSeason = Math.Max(1, show.ExternalCurrentSeason);
+                    show.ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode) + 1;
+                }
+
+                show.ExternalLastWatchedDate = todayIso;
+            }
+            else
+            {
+                if (wasWatchedToday)
+                {
+                    show.ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode - 1);
+                }
+
+                show.ExternalLastWatchedDate = null;
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        return found;
+    }
+
+    private Dictionary<Guid, SeriesSnapshot> GetCombinedSeriesSnapshots(
+        JellyfinUser user,
+        IEnumerable<TrackedShow> shows,
+        DateOnly localToday)
+    {
+        var showList = shows.ToList();
+        var libraryIds = showList.Where(s => !s.IsExternal).Select(s => s.SeriesId);
+        var map = _library.GetSeriesSnapshots(user, libraryIds);
+        foreach (var ext in showList.Where(s => s.IsExternal))
+        {
+            map[ext.SeriesId] = SeriesSnapshot.FromExternalShow(ext, localToday);
+        }
+
+        return map;
     }
 
     public async Task<List<LibraryShowSearchItemDto>> SearchShowsAsync(

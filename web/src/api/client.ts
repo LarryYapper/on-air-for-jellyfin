@@ -2,8 +2,10 @@ import { pauseImagePreloading, resumeImagePreloading } from '../core/imagePreloa
 import { getLocalDateString, getLocalHour, getTzOffsetMinutes } from '../core/time';
 import type {
   AdminTmdbResponse,
+  CreateExternalShowRequest,
   DayPlanItem,
   DayPlanResponse,
+  ExternalTmdbSearchResult,
   JellyfinLibraryView,
   LibraryMovieItem,
   LibraryShowSearchItem,
@@ -112,7 +114,23 @@ export function buildBackdropUrl(itemId: string | null | undefined, imageTag?: s
   return `${base}/Items/${encodeURIComponent(itemId)}/Images/Backdrop/0?${params.toString()}`;
 }
 
+function openExternalShowUrl(url: string | null | undefined): boolean {
+  const trimmed = (url ?? '').trim();
+  if (!trimmed) return false;
+  const win = window as unknown as { __onAirDesktop?: { openExternalUrl?: (u: string) => Promise<void> } };
+  if (win.__onAirDesktop?.openExternalUrl) {
+    void win.__onAirDesktop.openExternalUrl(trimmed);
+    return true;
+  }
+  window.open(trimmed, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
 export function openJellyfinItem(itemId: string, item?: DayPlanItem): void {
+  if (item?.isExternal) {
+    openExternalShowUrl(item.externalUrl);
+    return;
+  }
   if (standaloneItemHandlers?.onOpen) {
     standaloneItemHandlers.onOpen(itemId, item);
     return;
@@ -134,6 +152,10 @@ export function openJellyfinItem(itemId: string, item?: DayPlanItem): void {
 }
 
 export function playJellyfinItem(itemId: string, item?: DayPlanItem): void {
+  if (item?.isExternal) {
+    openExternalShowUrl(item.externalUrl);
+    return;
+  }
   if (standaloneItemHandlers?.onPlay) {
     standaloneItemHandlers.onPlay(itemId, item);
     return;
@@ -498,6 +520,34 @@ export const onAirApi = {
     movieSearchCache.set(key, { items, fetchedAt: Date.now() });
     trimSearchCache(movieSearchCache);
     return items;
+  },
+
+  async searchExternalShows(query: string): Promise<ExternalTmdbSearchResult[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const params = new URLSearchParams({ query: trimmed });
+    return requestJson<ExternalTmdbSearchResult[]>(`OnAir/External/Search?${params.toString()}`);
+  },
+
+  async createExternalShow(body: CreateExternalShowRequest): Promise<WeekPlanResponse> {
+    const res = await requestJson<WeekPlanResponse>(
+      `OnAir/External/Shows?${localContextParams().toString()}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+    cachedWeekPlan = { data: res, fetchedAt: Date.now(), stale: false };
+    cachedOffsetWeekPlans.clear();
+    markMoviesPlanStale();
+    return res;
+  },
+
+  async setExternalShowWatched(seriesId: string, watched: boolean): Promise<void> {
+    const params = localContextParams();
+    params.set('watched', String(watched));
+    await requestJson<{ seriesId: string; watched: boolean }>(
+      `OnAir/External/Shows/${encodeURIComponent(seriesId)}/Watched?${params.toString()}`,
+      { method: 'POST' },
+    );
+    markWeekPlanStale();
   },
 
   async setShowPlayed(seriesId: string, played: boolean): Promise<void> {

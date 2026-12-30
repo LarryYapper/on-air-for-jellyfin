@@ -73,7 +73,7 @@ object UpdateChecker {
      * Only bump this when a release introduces server-side API/DTO/scheduling changes
      * so client-only updates never nag users to restart Jellyfin.
      */
-    const val MIN_REQUIRED_SERVER_PLUGIN_VERSION = "2.8.0"
+    const val MIN_REQUIRED_SERVER_PLUGIN_VERSION = "2.9.0"
 
     private val json = Json {
         ignoreUnknownKeys = true

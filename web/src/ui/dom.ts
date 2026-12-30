@@ -78,6 +78,8 @@ export const ICONS = {
   reset: (size = 11) =>
     svgIcon('M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5', size),
   arrowLeft: (size = 13) => svgIcon('M19 12H5m6-6-6 6 6 6', size),
+  externalLink: (size = 13) =>
+    svgIcon('M14 4h6v6M10 14L20 4M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6', size),
 };
 
 export function dayPartIcon(part: DayPart, size = 14): SVGSVGElement {
@@ -93,8 +95,10 @@ export function createPosterElement(
   className: string,
   fillWidth = 240,
   priority: 'high' | 'low' | 'auto' = 'auto',
+  externalPosterUrl?: string | null,
 ): HTMLElement {
-  const url = buildPosterUrl(itemId, imageTag, fillWidth);
+  const extUrl = (externalPosterUrl ?? '').trim();
+  const url = extUrl || buildPosterUrl(itemId, imageTag, fillWidth);
   if (url) {
     const img = document.createElement('img');
     img.className = className;

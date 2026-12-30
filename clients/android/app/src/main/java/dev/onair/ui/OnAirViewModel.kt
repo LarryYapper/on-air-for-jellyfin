@@ -1282,7 +1282,12 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            JellyfinApiClient.setItemPlayed(session, item.itemId, nextPlayed)
+            val result = if (item.isExternal) {
+                JellyfinApiClient.setExternalShowWatched(session, item.seriesId ?: item.itemId, nextPlayed)
+            } else {
+                JellyfinApiClient.setItemPlayed(session, item.itemId, nextPlayed)
+            }
+            result
                 .onSuccess {
                     // Quiet background sync so next episode / watch counts refresh without blocking UI
                     refreshAll()

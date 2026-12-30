@@ -32,6 +32,81 @@ public sealed class TmdbMetadataService
     public void ClearCache() => _cache.Clear();
 
     /// <summary>
+    /// Searches TMDB TV shows by title so users can add external (non-Jellyfin) shows with automatic
+    /// poster art, TMDB ID, airing dates, and waiting-shelf detection.
+    /// </summary>
+    public async Task<List<ExternalTmdbSearchResultDto>> SearchTvShowsAsync(
+        string query,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmed = query?.Trim() ?? string.Empty;
+        var apiKey = GetApiKey();
+        if (string.IsNullOrEmpty(trimmed) || string.IsNullOrEmpty(apiKey))
+        {
+            return new List<ExternalTmdbSearchResultDto>();
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("OnAir.Tmdb");
+            client.Timeout = TimeSpan.FromSeconds(8);
+
+            var rel = $"/search/tv?query={Uri.EscapeDataString(trimmed)}&include_adult=false";
+            using var doc = await SendTmdbJsonAsync(client, rel, apiKey, cancellationToken).ConfigureAwait(false);
+            if (doc is null || !doc.RootElement.TryGetProperty("results", out var resultsEl) || resultsEl.ValueKind != JsonValueKind.Array)
+            {
+                return new List<ExternalTmdbSearchResultDto>();
+            }
+
+            var list = new List<ExternalTmdbSearchResultDto>();
+            foreach (var item in resultsEl.EnumerateArray())
+            {
+                if (list.Count >= 12)
+                {
+                    break;
+                }
+
+                var id = GetInt(item, "id");
+                var name = GetString(item, "name");
+                if (!id.HasValue || string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                var orig = GetString(item, "original_name");
+                var firstAir = GetString(item, "first_air_date");
+                int? year = null;
+                if (!string.IsNullOrWhiteSpace(firstAir) && firstAir.Length >= 4 && int.TryParse(firstAir[..4], out var parsedYear))
+                {
+                    year = parsedYear;
+                }
+
+                var posterPath = GetString(item, "poster_path");
+                var posterUrl = !string.IsNullOrWhiteSpace(posterPath)
+                    ? $"https://image.tmdb.org/t/p/w342{posterPath}"
+                    : null;
+
+                list.Add(new ExternalTmdbSearchResultDto
+                {
+                    TmdbId = id.Value.ToString(),
+                    Title = name.Trim(),
+                    OriginalTitle = string.Equals(orig, name, StringComparison.OrdinalIgnoreCase) ? null : orig?.Trim(),
+                    FirstAirYear = year,
+                    PosterUrl = posterUrl,
+                    Overview = GetString(item, "overview")?.Trim()
+                });
+            }
+
+            return list;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "On Air: TMDB TV search failed for query '{Query}'.", trimmed);
+            return new List<ExternalTmdbSearchResultDto>();
+        }
+    }
+
+    /// <summary>
     /// Validates a TMDB v3 API key or v4 Read Access Token against TMDB's lightweight /3/configuration endpoint.
     /// </summary>
     public async Task<(bool Valid, string Message)> ValidateApiKeyAsync(
@@ -468,9 +543,10 @@ public sealed class TmdbMetadataService
     {
         // Support both v4 Bearer tokens (long JWTs starting with eyJ) and v3 api_key query param.
         var isV4Bearer = apiKey.Length > 60 && apiKey.Contains('.', StringComparison.Ordinal);
+        var sep = relativePath.Contains('?', StringComparison.Ordinal) ? "&" : "?";
         var url = isV4Bearer
             ? $"{BaseUrl}{relativePath}"
-            : $"{BaseUrl}{relativePath}?api_key={Uri.EscapeDataString(apiKey)}";
+            : $"{BaseUrl}{relativePath}{sep}api_key={Uri.EscapeDataString(apiKey)}";
 
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

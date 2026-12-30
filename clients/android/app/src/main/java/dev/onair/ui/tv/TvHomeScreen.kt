@@ -559,7 +559,7 @@ fun TvHomeScreen(
                                         else -> show.displayStatusText ?: "Waiting"
                                     }
                                     TvSimpleCard(
-                                        posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, show.seriesId, show.imageTag, 320),
+                                        posterUrl = JellyfinApiClient.posterUrl(state.session.activeUrl, show.seriesId, show.imageTag, 320, show.externalPosterUrl),
                                         title = show.title,
                                         subtitle = note,
                                         accentBorder = if (show.hasNewSeasonAvailable) OnAirColors.Emerald else OnAirColors.Border,
@@ -1275,7 +1275,7 @@ private fun TvWeekShowOverlay(
     onWatchNext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 320)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 320, entry.externalPosterUrl)
     val initialFocus = remember { FocusRequester() }
     val weekdayName = when (entry.weekday) {
         1 -> "Monday"
@@ -1442,7 +1442,7 @@ private fun TvPosterCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.07f else 1f, label = "tvPosterScale")
-    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 360)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 360, item.externalPosterUrl)
 
     Column(
         modifier = Modifier

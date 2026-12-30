@@ -79,7 +79,11 @@ public static class WeekGridResolver
                             Weekday = (int)day,
                             DayPart = part,
                             EffectiveRuntimeMinutes = effectiveRuntime,
-                            IsHiatus = false
+                            IsHiatus = false,
+                            IsExternal = series.IsExternal,
+                            ExternalService = series.ExternalService,
+                            ExternalUrl = series.ExternalUrl,
+                            ExternalPosterUrl = series.ExternalPosterUrl
                         };
 
                         var cell = cellMap[(day, part)];
@@ -134,7 +138,11 @@ public static class WeekGridResolver
                                 IsHiatus = false,
                                 NextAirDate = nextAirDate?.ToString("yyyy-MM-dd"),
                                 EpisodeCode = epCode,
-                                AirDate = primaryEp.AirDate.ToString("yyyy-MM-dd")
+                                AirDate = primaryEp.AirDate.ToString("yyyy-MM-dd"),
+                                IsExternal = series.IsExternal,
+                                ExternalService = series.ExternalService,
+                                ExternalUrl = series.ExternalUrl,
+                                ExternalPosterUrl = series.ExternalPosterUrl
                             };
 
                             var cell = cellMap[(day, part)];
@@ -164,7 +172,11 @@ public static class WeekGridResolver
                         DayPart = fallbackPart,
                         EffectiveRuntimeMinutes = effectiveRuntime,
                         IsHiatus = true,
-                        NextAirDate = nextAirDate?.ToString("yyyy-MM-dd")
+                        NextAirDate = nextAirDate?.ToString("yyyy-MM-dd"),
+                        IsExternal = series.IsExternal,
+                        ExternalService = series.ExternalService,
+                        ExternalUrl = series.ExternalUrl,
+                        ExternalPosterUrl = series.ExternalPosterUrl
                     };
 
                     cellMap[(fallbackDay, fallbackPart)].Entries.Add(entry);
@@ -195,7 +207,14 @@ public static class WeekGridResolver
                 NextEpisodeCode = nextEpisodeCode,
                 WaitingReason = show.WaitingReason,
                 AddedAtUtc = show.AddedAtUtc,
-                WaitingSinceUtc = show.WaitingSinceUtc
+                WaitingSinceUtc = show.WaitingSinceUtc,
+                IsExternal = series.IsExternal,
+                ExternalService = series.ExternalService,
+                ExternalUrl = series.ExternalUrl,
+                ExternalPosterUrl = series.ExternalPosterUrl,
+                ExternalTmdbId = show.ExternalTmdbId,
+                ExternalCurrentSeason = Math.Max(1, show.ExternalCurrentSeason),
+                ExternalCurrentEpisode = Math.Max(1, show.ExternalCurrentEpisode)
             });
         }
 

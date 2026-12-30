@@ -313,7 +313,11 @@ public static class DayPlanResolver
             PlaybackProgressPercent = isCompleted ? null : episode.PlaybackProgressPercent,
             ShowMode = show.Mode,
             IsCompleted = isCompleted,
-            IsAvailableInLibrary = true
+            IsAvailableInLibrary = true,
+            IsExternal = series.IsExternal,
+            ExternalService = series.ExternalService,
+            ExternalUrl = series.ExternalUrl,
+            ExternalPosterUrl = series.ExternalPosterUrl
         };
     }
 
@@ -328,7 +332,9 @@ public static class DayPlanResolver
         var runtime = show.RuntimeOverrideMinutes is > 0
             ? show.RuntimeOverrideMinutes.Value
             : (airingEp.RuntimeMinutes is > 0 ? airingEp.RuntimeMinutes.Value : series.DefaultEpisodeRuntimeMinutes);
-        var isCompleted = libEp?.IsPlayed == true;
+        var isCompleted = series.IsExternal
+            ? string.Equals(show.ExternalLastWatchedDate, airingEp.ScheduledDate.ToString("yyyy-MM-dd"), StringComparison.Ordinal)
+            : libEp?.IsPlayed == true;
 
         return new DayPlanItemDto
         {
@@ -338,7 +344,7 @@ public static class DayPlanResolver
             SeriesId = series.SeriesId,
             EpisodeId = libEp?.EpisodeId,
             Title = displayTitle,
-            Subtitle = libEp?.Name ?? airingEp.Title,
+            Subtitle = series.IsExternal ? (series.ExternalService ?? airingEp.Title) : (libEp?.Name ?? airingEp.Title),
             EpisodeCode = TimeSlotHelpers.FormatEpisodeCode(airingEp.SeasonNumber, airingEp.EpisodeNumber),
             RuntimeMinutes = runtime,
             ImageItemId = series.SeriesId.ToString("N"),
@@ -350,8 +356,12 @@ public static class DayPlanResolver
             PlaybackProgressPercent = isCompleted ? null : libEp?.PlaybackProgressPercent,
             ShowMode = ShowMode.Airing,
             IsCompleted = isCompleted,
-            IsAvailableInLibrary = libEp is not null,
-            AirDateLabel = airingEp.AirDate.ToString("yyyy-MM-dd")
+            IsAvailableInLibrary = series.IsExternal || libEp is not null,
+            AirDateLabel = airingEp.AirDate.ToString("yyyy-MM-dd"),
+            IsExternal = series.IsExternal,
+            ExternalService = series.ExternalService,
+            ExternalUrl = series.ExternalUrl,
+            ExternalPosterUrl = series.ExternalPosterUrl
         };
     }
 

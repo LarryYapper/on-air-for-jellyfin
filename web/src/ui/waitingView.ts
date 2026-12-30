@@ -34,7 +34,7 @@ export function renderWaitingView(
     }
 
     card.appendChild(
-      createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-waiting-poster', 120),
+      createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-waiting-poster', 120, 'auto', show.externalPosterUrl),
     );
 
     const body = el('div', 'onair-waiting-body');

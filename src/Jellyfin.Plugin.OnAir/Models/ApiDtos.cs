@@ -57,6 +57,14 @@ public sealed class DayPlanItemDto
     public bool IsAvailableInLibrary { get; set; } = true;
 
     public string? AirDateLabel { get; set; }
+
+    public bool IsExternal { get; set; }
+
+    public string? ExternalService { get; set; }
+
+    public string? ExternalUrl { get; set; }
+
+    public string? ExternalPosterUrl { get; set; }
 }
 
 public sealed class DayScheduleDto
@@ -119,6 +127,14 @@ public sealed class WeekGridEntryDto
     public string? EpisodeCode { get; set; }
 
     public string? AirDate { get; set; }
+
+    public bool IsExternal { get; set; }
+
+    public string? ExternalService { get; set; }
+
+    public string? ExternalUrl { get; set; }
+
+    public string? ExternalPosterUrl { get; set; }
 }
 
 public sealed class WeekMovieEntryDto
@@ -219,6 +235,20 @@ public sealed class TrackedShowViewDto
     public DateTime AddedAtUtc { get; set; }
 
     public DateTime? WaitingSinceUtc { get; set; }
+
+    public bool IsExternal { get; set; }
+
+    public string? ExternalService { get; set; }
+
+    public string? ExternalUrl { get; set; }
+
+    public string? ExternalPosterUrl { get; set; }
+
+    public string? ExternalTmdbId { get; set; }
+
+    public int ExternalCurrentSeason { get; set; } = 1;
+
+    public int ExternalCurrentEpisode { get; set; } = 1;
 }
 
 /// <summary>
@@ -274,6 +304,14 @@ public sealed class WaitingShowViewDto
 
     public DateTime? WaitingSinceUtc { get; set; }
 
+    public bool IsExternal { get; set; }
+
+    public string? ExternalService { get; set; }
+
+    public string? ExternalUrl { get; set; }
+
+    public string? ExternalPosterUrl { get; set; }
+
     public static WaitingShowViewDto FromTrackedShow(TrackedShowViewDto show) => new()
     {
         SeriesId = show.SeriesId,
@@ -299,7 +337,11 @@ public sealed class WaitingShowViewDto
         NextEpisodeCode = show.NextEpisodeCode,
         WaitingReason = show.WaitingReason,
         AddedAtUtc = show.AddedAtUtc,
-        WaitingSinceUtc = show.WaitingSinceUtc
+        WaitingSinceUtc = show.WaitingSinceUtc,
+        IsExternal = show.IsExternal,
+        ExternalService = show.ExternalService,
+        ExternalUrl = show.ExternalUrl,
+        ExternalPosterUrl = show.ExternalPosterUrl
     };
 }
 
@@ -355,6 +397,70 @@ public sealed class UpsertShowRequestDto
     /// false/null on newly added or Library->Airing switched shows defaults to Immediate ("On air day").
     /// </summary>
     public bool? ConstrainAiringWeekdays { get; set; }
+
+    public bool? IsExternal { get; set; }
+
+    public string? ExternalTitle { get; set; }
+
+    public string? ExternalService { get; set; }
+
+    public string? ExternalUrl { get; set; }
+
+    public string? ExternalPosterUrl { get; set; }
+
+    public string? ExternalTmdbId { get; set; }
+
+    public int? ExternalCurrentSeason { get; set; }
+
+    public int? ExternalCurrentEpisode { get; set; }
+
+    public string? ExternalStatus { get; set; }
+}
+
+public sealed class CreateExternalShowRequestDto
+{
+    public string Title { get; set; } = string.Empty;
+
+    public string? Service { get; set; }
+
+    public string? Url { get; set; }
+
+    public string? PosterUrl { get; set; }
+
+    public string? TmdbId { get; set; }
+
+    public int? RuntimeMinutes { get; set; }
+
+    public int CurrentSeason { get; set; } = 1;
+
+    public int CurrentEpisode { get; set; } = 1;
+
+    public string? SeriesStatus { get; set; }
+
+    public ShowMode Mode { get; set; } = ShowMode.Library;
+
+    public List<int> Weekdays { get; set; } = new();
+
+    public Dictionary<int, List<DayPart>> WeekdayTimeSlots { get; set; } = new();
+
+    public DayPart PreferredTimeOfDay { get; set; } = DayPart.Evening;
+
+    public int AirOffsetDays { get; set; }
+}
+
+public sealed class ExternalTmdbSearchResultDto
+{
+    public string TmdbId { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? OriginalTitle { get; set; }
+
+    public int? FirstAirYear { get; set; }
+
+    public string? PosterUrl { get; set; }
+
+    public string? Overview { get; set; }
 }
 
 public sealed class UpdateShowStatusRequestDto

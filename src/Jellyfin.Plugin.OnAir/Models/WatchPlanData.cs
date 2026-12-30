@@ -257,6 +257,56 @@ public sealed class TrackedShow
     public int? AutoWaitingSuppressedAtPlayedCount { get; set; }
 
     /// <summary>
+    /// True when this show lives outside the user's Jellyfin library (e.g., iVysílání, BBC iPlayer, Netflix).
+    /// </summary>
+    public bool IsExternal { get; set; }
+
+    /// <summary>
+    /// Display title for external shows (not backed by a Jellyfin Series item).
+    /// </summary>
+    public string? ExternalTitle { get; set; }
+
+    /// <summary>
+    /// Streaming/broadcast service name for external shows (e.g., "iVysílání", "BBC iPlayer").
+    /// </summary>
+    public string? ExternalService { get; set; }
+
+    /// <summary>
+    /// Optional watch URL opened when the user clicks Play on an external show.
+    /// </summary>
+    public string? ExternalUrl { get; set; }
+
+    /// <summary>
+    /// Optional poster image URL (e.g., TMDB w342 URL) for external shows.
+    /// </summary>
+    public string? ExternalPosterUrl { get; set; }
+
+    /// <summary>
+    /// Optional TMDB TV series ID for external shows (enables automatic Airing dates &amp; Waiting shelf alerts).
+    /// </summary>
+    public string? ExternalTmdbId { get; set; }
+
+    /// <summary>
+    /// User-tracked current season number for external shows (default 1).
+    /// </summary>
+    public int ExternalCurrentSeason { get; set; } = 1;
+
+    /// <summary>
+    /// User-tracked next unwatched episode number for external shows (default 1).
+    /// </summary>
+    public int ExternalCurrentEpisode { get; set; } = 1;
+
+    /// <summary>
+    /// Local ISO date (yyyy-MM-dd) when this external show was last marked watched.
+    /// </summary>
+    public string? ExternalLastWatchedDate { get; set; }
+
+    /// <summary>
+    /// Optional series status ("Continuing" or "Ended") for external shows.
+    /// </summary>
+    public string? ExternalStatus { get; set; }
+
+    /// <summary>
     /// Returns normalized, deduplicated, sorted slots for a given ISO weekday.
     /// </summary>
     public IReadOnlyList<DayPart> GetSlotsForWeekday(IsoWeekday weekday)

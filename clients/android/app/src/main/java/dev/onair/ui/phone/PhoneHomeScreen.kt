@@ -657,7 +657,7 @@ private fun PhoneFeaturedCard(
     onDetails: () -> Unit,
 ) {
     val backdrop = JellyfinApiClient.backdropUrl(baseUrl, item.backdropItemId, item.backdropImageTag, 900)
-        ?: JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 600)
+        ?: JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 600, item.externalPosterUrl)
 
     Box(
         modifier = Modifier
@@ -747,7 +747,7 @@ private fun PhonePosterCard(
     isActiveWindow: Boolean,
     onClick: () -> Unit,
 ) {
-    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 360)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 360, item.externalPosterUrl)
     Column(
         modifier = Modifier
             .width(126.dp)
@@ -853,7 +853,7 @@ private fun PhoneItemDetailSheet(
     onPlay: (Long?) -> Unit,
     onToggleWatched: () -> Unit,
 ) {
-    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 320)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, item.imageItemId ?: item.itemId, item.imageTag, 320, item.externalPosterUrl)
     val resumeTicks = if (item.isCompleted) 0L else item.playbackPositionTicks
     val resumeMs = resumeTicks / 10_000L
 
@@ -1313,7 +1313,7 @@ private fun PhoneWeekShowSheet(
     entry: WeekGridEntryItem,
     onWatchNext: () -> Unit,
 ) {
-    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 280)
+    val poster = JellyfinApiClient.posterUrl(baseUrl, entry.seriesId, entry.imageTag, 280, entry.externalPosterUrl)
     val weekdayName = when (entry.weekday) {
         1 -> "Monday"
         2 -> "Tuesday"
@@ -1820,7 +1820,7 @@ private fun PhoneWaitingTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(shows, key = { it.seriesId }) { show ->
-            val poster = JellyfinApiClient.posterUrl(baseUrl, show.seriesId, show.imageTag, 220)
+            val poster = JellyfinApiClient.posterUrl(baseUrl, show.seriesId, show.imageTag, 220, show.externalPosterUrl)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

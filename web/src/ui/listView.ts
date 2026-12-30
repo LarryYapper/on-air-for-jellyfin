@@ -72,7 +72,7 @@ function renderShowRow(
   if (show.isHiatus) row.classList.add('is-hiatus');
 
   row.appendChild(
-    createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-list-poster', 96),
+    createPosterElement(show.seriesId, show.imageTag, show.title, 'onair-list-poster', 96, 'auto', show.externalPosterUrl),
   );
 
   const info = el('div', 'onair-list-info');
