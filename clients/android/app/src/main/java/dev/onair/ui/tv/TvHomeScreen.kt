@@ -289,22 +289,18 @@ fun TvHomeScreen(
 
             when (state.activeTab) {
                 AppNavTab.ON_AIR -> {
-                    val hasAlertBanner = state.visibleReadyWaitingShows.isNotEmpty() ||
-                        (state.availableUpdate != null && !state.updateBannerDismissed) ||
-                        (state.needsServerPluginUpdate && !state.serverPluginMismatchDismissed)
+                    val showUpdateBanner = state.availableUpdate != null && !state.updateBannerDismissed
+                    val showServerMismatchBanner = !showUpdateBanner &&
+                        state.needsServerPluginUpdate &&
+                        !state.serverPluginMismatchDismissed &&
+                        !state.serverPluginVersion.isNullOrBlank()
+                    // On 540dp Android TV screens, render at most ONE top alert banner at a time so
+                    // the hero title, action buttons, and poster row never overlap or get crushed.
+                    val showNewSeasonBanner = !showUpdateBanner && !showServerMismatchBanner &&
+                        state.visibleReadyWaitingShows.isNotEmpty()
+                    val hasAlertBanner = showUpdateBanner || showServerMismatchBanner || showNewSeasonBanner
 
-                    if (state.visibleReadyWaitingShows.isNotEmpty()) {
-                        NewSeasonAlertBanner(
-                            baseUrl = state.session.activeUrl,
-                            readyShows = state.visibleReadyWaitingShows,
-                            isTv = true,
-                            onRestoreShow = onRestoreWaitingShow,
-                            onDismiss = onDismissReadyWaiting,
-                            modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    if (state.availableUpdate != null && !state.updateBannerDismissed) {
+                    if (showUpdateBanner && state.availableUpdate != null) {
                         AppUpdateBanner(
                             update = state.availableUpdate,
                             downloadProgress = state.updateDownloadProgress,
@@ -315,16 +311,21 @@ fun TvHomeScreen(
                             isReadyToInstall = state.isUpdateReadyToInstall,
                             modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
-                    } else if (
-                        state.needsServerPluginUpdate &&
-                        !state.serverPluginMismatchDismissed &&
-                        !state.serverPluginVersion.isNullOrBlank()
-                    ) {
+                    } else if (showServerMismatchBanner && !state.serverPluginVersion.isNullOrBlank()) {
                         ServerPluginUpdateBanner(
                             serverVersion = state.serverPluginVersion,
                             requiredVersion = dev.onair.data.UpdateChecker.MIN_REQUIRED_SERVER_PLUGIN_VERSION,
                             isTv = true,
                             onDismiss = onDismissServerPluginMismatch,
+                            modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
+                        )
+                    } else if (showNewSeasonBanner) {
+                        NewSeasonAlertBanner(
+                            baseUrl = state.session.activeUrl,
+                            readyShows = state.visibleReadyWaitingShows,
+                            isTv = true,
+                            onRestoreShow = onRestoreWaitingShow,
+                            onDismiss = onDismissReadyWaiting,
                             modifier = Modifier.padding(horizontal = 44.dp, vertical = 2.dp),
                         )
                     }
@@ -391,8 +392,8 @@ fun TvHomeScreen(
                                 .padding(
                                     start = 44.dp,
                                     end = 44.dp,
-                                    top = if (hasAlertBanner) 8.dp else 4.dp,
-                                    bottom = if (hasAlertBanner) 12.dp else 8.dp,
+                                    top = if (hasAlertBanner) 6.dp else 4.dp,
+                                    bottom = if (hasAlertBanner) 6.dp else 8.dp,
                                 ),
                             verticalArrangement = Arrangement.Bottom,
                         ) {
@@ -444,7 +445,7 @@ fun TvHomeScreen(
                                     modifier = Modifier.fillMaxWidth(0.68f),
                                 )
                             }
-                            Spacer(Modifier.height(if (hasAlertBanner) 8.dp else 10.dp))
+                            Spacer(Modifier.height(if (hasAlertBanner) 6.dp else 10.dp))
 
                             // Properly sized (requiredHeightIn >= 44.dp), unmistakable Hero TvFocusButtons with icon + label
                             Row(
@@ -479,14 +480,16 @@ fun TvHomeScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
+                            if (!hasAlertBanner) {
+                                Spacer(Modifier.height(6.dp))
+                            }
                         }
 
                         // Lower Poster Row (D-pad scrollable)
                         LazyRow(
                             contentPadding = PaddingValues(
                                 horizontal = 44.dp,
-                                vertical = if (hasAlertBanner) 6.dp else 10.dp,
+                                vertical = if (hasAlertBanner) 4.dp else 10.dp,
                             ),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -496,7 +499,7 @@ fun TvHomeScreen(
                                     baseUrl = state.session.activeUrl,
                                     item = item,
                                     isActiveWindow = state.selectedDay == "today" && !item.isCompleted && item.dayPart == plan?.activeDayPart,
-                                    cardWidth = if (hasAlertBanner) 104.dp else 120.dp,
+                                    cardWidth = if (hasAlertBanner) 96.dp else 120.dp,
                                     onFocused = { focusedItem = item },
                                     onClick = {
                                         if (item.isAvailableInLibrary) {

@@ -66,8 +66,12 @@ object UpdateChecker {
     private const val PREFS_NAME = "onair_update_state"
     private const val KEY_PENDING_ID = "pending_download_id"
     private const val KEY_PENDING_VERSION = "pending_version"
+    private const val KEY_PENDING_STARTED_AT_MS = "pending_started_at_ms"
     private const val KEY_DOWNLOADED_VERSION = "downloaded_version"
     private const val KEY_DOWNLOADED_PATH = "downloaded_file_path"
+    private const val STALL_PENDING_FALLBACK_MS = 6_000L
+    private const val STALL_RUNNING_FALLBACK_MS = 12_000L
+    private const val STALE_PENDING_CLEANUP_MS = 12_000L
     /**
      * Minimum Jellyfin server plugin version required by this Android client build.
      * Only bump this when a release introduces server-side API/DTO/scheduling changes
@@ -84,6 +88,14 @@ object UpdateChecker {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val downloadClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     /**
@@ -250,12 +262,22 @@ object UpdateChecker {
                     DownloadManager.STATUS_RUNNING,
                     DownloadManager.STATUS_PAUSED,
                     -> {
-                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
-                        return LocalUpdateDownloadState(
-                            status = LocalUpdateStatus.IN_PROGRESS,
-                            progressPercent = pct,
-                            activeDownloadId = pendingId,
-                        )
+                        val startedAt = prefs.getLong(KEY_PENDING_STARTED_AT_MS, 0L)
+                        val elapsedMs = if (startedAt > 0L) System.currentTimeMillis() - startedAt else 0L
+                        val isStuckAtZero = downloaded <= 0L &&
+                            (status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) &&
+                            elapsedMs > STALE_PENDING_CLEANUP_MS
+                        if (isStuckAtZero) {
+                            runCatching { dm.remove(pendingId) }
+                            clearPendingDownload(context)
+                        } else {
+                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                            return LocalUpdateDownloadState(
+                                status = LocalUpdateStatus.IN_PROGRESS,
+                                progressPercent = pct,
+                                activeDownloadId = pendingId,
+                            )
+                        }
                     }
                     else -> clearPendingDownload(context)
                 }
@@ -302,6 +324,7 @@ object UpdateChecker {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putLong(KEY_PENDING_ID, downloadId)
             .putString(KEY_PENDING_VERSION, versionName)
+            .putLong(KEY_PENDING_STARTED_AT_MS, System.currentTimeMillis())
             .apply()
     }
 
@@ -309,6 +332,7 @@ object UpdateChecker {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .remove(KEY_PENDING_ID)
             .remove(KEY_PENDING_VERSION)
+            .remove(KEY_PENDING_STARTED_AT_MS)
             .apply()
     }
 
@@ -316,6 +340,7 @@ object UpdateChecker {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .remove(KEY_PENDING_ID)
             .remove(KEY_PENDING_VERSION)
+            .remove(KEY_PENDING_STARTED_AT_MS)
             .putString(KEY_DOWNLOADED_VERSION, versionName)
             .putString(KEY_DOWNLOADED_PATH, file.absolutePath)
             .apply()
@@ -350,16 +375,26 @@ object UpdateChecker {
                         dm = dm,
                         outFile = outFile,
                         downloadId = local.activeDownloadId,
+                        downloadUrl = downloadUrl,
                         versionName = versionName,
+                        expectedSizeBytes = expectedSizeBytes,
                         onProgress = onProgress,
                     )
                 }
             }
 
             if (dm != null && extDownloadsDir != null) {
-                downloadViaSystemManager(context, dm, extDownloadsDir, downloadUrl, versionName, onProgress)
+                downloadViaSystemManager(
+                    context = context,
+                    dm = dm,
+                    extDownloadsDir = extDownloadsDir,
+                    downloadUrl = downloadUrl,
+                    versionName = versionName,
+                    expectedSizeBytes = expectedSizeBytes,
+                    onProgress = onProgress,
+                )
             } else {
-                val file = downloadViaOkHttpFallback(context, downloadUrl, onProgress)
+                val file = downloadViaOkHttpFallback(context, downloadUrl, expectedSizeBytes, onProgress)
                 if (versionName.isNotBlank()) {
                     markDownloadReady(context, versionName, file)
                 }
@@ -372,6 +407,8 @@ object UpdateChecker {
         context: Context,
         downloadId: Long,
         versionName: String,
+        downloadUrl: String = "",
+        expectedSizeBytes: Long = 0L,
         onProgress: (percent: Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -380,13 +417,23 @@ object UpdateChecker {
             val extDownloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: error("Downloads directory unavailable.")
             val outFile = File(extDownloadsDir, PREFERRED_APK_NAME)
-            awaitDownloadManagerCompletion(context, dm, outFile, downloadId, versionName, onProgress)
+            awaitDownloadManagerCompletion(
+                context = context,
+                dm = dm,
+                outFile = outFile,
+                downloadId = downloadId,
+                downloadUrl = downloadUrl,
+                versionName = versionName,
+                expectedSizeBytes = expectedSizeBytes,
+                onProgress = onProgress,
+            )
         }
     }
 
     /**
      * Uses Android's system DownloadManager so APK downloads continue reliably in the background
-     * even when the user switches apps or turns off the screen.
+     * even when the user switches apps or turns off the screen. Automatically falls back to
+     * direct OkHttp streaming if DownloadManager stalls (common on Android TV devices).
      */
     private suspend fun downloadViaSystemManager(
         context: Context,
@@ -394,6 +441,7 @@ object UpdateChecker {
         extDownloadsDir: File,
         downloadUrl: String,
         versionName: String,
+        expectedSizeBytes: Long,
         onProgress: (percent: Int) -> Unit,
     ): File {
         extDownloadsDir.mkdirs()
@@ -411,11 +459,27 @@ object UpdateChecker {
             .setAllowedOverRoaming(true)
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, PREFERRED_APK_NAME)
 
-        val downloadId = dm.enqueue(request)
+        val downloadId = runCatching { dm.enqueue(request) }.getOrNull()
+        if (downloadId == null || downloadId <= 0L) {
+            val file = downloadViaOkHttpFallback(context, downloadUrl, expectedSizeBytes, onProgress)
+            if (versionName.isNotBlank()) {
+                markDownloadReady(context, versionName, file)
+            }
+            return file
+        }
         if (versionName.isNotBlank()) {
             savePendingDownload(context, downloadId, versionName)
         }
-        return awaitDownloadManagerCompletion(context, dm, outFile, downloadId, versionName, onProgress)
+        return awaitDownloadManagerCompletion(
+            context = context,
+            dm = dm,
+            outFile = outFile,
+            downloadId = downloadId,
+            downloadUrl = downloadUrl,
+            versionName = versionName,
+            expectedSizeBytes = expectedSizeBytes,
+            onProgress = onProgress,
+        )
     }
 
     private suspend fun awaitDownloadManagerCompletion(
@@ -423,10 +487,14 @@ object UpdateChecker {
         dm: DownloadManager,
         outFile: File,
         downloadId: Long,
+        downloadUrl: String,
         versionName: String,
+        expectedSizeBytes: Long,
         onProgress: (percent: Int) -> Unit,
     ): File {
         var lastPct = -1
+        var lastDownloaded = -1L
+        var lastProgressAtMs = System.currentTimeMillis()
 
         while (true) {
             val query = DownloadManager.Query().setFilterById(downloadId)
@@ -446,8 +514,15 @@ object UpdateChecker {
                 reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
             } ?: error("Download manager unavailable.")
 
-            if (total > 0L) {
-                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+            val now = System.currentTimeMillis()
+            if (downloaded > lastDownloaded) {
+                lastDownloaded = downloaded
+                lastProgressAtMs = now
+            }
+
+            val effectiveTotal = if (total > 0L) total else expectedSizeBytes
+            if (effectiveTotal > 0L && downloaded > 0L) {
+                val pct = ((downloaded * 100L) / effectiveTotal).toInt().coerceIn(0, 100)
                 if (pct != lastPct) {
                     lastPct = pct
                     onProgress(pct)
@@ -470,7 +545,36 @@ object UpdateChecker {
                 }
                 DownloadManager.STATUS_FAILED -> {
                     clearPendingDownload(context)
+                    if (downloadUrl.isNotBlank()) {
+                        val file = downloadViaOkHttpFallback(context, downloadUrl, expectedSizeBytes, onProgress)
+                        if (versionName.isNotBlank()) {
+                            markDownloadReady(context, versionName, file)
+                        }
+                        return file
+                    }
                     error("Background download failed (code $reason).")
+                }
+                DownloadManager.STATUS_PENDING,
+                DownloadManager.STATUS_PAUSED,
+                DownloadManager.STATUS_RUNNING,
+                -> {
+                    val stalledMs = now - lastProgressAtMs
+                    val limitMs = if (status == DownloadManager.STATUS_RUNNING && downloaded > 0L) {
+                        STALL_RUNNING_FALLBACK_MS * 3
+                    } else if (status == DownloadManager.STATUS_RUNNING) {
+                        STALL_RUNNING_FALLBACK_MS
+                    } else {
+                        STALL_PENDING_FALLBACK_MS
+                    }
+                    if (downloadUrl.isNotBlank() && stalledMs >= limitMs) {
+                        runCatching { dm.remove(downloadId) }
+                        clearPendingDownload(context)
+                        val file = downloadViaOkHttpFallback(context, downloadUrl, expectedSizeBytes, onProgress)
+                        if (versionName.isNotBlank()) {
+                            markDownloadReady(context, versionName, file)
+                        }
+                        return file
+                    }
                 }
             }
 
@@ -481,6 +585,7 @@ object UpdateChecker {
     private fun downloadViaOkHttpFallback(
         context: Context,
         downloadUrl: String,
+        expectedSizeBytes: Long = 0L,
         onProgress: (percent: Int) -> Unit,
     ): File {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -494,12 +599,13 @@ object UpdateChecker {
             .get()
             .build()
 
-        client.newCall(req).execute().use { res ->
+        downloadClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 error("Download failed (HTTP ${res.code})")
             }
             val body = res.body ?: error("Empty download body")
-            val totalBytes = body.contentLength()
+            val contentLength = body.contentLength()
+            val totalBytes = if (contentLength > 0L) contentLength else expectedSizeBytes
             var downloaded = 0L
             var lastPct = -1
 

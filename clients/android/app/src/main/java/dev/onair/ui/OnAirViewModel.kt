@@ -1590,7 +1590,13 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(updateDownloadProgress = initialPct) }
             val ctx = getApplication<Application>().applicationContext
-            val res = UpdateChecker.awaitExistingDownload(ctx, downloadId, update.versionName) { pct ->
+            val res = UpdateChecker.awaitExistingDownload(
+                context = ctx,
+                downloadId = downloadId,
+                versionName = update.versionName,
+                downloadUrl = update.apkDownloadUrl,
+                expectedSizeBytes = update.assetSizeBytes,
+            ) { pct ->
                 _uiState.update { it.copy(updateDownloadProgress = pct) }
             }
             res.onSuccess {

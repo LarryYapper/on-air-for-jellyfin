@@ -855,8 +855,8 @@ fun AppUpdateBanner(
             .fillMaxWidth()
             .background(OnAirColors.Surface, RoundedCornerShape(12.dp))
             .border(1.5.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
-            .padding(if (isTv) 14.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = if (isTv) 14.dp else 12.dp, vertical = if (isTv) 10.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
