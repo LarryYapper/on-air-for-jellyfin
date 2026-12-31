@@ -289,11 +289,19 @@ class MainActivity : ComponentActivity() {
         val session = state.session
         if (!session.isAuthenticated) return
 
-        // Check if this item is an external show (e.g. iVysílání, BBC iPlayer, Netflix) -> open its watch URL directly!
-        val externalMatch = (state.dayPlan?.today?.items.orEmpty() + state.dayPlan?.tomorrow?.items.orEmpty())
-            .firstOrNull { it.isExternal && (it.itemId == itemId || it.seriesId == itemId) }
-        if (externalMatch != null) {
-            val url = externalMatch.externalUrl?.trim().orEmpty()
+        // Check if this item is an external show (in DayPlan OR WeekPlan) -> open its watch URL directly!
+        val dayExt = (state.dayPlan?.today?.items.orEmpty() + state.dayPlan?.tomorrow?.items.orEmpty())
+            .firstOrNull { it.isExternal && (it.itemId.equals(itemId, ignoreCase = true) || it.seriesId.equals(itemId, ignoreCase = true)) }
+        val weekShowExt = state.weekPlan?.activeShows.orEmpty()
+            .firstOrNull { it.isExternal && it.seriesId.equals(itemId, ignoreCase = true) }
+        val weekEntryExt = state.weekPlan?.cells.orEmpty().flatMap { it.entries }
+            .firstOrNull { it.isExternal && it.seriesId.equals(itemId, ignoreCase = true) }
+
+        val extUrl = dayExt?.externalUrl ?: weekShowExt?.externalUrl ?: weekEntryExt?.externalUrl
+        val extService = dayExt?.externalService ?: weekShowExt?.externalService ?: weekEntryExt?.externalService
+        val extTitle = dayExt?.title ?: weekShowExt?.displayTitle ?: weekEntryExt?.title ?: title
+        if (dayExt != null || weekShowExt != null || weekEntryExt != null) {
+            val url = extUrl?.trim().orEmpty()
             if (url.isNotBlank()) {
                 runCatching {
                     val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
@@ -301,12 +309,12 @@ class MainActivity : ComponentActivity() {
                     }
                     startActivity(intent)
                 }.onFailure {
-                    Toast.makeText(this, "Could not open ${externalMatch.externalService ?: "external"} link.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Could not open ${extService ?: "external"} link.", Toast.LENGTH_SHORT).show()
                 }
             } else {
                 Toast.makeText(
                     this,
-                    "${externalMatch.title} (${externalMatch.externalService ?: "External"}) has no watch link set.",
+                    "$extTitle (${extService ?: "External"}) has no watch link set.",
                     Toast.LENGTH_SHORT,
                 ).show()
             }

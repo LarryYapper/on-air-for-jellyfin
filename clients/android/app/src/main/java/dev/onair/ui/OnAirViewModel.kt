@@ -799,7 +799,17 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
         val session = state.session
         if (!session.isAuthenticated || seriesId.isBlank()) return
 
-        // Fast path: already in today's or tomorrow's plan
+        // 1. External show fast path (check both DayPlan and WeekPlan)
+        val isExternalShow = (state.dayPlan?.today?.items.orEmpty() + state.dayPlan?.tomorrow?.items.orEmpty())
+            .any { it.isExternal && (it.seriesId.equals(seriesId, ignoreCase = true) || it.itemId.equals(seriesId, ignoreCase = true)) } ||
+            state.weekPlan?.activeShows.orEmpty().any { it.isExternal && it.seriesId.equals(seriesId, ignoreCase = true) } ||
+            state.weekPlan?.cells.orEmpty().flatMap { it.entries }.any { it.isExternal && it.seriesId.equals(seriesId, ignoreCase = true) }
+        if (isExternalShow) {
+            onPlay(seriesId, 0L, title)
+            return
+        }
+
+        // 2. Fast path: already in today's or tomorrow's plan
         val cached = (state.dayPlan?.today?.items.orEmpty() + state.dayPlan?.tomorrow?.items.orEmpty())
             .firstOrNull { it.seriesId.equals(seriesId, ignoreCase = true) && it.isAvailableInLibrary && it.itemId.isNotBlank() }
         if (cached != null) {
@@ -808,18 +818,16 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Network fallback: Jellyfin Shows/NextUp -> first unwatched episode
+        // 3. Network fallback: Jellyfin Shows/NextUp -> Shows/{id}/Episodes -> Users/{user}/Items
         viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Loading next episode of $title…") }
             val resolved = withContext(Dispatchers.IO) {
                 runCatching {
                     val base = session.activeUrl.trimEnd('/')
                     val encUser = URLEncoder.encode(session.userId, "UTF-8")
                     val encSeries = URLEncoder.encode(seriesId, "UTF-8")
-                    val candidateUrls = listOf(
-                        "$base/Shows/NextUp?UserId=$encUser&SeriesId=$encSeries&Limit=1&Fields=UserData",
-                        "$base/Users/$encUser/Items?ParentId=$encSeries&IncludeItemTypes=Episode&Recursive=true&IsPlayed=false&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending&Limit=1&Fields=UserData",
-                    )
-                    for (url in candidateUrls) {
+
+                    fun fetchItems(url: String): List<kotlinx.serialization.json.JsonObject> {
                         val req = Request.Builder()
                             .url(url)
                             .header("Accept", "application/json")
@@ -827,27 +835,48 @@ class OnAirViewModel(application: Application) : AndroidViewModel(application) {
                             .header("X-Emby-Token", session.accessToken)
                             .get()
                             .build()
-                        JellyfinApiClient.httpClient.newCall(req).execute().use { res ->
-                            if (!res.isSuccessful) return@use
+                        return JellyfinApiClient.httpClient.newCall(req).execute().use { res ->
+                            if (!res.isSuccessful) return@use emptyList()
                             val body = res.body?.string().orEmpty()
                             val root = jsonParser.parseToJsonElement(body).jsonObject
-                            val first = root["Items"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@use
-                            val id = first["Id"]?.jsonPrimitive?.content.orEmpty()
-                            if (id.isNotBlank()) {
-                                val posTicks = first["UserData"]?.jsonObject
-                                    ?.get("PlaybackPositionTicks")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                return@runCatching id to posTicks
-                            }
+                            root["Items"]?.jsonArray?.mapNotNull { runCatching { it.jsonObject }.getOrNull() }.orEmpty()
                         }
                     }
-                    null
+
+                    fun extractPair(ep: kotlinx.serialization.json.JsonObject): Pair<String, Long>? {
+                        val id = ep["Id"]?.jsonPrimitive?.content.orEmpty()
+                        if (id.isBlank()) return null
+                        val posTicks = ep["UserData"]?.jsonObject
+                            ?.get("PlaybackPositionTicks")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                        return id to posTicks
+                    }
+
+                    // 3a. Jellyfin NextUp
+                    fetchItems("$base/Shows/NextUp?UserId=$encUser&SeriesId=$encSeries&Limit=1&Fields=UserData")
+                        .firstOrNull()?.let { extractPair(it) }?.let { return@runCatching it }
+
+                    // 3b. Canonical Shows/{seriesId}/Episodes (pick first unwatched regular-season episode)
+                    val episodes = fetchItems("$base/Shows/$encSeries/Episodes?UserId=$encUser&IsMissing=false&Fields=UserData")
+                    val regularEps = episodes.filter { ep ->
+                        (ep["ParentIndexNumber"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1) > 0
+                    }.ifEmpty { episodes }
+                    val firstUnwatched = regularEps.firstOrNull { ep ->
+                        ep["UserData"]?.jsonObject?.get("Played")?.jsonPrimitive?.content?.equals("true", ignoreCase = true) != true
+                    } ?: regularEps.firstOrNull()
+                    firstUnwatched?.let { extractPair(it) }?.let { return@runCatching it }
+
+                    // 3c. Final Items fallback
+                    fetchItems("$base/Users/$encUser/Items?ParentId=$encSeries&IncludeItemTypes=Episode&Recursive=true&IsPlayed=false&Limit=1&Fields=UserData")
+                        .firstOrNull()?.let { extractPair(it) }
                 }.getOrNull()
             }
 
             if (resolved != null) {
+                _uiState.update { it.copy(statusBanner = null) }
                 onPlay(resolved.first, resolved.second, title)
             } else {
-                _uiState.update { it.copy(errorMessage = "No unwatched episode found in library for $title.") }
+                val msg = "No playable episode found in library for $title."
+                _uiState.update { it.copy(statusBanner = msg, errorMessage = msg) }
             }
         }
     }
