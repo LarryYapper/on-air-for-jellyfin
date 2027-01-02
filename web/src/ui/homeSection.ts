@@ -637,9 +637,11 @@ export class HomeSectionController {
     if (!item.isCompleted && (item.playbackProgressPercent ?? 0) > 0) {
       progressTrack = el('div', 'onair-card-progress');
       progressTrack.setAttribute('aria-label', `${item.playbackProgressPercent}% watched`);
+      const track = el('div', 'onair-card-progress-track');
       const fill = el('span', 'onair-card-progress-fill');
-      fill.style.width = `${Math.min(100, Math.max(2, item.playbackProgressPercent ?? 0))}%`;
-      progressTrack.appendChild(fill);
+      fill.style.width = `${Math.min(100, Math.max(6, item.playbackProgressPercent ?? 0))}%`;
+      track.appendChild(fill);
+      progressTrack.appendChild(track);
       posterWrap.appendChild(progressTrack);
 
       const posterUrl = poster instanceof HTMLImageElement ? poster.src : null;

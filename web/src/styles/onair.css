@@ -561,15 +561,33 @@
     position: absolute;
     inset-inline: 0;
     inset-block-end: 0;
-    height: 3px;
-    background: rgba(20, 20, 18, 0.78);
+    padding: 16px 8px 8px;
+    background: linear-gradient(
+      to top,
+      rgba(12, 11, 10, 0.9) 0%,
+      rgba(12, 11, 10, 0.45) 58%,
+      rgba(12, 11, 10, 0) 100%
+    );
     pointer-events: none;
+    z-index: 2;
+  }
+
+  .onair-card-progress-track {
+    display: block;
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.28);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
   }
 
   .onair-card-progress-fill {
     display: block;
     height: 100%;
+    border-radius: 999px;
     background: var(--onair-accent);
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.35);
   }
 
   .onair-card-play-btn {

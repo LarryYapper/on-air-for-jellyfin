@@ -102,7 +102,7 @@ describe('standalone connection, structured URL picker & failover', () => {
   });
 
   it('builds Jellyfin MediaBrowser authorization header with v2.6 version & optional token', () => {
-    expect(CLIENT_VERSION).toBe('2.10.3');
+    expect(CLIENT_VERSION).toBe('2.10.4');
     const anon = buildJellyfinAuthHeader('dev-1');
     expect(anon).toContain('Client="On Air Desktop"');
     expect(anon).toContain('DeviceId="dev-1"');

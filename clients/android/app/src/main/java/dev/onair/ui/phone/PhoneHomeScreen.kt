@@ -817,15 +817,32 @@ private fun PhonePosterCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.5.dp)
-                        .background(Color(0xBB141311))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0x730C0B0A),
+                                    Color(0xE60C0B0A),
+                                ),
+                            )
+                        )
+                        .padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 7.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction = (pct / 100f).coerceIn(0.03f, 1f))
-                            .height(3.5.dp)
-                            .background(progressColor)
-                    )
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.28f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction = (pct / 100f).coerceIn(0.06f, 1f))
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(progressColor),
+                        )
+                    }
                 }
             }
         }
